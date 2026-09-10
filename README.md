@@ -1,8 +1,6 @@
 <div align="center">
   <img src="images/logo.png" alt="ЫвакОС" width="160">
 
-  # ЫвакОС
-
   **Операционная система от Ывак Inc.**
   Ядро на ассемблере и C++ для x86-64 (AMD Zen 3, Ryzen 9 5950X)
 
