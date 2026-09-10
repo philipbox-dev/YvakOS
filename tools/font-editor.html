@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ЫвакОС - редактор шрифта PSF2</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --fg: #c9d1d9;
+    --accent: #58a6ff;
+    --grid-on: #58a6ff;
+    --grid-off: #21262d;
+    --muted: #8b949e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
+    background: var(--bg);
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--panel);
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; color: var(--accent); }
+  header .sep { flex: 1; }
+  button, input[type=file], input[type=text] {
+    background: #21262d;
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: inherit;
+    font-size: 12px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { font-size: 12px; color: var(--muted); }
+  main {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  #table-panel {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    border-right: 1px solid var(--border);
+  }
+  #search-row { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; }
+  #search-row input { width: 160px; }
+  #glyph-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+    gap: 4px;
+  }
+  .cell {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px;
+    text-align: center;
+    cursor: pointer;
+    background: #0d1117;
+  }
+  .cell:hover { border-color: var(--accent); }
+  .cell.selected { border-color: var(--accent); background: #112233; }
+  .cell canvas { image-rendering: pixelated; display: block; margin: 0 auto; }
+  .cell .cp { font-size: 9px; color: var(--muted); margin-top: 2px; }
+  #editor-panel {
+    width: 380px;
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #editor-panel h2 { font-size: 13px; margin: 0; color: var(--accent); }
+  #big-canvas-wrap {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    align-self: flex-start;
+  }
+  #big-canvas { image-rendering: pixelated; cursor: crosshair; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .field label { color: var(--muted); }
+  .cp-list { display: flex; flex-direction: column; gap: 4px; }
+  .cp-row { display: flex; gap: 6px; align-items: center; }
+  .cp-row button { padding: 2px 8px; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+  #drop-hint {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 40px;
+  }
+  code { background: #21262d; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ЫвакОС · редактор шрифта PSF2</h1>
+  <input type="file" id="file-input" accept=".psf,.psfu">
+  <button id="btn-new" title="Создать пустой шрифт 8x16, 256 глифов">Новый</button>
+  <div class="sep"></div>
+  <span id="status">файл не загружен</span>
+  <button id="btn-export" disabled>Сохранить .psf</button>
+</header>
+
+<main>
+  <div id="table-panel">
+    <div id="drop-hint">
+      Перетащите сюда файл <code>cyr_a8x16.psf</code><br>
+      (лежит в <code>kernel/assets/cyr_a8x16.psf</code>)<br>
+      или выберите его кнопкой выше.
+    </div>
+    <div id="search-row" style="display:none">
+      <input type="text" id="search" placeholder="U+0410 или А или #12">
+      <span class="hint">кодовая точка, символ или #индекс глифа</span>
+    </div>
+    <div id="glyph-grid"></div>
+  </div>
+
+  <div id="editor-panel">
+    <div class="hint">Выберите глиф в таблице слева, чтобы редактировать его. Клик по пикселю - переключить, зажмите и тащите - рисовать.</div>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+// ---- состояние ----
+let font = null; // {width,height,bytesPerGlyph,numglyphs,hasUnicode,glyphs:[Uint8Array...], map: Map<codepoint, glyphIndex>}
+let selectedGlyph = -1;
+
+const $ = (id) => document.getElementById(id);
+const grid = $("glyph-grid");
+const editorPanel = $("editor-panel");
+const statusEl = $("status");
+const btnExport = $("btn-export");
+const searchRow = $("search-row");
+
+// ---- PSF2 разбор ----
+function parsePsf2(buf) {
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  if (!(u8[0] === 0x72 && u8[1] === 0xb5 && u8[2] === 0x4a && u8[3] === 0x86)) {
+    throw new Error("Не PSF2 (нет магической сигнатуры 72 b5 4a 86)");
+  }
+  const headersize = dv.getUint32(8, true);
+  const flags = dv.getUint32(12, true);
+  const numglyphs = dv.getUint32(16, true);
+  const bytesperglyph = dv.getUint32(20, true);
+  const height = dv.getUint32(24, true);
+  const width = dv.getUint32(28, true);
+  const hasUnicode = !!(flags & 1);
+
+  const glyphs = [];
+  let off = headersize;
+  for (let i = 0; i < numglyphs; i++) {
+    glyphs.push(u8.slice(off, off + bytesperglyph));
+    off += bytesperglyph;
+  }
+
+  // unicode-таблица: последовательности UTF-8, глифы разделены 0xFF, 0xFE = начало комбинации (пропускаем)
+  const map = new Map(); // codepoint -> glyph index
+  const glyphCps = new Array(numglyphs).fill(null).map(() => []); // glyph index -> [codepoints]
+  if (hasUnicode) {
+    let p = off;
+    let g = 0;
+    const dec = new TextDecoder("utf-8", { fatal: false });
+    while (p < u8.length && g < numglyphs) {
+      let combining = false;
+      while (p < u8.length && u8[p] !== 0xFF) {
+        if (u8[p] === 0xFE) { combining = true; p++; continue; }
+        const [cp, len] = decodeUtf8At(u8, p);
+        if (p + len > u8.length) break;
+        if (!combining && !map.has(cp)) { map.set(cp, g); glyphCps[g].push(cp); }
+        p += len;
+      }
+      if (p < u8.length) p++; // 0xFF
+      g++;
+    }
+  } else {
+    for (let i = 0; i < Math.min(256, numglyphs); i++) { map.set(i, i); glyphCps[i].push(i); }
+  }
+
+  return { width, height, bytesperglyph, numglyphs, hasUnicode, glyphs, map, glyphCps };
+}
+
+function decodeUtf8At(u8, p) {
+  const c = u8[p];
+  if (c < 0x80) return [c, 1];
+  if ((c & 0xE0) === 0xC0) return [((c & 0x1F) << 6) | (u8[p+1] & 0x3F), 2];
+  if ((c & 0xF0) === 0xE0) return [((c & 0x0F) << 12) | ((u8[p+1] & 0x3F) << 6) | (u8[p+2] & 0x3F), 3];
+  if ((c & 0xF8) === 0xF0) return [((c & 0x07) << 18) | ((u8[p+1] & 0x3F) << 12) | ((u8[p+2] & 0x3F) << 6) | (u8[p+3] & 0x3F), 4];
+  return [0xFFFD, 1];
+}
+
+function encodeUtf8(cp) {
+  if (cp < 0x80) return [cp];
+  if (cp < 0x800) return [0xC0 | (cp >> 6), 0x80 | (cp & 0x3F)];
+  if (cp < 0x10000) return [0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F)];
+  return [0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F)];
+}
+
+function buildPsf2(f) {
+  const headersize = 32;
+  const bytesperglyph = f.bytesperglyph;
+  const numglyphs = f.numglyphs;
+  const glyphBytes = numglyphs * bytesperglyph;
+
+  // собрать unicode-блок
+  const ucChunks = [];
+  let ucLen = 0;
+  for (let g = 0; g < numglyphs; g++) {
+    const cps = f.glyphCps[g] || [];
+    let chunk = [];
+    for (const cp of cps) chunk = chunk.concat(encodeUtf8(cp));
+    chunk.push(0xFF);
+    ucChunks.push(chunk);
+    ucLen += chunk.length;
+  }
+
+  const flags = f.hasUnicode ? 1 : 0;
+  const total = headersize + glyphBytes + (f.hasUnicode ? ucLen : 0);
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  out[0] = 0x72; out[1] = 0xb5; out[2] = 0x4a; out[3] = 0x86;
+  dv.setUint32(4, 0, true);          // version
+  dv.setUint32(8, headersize, true);
+  dv.setUint32(12, flags, true);
+  dv.setUint32(16, numglyphs, true);
+  dv.setUint32(20, bytesperglyph, true);
+  dv.setUint32(24, f.height, true);
+  dv.setUint32(28, f.width, true);
+
+  let off = headersize;
+  for (let g = 0; g < numglyphs; g++) { out.set(f.glyphs[g], off); off += bytesperglyph; }
+  if (f.hasUnicode) {
+    for (const chunk of ucChunks) { out.set(chunk, off); off += chunk.length; }
+  }
+  return out;
+}
+
+// ---- рендер битмапа глифа на canvas ----
+function drawGlyph(canvas, bmp, w, h, scale, onColor, offColor) {
+  canvas.width = w * scale;
+  canvas.height = h * scale;
+  const ctx = canvas.getContext("2d");
+  const bytesPerRow = Math.ceil(w / 8);
+  ctx.fillStyle = offColor;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = onColor;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const byte = bmp[y * bytesPerRow + (x >> 3)];
+      const bit = (byte >> (7 - (x & 7))) & 1;
+      if (bit) ctx.fillRect(x * scale, y * scale, scale, scale);
+    }
+  }
+}
+
+function getPixel(bmp, w, x, y) {
+  const bytesPerRow = Math.ceil(w / 8);
+  const byte = bmp[y * bytesPerRow + (x >> 3)];
+  return (byte >> (7 - (x & 7))) & 1;
+}
+function setPixel(bmp, w, x, y, v) {
+  const bytesPerRow = Math.ceil(w / 8);
+  const idx = y * bytesPerRow + (x >> 3);
+  const bit = 7 - (x & 7);
+  if (v) bmp[idx] |= (1 << bit); else bmp[idx] &= ~(1 << bit);
+}
+
+// ---- таблица глифов ----
+function renderTable(filterFn) {
+  grid.innerHTML = "";
+  for (let g = 0; g < font.numglyphs; g++) {
+    if (filterFn && !filterFn(g)) continue;
+    const cell = document.createElement("div");
+    cell.className = "cell" + (g === selectedGlyph ? " selected" : "");
+    const c = document.createElement("canvas");
+    drawGlyph(c, font.glyphs[g], font.width, font.height, 3, "#58a6ff", "#0d1117");
+    cell.appendChild(c);
+    const label = document.createElement("div");
+    label.className = "cp";
+    const cps = font.glyphCps[g];
+    label.textContent = cps && cps.length
+      ? cps.map(cp => "U+" + cp.toString(16).toUpperCase().padStart(4, "0")).join(",")
+      : "#" + g;
+    cell.appendChild(label);
+    cell.addEventListener("click", () => selectGlyph(g));
+    grid.appendChild(cell);
+  }
+}
+
+function selectGlyph(g) {
+  selectedGlyph = g;
+  renderTable(currentFilter);
+  renderEditor(g);
+}
+
+let currentFilter = null;
+
+// ---- панель редактирования глифа ----
+function renderEditor(g) {
+  editorPanel.innerHTML = "";
+  const bmp = font.glyphs[g];
+  const w = font.width, h = font.height;
+  const scale = Math.max(12, Math.floor(320 / w));
+
+  const h2 = document.createElement("h2");
+  const cps = font.glyphCps[g];
+  h2.textContent = "Глиф #" + g + (cps && cps.length ? " - " + cps.map(cp => "U+" + cp.toString(16).toUpperCase().padStart(4,"0") + " (" + safeChar(cp) + ")").join(", ") : "");
+  editorPanel.appendChild(h2);
+
+  const wrap = document.createElement("div");
+  wrap.id = "big-canvas-wrap";
+  const canvas = document.createElement("canvas");
+  canvas.id = "big-canvas";
+  wrap.appendChild(canvas);
+  editorPanel.appendChild(wrap);
+  drawGlyph(canvas, bmp, w, h, scale, "#58a6ff", "#0d1117");
+
+  // сетка поверх (тонкие линии)
+  function redraw() {
+    drawGlyph(canvas, bmp, w, h, scale, "#58a6ff", "#0d1117");
+    const ctx = canvas.getContext("2d");
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= w; x++) { ctx.beginPath(); ctx.moveTo(x*scale+0.5,0); ctx.lineTo(x*scale+0.5,h*scale); ctx.stroke(); }
+    for (let y = 0; y <= h; y++) { ctx.beginPath(); ctx.moveTo(0,y*scale+0.5); ctx.lineTo(w*scale,y*scale+0.5); ctx.stroke(); }
+  }
+  redraw();
+
+  let drawing = false, drawValue = 1;
+  function paintAt(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - rect.left) / scale);
+    const y = Math.floor((e.clientY - rect.top) / scale);
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    setPixel(bmp, w, x, y, drawValue);
+    redraw();
+    refreshTableCell(g);
+  }
+  canvas.addEventListener("mousedown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - rect.left) / scale);
+    const y = Math.floor((e.clientY - rect.top) / scale);
+    drawValue = getPixel(bmp, w, x, y) ? 0 : 1;
+    drawing = true;
+    paintAt(e);
+  });
+  window.addEventListener("mousemove", (e) => { if (drawing) paintAt(e); });
+  window.addEventListener("mouseup", () => { drawing = false; });
+
+  const btnRow = document.createElement("div");
+  btnRow.style.display = "flex"; btnRow.style.gap = "8px";
+  const clearBtn = document.createElement("button"); clearBtn.textContent = "Очистить";
+  clearBtn.onclick = () => { bmp.fill(0); redraw(); refreshTableCell(g); };
+  const invertBtn = document.createElement("button"); invertBtn.textContent = "Инвертировать";
+  invertBtn.onclick = () => { for (let i=0;i<bmp.length;i++) bmp[i] = (~bmp[i]) & 0xFF; redraw(); refreshTableCell(g); };
+  btnRow.appendChild(clearBtn); btnRow.appendChild(invertBtn);
+  editorPanel.appendChild(btnRow);
+
+  // список привязанных кодовых точек
+  const cpField = document.createElement("div");
+  cpField.className = "field";
+  const lbl = document.createElement("label");
+  lbl.textContent = "Кодовые точки, привязанные к этому глифу:";
+  cpField.appendChild(lbl);
+  const list = document.createElement("div");
+  list.className = "cp-list";
+  cpField.appendChild(list);
+  editorPanel.appendChild(cpField);
+
+  function renderCpList() {
+    list.innerHTML = "";
+    (font.glyphCps[g] || []).forEach((cp, i) => {
+      const row = document.createElement("div");
+      row.className = "cp-row";
+      const span = document.createElement("span");
+      span.textContent = "U+" + cp.toString(16).toUpperCase().padStart(4,"0") + " " + safeChar(cp);
+      row.appendChild(span);
+      const del = document.createElement("button");
+      del.textContent = "×";
+      del.onclick = () => {
+        font.glyphCps[g].splice(i, 1);
+        font.map.delete(cp);
+        renderCpList();
+        renderTable(currentFilter);
+      };
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+  }
+  renderCpList();
+
+  const addRow = document.createElement("div");
+  addRow.className = "cp-row";
+  const addInput = document.createElement("input");
+  addInput.type = "text";
+  addInput.placeholder = "U+0490 или символ";
+  addInput.style.width = "140px";
+  const addBtn = document.createElement("button");
+  addBtn.textContent = "Добавить";
+  addBtn.onclick = () => {
+    const cp = parseCpInput(addInput.value);
+    if (cp === null) return;
+    if (font.map.has(cp)) {
+      const oldG = font.map.get(cp);
+      const idx = font.glyphCps[oldG].indexOf(cp);
+      if (idx >= 0) font.glyphCps[oldG].splice(idx, 1);
+    }
+    font.map.set(cp, g);
+    font.glyphCps[g].push(cp);
+    addInput.value = "";
+    renderCpList();
+    renderTable(currentFilter);
+  };
+  addRow.appendChild(addInput);
+  addRow.appendChild(addBtn);
+  editorPanel.appendChild(addRow);
+
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.textContent = "Размер глифа " + w + "×" + h + ", " + font.bytesperglyph + " байт на глиф.";
+  editorPanel.appendChild(hint);
+}
+
+function safeChar(cp) {
+  try { return String.fromCodePoint(cp); } catch (e) { return "?"; }
+}
+
+function refreshTableCell(g) {
+  // проще перерисовать всю видимую таблицу
+  renderTable(currentFilter);
+}
+
+function parseCpInput(s) {
+  s = s.trim();
+  if (!s) return null;
+  if (/^U\+?[0-9a-fA-F]+$/.test(s)) return parseInt(s.replace(/^U\+?/i, ""), 16);
+  if (/^0x[0-9a-fA-F]+$/.test(s)) return parseInt(s, 16);
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  return s.codePointAt(0);
+}
+
+// ---- поиск/фильтр ----
+$("search").addEventListener("input", (e) => {
+  const q = e.target.value.trim();
+  if (!q) { currentFilter = null; renderTable(null); return; }
+  if (/^#\d+$/.test(q)) {
+    const idx = parseInt(q.slice(1), 10);
+    currentFilter = (g) => g === idx;
+  } else {
+    const cp = parseCpInput(q);
+    currentFilter = (g) => (font.glyphCps[g] || []).includes(cp);
+  }
+  renderTable(currentFilter);
+});
+
+// ---- загрузка файла ----
+function loadFont(buf, name) {
+  try {
+    font = parsePsf2(buf);
+    selectedGlyph = -1;
+    currentFilter = null;
+    $("drop-hint").style.display = "none";
+    searchRow.style.display = "flex";
+    statusEl.textContent = (name || "шрифт") + " - " + font.numglyphs + " глифов, " + font.width + "×" + font.height +
+      (font.hasUnicode ? ", есть unicode-таблица" : ", без unicode-таблицы");
+    btnExport.disabled = false;
+    renderTable(null);
+    editorPanel.innerHTML = '<div class="hint">Выберите глиф в таблице слева.</div>';
+  } catch (err) {
+    statusEl.textContent = "Ошибка: " + err.message;
+  }
+}
+
+$("file-input").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => loadFont(reader.result, f.name);
+  reader.readAsArrayBuffer(f);
+});
+
+["dragover", "drop"].forEach(ev => document.body.addEventListener(ev, (e) => e.preventDefault()));
+document.body.addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => loadFont(reader.result, f.name);
+  reader.readAsArrayBuffer(f);
+});
+
+$("btn-new").addEventListener("click", () => {
+  const width = 8, height = 16, bytesperglyph = 16, numglyphs = 256;
+  const glyphs = [];
+  for (let i = 0; i < numglyphs; i++) glyphs.push(new Uint8Array(bytesperglyph));
+  const map = new Map();
+  const glyphCps = new Array(numglyphs).fill(null).map(() => []);
+  for (let i = 0; i < numglyphs; i++) { map.set(i, i); glyphCps[i].push(i); }
+  font = { width, height, bytesperglyph, numglyphs, hasUnicode: true, glyphs, map, glyphCps };
+  selectedGlyph = -1;
+  currentFilter = null;
+  $("drop-hint").style.display = "none";
+  searchRow.style.display = "flex";
+  statusEl.textContent = "новый шрифт - " + numglyphs + " глифов, " + width + "×" + height;
+  btnExport.disabled = false;
+  renderTable(null);
+});
+
+btnExport.addEventListener("click", () => {
+  if (!font) return;
+  const bytes = buildPsf2(font);
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "cyr_a8x16.psf";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
