@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЫвакОС - Полная архитектура системы</title>
+<style>
+  :root{
+    --desktop:#E7E0D0;   /* кремовый рабочий стол */
+    --panel:#29384F;     /* синий панелей */
+    --accent:#BE3A2B;    /* красный акцент */
+    --paper:#F4F0E6;     /* бумага тела окна */
+    --ink:#1d2a3a;       /* синий текст */
+    --muted:#5d6b7a;
+    --line:#cfc7b4;
+    --code-bg:#1f2a38;
+    --code-fg:#d8e0e8;
+    --gold:#caa84a;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--desktop); color:var(--ink);
+    font-family:"Segoe UI",-apple-system,"Noto Sans",Arial,sans-serif;
+    line-height:1.65; font-size:16px;
+  }
+  /* Верхняя панель - как в самой ОС */
+  header.topbar{
+    position:sticky; top:0; z-index:50;
+    background:var(--panel); color:var(--desktop);
+    border-bottom:3px solid var(--accent);
+    padding:10px 22px; display:flex; align-items:center; gap:14px;
+    box-shadow:0 2px 10px rgba(0,0,0,.25);
+  }
+  header.topbar .star{color:var(--accent); font-size:26px; line-height:1}
+  header.topbar h1{font-size:18px; margin:0; letter-spacing:.5px; font-weight:700}
+  header.topbar .ver{margin-left:auto; font-size:13px; opacity:.8;
+    border:1px solid rgba(255,255,255,.35); padding:2px 10px; border-radius:3px}
+
+  .wrap{max-width:1180px; margin:0 auto; padding:0 22px; display:flex; gap:28px}
+  nav.toc{
+    width:280px; flex:0 0 280px; align-self:flex-start;
+    position:sticky; top:70px; max-height:calc(100vh - 88px); overflow:auto;
+    background:var(--paper); border:1px solid var(--line); border-radius:6px;
+    padding:16px 14px; margin-top:24px; font-size:14px;
+  }
+  nav.toc h2{font-size:13px; text-transform:uppercase; letter-spacing:1px;
+    color:var(--accent); margin:0 0 10px}
+  nav.toc ol{margin:0; padding-left:20px}
+  nav.toc li{margin:5px 0}
+  nav.toc a{color:var(--ink); text-decoration:none}
+  nav.toc a:hover{color:var(--accent); text-decoration:underline}
+
+  main{flex:1 1 auto; min-width:0; padding:24px 0 80px}
+  section{
+    background:var(--paper); border:1px solid var(--line); border-radius:6px;
+    padding:22px 26px; margin:0 0 22px; scroll-margin-top:72px;
+  }
+  section.hero{background:linear-gradient(135deg,#2c3c54,#1d2a3a); color:var(--desktop); border:none}
+  section.hero h2{color:#fff; border:none; padding:0}
+  section.hero p{font-size:17px; opacity:.95}
+  section.hero .tagline{color:var(--gold); font-size:15px; letter-spacing:.5px}
+
+  h2{font-size:24px; margin:0 0 16px; padding-bottom:8px;
+    border-bottom:2px solid var(--accent); display:flex; align-items:center; gap:10px}
+  h2 .num{background:var(--accent); color:#fff; font-size:14px; padding:2px 9px;
+    border-radius:4px; font-weight:700}
+  h3{font-size:18px; color:var(--accent); margin:22px 0 8px}
+  h4{font-size:15px; margin:16px 0 6px; color:var(--panel)}
+  p{margin:10px 0}
+  a{color:var(--accent)}
+  ul,ol{margin:10px 0; padding-left:24px}
+  li{margin:5px 0}
+  strong{color:var(--panel)}
+  code{background:#e9e3d4; color:#7a2018; padding:1px 6px; border-radius:3px;
+    font-family:"JetBrains Mono","Consolas",monospace; font-size:13.5px}
+  pre{
+    background:var(--code-bg); color:var(--code-fg); padding:16px 18px;
+    border-radius:6px; overflow:auto; font-size:13px; line-height:1.5;
+    font-family:"JetBrains Mono","Consolas",monospace; border-left:4px solid var(--gold);
+  }
+  pre code{background:none; color:inherit; padding:0}
+  .diagram{
+    background:#fbf9f2; border:1px dashed var(--muted); border-radius:6px;
+    padding:14px 16px; overflow:auto; font-family:"JetBrains Mono","Consolas",monospace;
+    font-size:12.5px; line-height:1.45; color:var(--ink); white-space:pre;
+  }
+  table{border-collapse:collapse; width:100%; margin:14px 0; font-size:14px}
+  th,td{border:1px solid var(--line); padding:7px 10px; text-align:left; vertical-align:top}
+  th{background:var(--panel); color:var(--desktop); font-weight:600}
+  tr:nth-child(even) td{background:#f0ebdd}
+  .callout{
+    border-left:4px solid var(--accent); background:#f7ece9;
+    padding:12px 16px; border-radius:0 6px 6px 0; margin:14px 0;
+  }
+  .callout.info{border-left-color:var(--panel); background:#eaeef4}
+  .callout.warn{border-left-color:var(--gold); background:#f9f3df}
+  .callout .tag{font-weight:700; text-transform:uppercase; font-size:12px; letter-spacing:.5px}
+  .pill{display:inline-block; background:var(--panel); color:var(--desktop);
+    font-size:12px; padding:2px 9px; border-radius:20px; margin:2px 3px}
+  .pill.red{background:var(--accent)} .pill.gold{background:var(--gold); color:#2a2410}
+  .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin:14px 0}
+  .card{background:#fbf9f2; border:1px solid var(--line); border-radius:6px; padding:14px 16px}
+  .card h4{margin-top:0; color:var(--accent)}
+  .filemap{font-family:"JetBrains Mono","Consolas",monospace; font-size:13px; line-height:1.5}
+  .filemap .dir{color:var(--accent); font-weight:700}
+  .filemap .cm{color:var(--muted)}
+  footer{text-align:center; color:var(--muted); font-size:13px; padding:30px 20px 50px}
+  footer .star{color:var(--accent)}
+  .ring-table td:first-child{font-weight:700; text-align:center; width:80px}
+  @media(max-width:900px){
+    .wrap{flex-direction:column}
+    nav.toc{position:static; width:auto; flex:none; max-height:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <span class="star">★</span>
+  <h1>ЫвакОС - Архитектура системы</h1>
+  <span class="ver">© Ывак Inc. · версия 0.11</span>
+</header>
+
+<div class="wrap">
+
+<!-- ОГЛАВЛЕНИЕ -->
+<nav class="toc">
+  <h2>Содержание</h2>
+  <ol>
+    <li><a href="#intro">Что это такое</a></li>
+    <li><a href="#hardware">Железо и тулчейн</a></li>
+    <li><a href="#boot">Загрузка: от кнопки до десктопа</a></li>
+    <li><a href="#rings">Кольца защиты процессора</a></li>
+    <li><a href="#gdt">Сегменты, GDT и TSS</a></li>
+    <li><a href="#interrupts">Прерывания и IDT</a></li>
+    <li><a href="#memory">Память: PMM, страницы, куча</a></li>
+    <li><a href="#sched">Многозадачность</a></li>
+    <li><a href="#syscall">Системные вызовы</a></li>
+    <li><a href="#ring3">Кольцо 3 и программы</a></li>
+    <li><a href="#drivers">Драйверы устройств</a></li>
+    <li><a href="#usb">USB: xHCI и HID</a></li>
+    <li><a href="#graphics">Графика и GUI</a></li>
+    <li><a href="#fs">Файловая система и диск</a></li>
+    <li><a href="#filemap">Карта исходников</a></li>
+    <li><a href="#build">Сборка и запуск</a></li>
+    <li><a href="#glossary">Глоссарий</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<!-- HERO -->
+<section class="hero">
+  <h2>★ ЫвакОС</h2>
+  <p class="tagline">Самодельная операционная система. Ассемблер + C++. x86-64. С нуля.</p>
+  <p>ЫвакОС - это операционная система, написанная вручную: от первой инструкции, которую
+  выполняет процессор после загрузчика, до графического рабочего стола с окнами, терминалом
+  и запускаемыми программами. Никакого Linux под капотом - это <strong>собственное ядро</strong>,
+  своя память, свой планировщик, свои драйверы клавиатуры, мыши, USB и диска.</p>
+  <p>Этот документ - карта всей системы: как процессор переходит в защищённый 64-битный режим,
+  что такое "кольца защиты", как ядро делит память, переключает задачи и общается с железом.
+  Читается сверху вниз, но можно прыгать по разделам слева.</p>
+</section>
+
+<!-- 1. ЧТО ЭТО -->
+<section id="intro">
+  <h2><span class="num">1</span> Что это вообще такое</h2>
+  <p>Операционная система - это программа-прослойка между <em>железом</em> (процессор, память,
+  диск, клавиатура) и <em>прикладными программами</em>. Её работа:</p>
+  <ul>
+    <li>забрать управление у загрузчика и настроить процессор;</li>
+    <li>поделить оперативную память и раздавать её по запросу;</li>
+    <li>создавать иллюзию, что несколько программ работают "одновременно" (многозадачность);</li>
+    <li>прятать железо за драйверами (программа печатает текст, не зная, какой у тебя GPU);</li>
+    <li>защищать систему от программ и программы друг от друга (кольца защиты).</li>
+  </ul>
+  <p>ЫвакОС делает всё это. Ядро (<code>kernel/</code>) написано на C++20 без стандартной
+  библиотеки (<em>freestanding</em>: нет <code>std::vector</code>, нет <code>malloc</code> -
+  всё своё) плюс куски на ассемблере там, где C++ не дотягивается до железа (переключение
+  стека, вход в кольцо 3, обработчики прерываний).</p>
+
+  <div class="grid">
+    <div class="card"><h4>Что уже работает</h4>
+      Графика 1080p, кириллический шрифт, рабочий стол с окнами, терминал с командами,
+      многозадачность, страничная память, диск (своя ФС), пользовательские программы в кольце&nbsp;3,
+      USB-клавиатура и мышь на реальном железе.</div>
+    <div class="card"><h4>Чем пишется</h4>
+      <span class="pill">clang++ → ELF</span><span class="pill">NASM/GAS</span>
+      <span class="pill">Limine</span><span class="pill">QEMU+OVMF</span>
+      <span class="pill red">реальный ПК (5950X)</span></div>
+    <div class="card"><h4>Стиль</h4>
+      Советский ретро-вайб, интерфейс полностью на русском, тема: кремовый рабочий стол,
+      синие панели, красный акцент.</div>
+  </div>
+</section>
+
+<!-- 2. ЖЕЛЕЗО -->
+<section id="hardware">
+  <h2><span class="num">2</span> Железо и тулчейн</h2>
+  <table>
+    <tr><th>Что</th><th>Выбор</th><th>Почему</th></tr>
+    <tr><td>Архитектура</td><td>x86-64 (AMD Zen3, Ryzen 9 5950X)</td><td>реальная машина, на которой ОС загружается</td></tr>
+    <tr><td>Режим CPU</td><td>long mode (64-бит)</td><td>современный режим, плоская память, много регистров</td></tr>
+    <tr><td>Загрузчик</td><td>Limine (UEFI/GOP)</td><td>грузит ELF-ядро и даёт готовый framebuffer - не надо писать VESA-магию</td></tr>
+    <tr><td>Графика</td><td>линейный framebuffer 1920×1080×32</td><td>один монитор, прямой доступ к пикселям (32 бита = RGB)</td></tr>
+    <tr><td>Компилятор</td><td>clang++ <code>--target=x86_64-elf</code></td><td>кросс-сборка под голое железо без ОС</td></tr>
+    <tr><td>Эмулятор</td><td>QEMU + OVMF (UEFI)</td><td>быстрый цикл правок до запуска на железе</td></tr>
+  </table>
+  <div class="callout info"><span class="tag">Важно про экран</span> Limine отдаёт <em>один</em>
+  framebuffer на один монитор. Два независимых разрешения (2K+4K) без полноценного драйвера
+  GPU невозможны. Раньше на 4К-мониторе всё было крошечным (шрифт 8×16) - поэтому в
+  <code>limine.conf</code> жёстко задан режим <code>1920×1080×32</code> как аппаратный максимум.</div>
+</section>
+
+<!-- 3. ЗАГРУЗКА -->
+<section id="boot">
+  <h2><span class="num">3</span> Загрузка: от кнопки питания до десктопа</h2>
+  <p>Когда ты жмёшь Power, проходит длинная цепочка передачи управления. Каждое звено
+  настраивает чуть больше и передаёт следующему:</p>
+
+  <div class="diagram">
+[ Кнопка ON ]
+      │
+      ▼
+┌─────────────────┐  Прошивка материнки. Инициализирует ОЗУ, ищет
+│  UEFI (BIOS)    │  загрузочное устройство (нашу флешку / ESP-раздел).
+└────────┬────────┘
+         ▼
+┌─────────────────┐  /EFI/BOOT/BOOTX64.EFI - читает limine.conf,
+│  Limine         │  выставляет видеорежим 1920×1080, загружает
+│  (загрузчик)    │  ядро yvakos.elf в память (higher-half), грузит
+└────────┬────────┘  модули-программы, прыгает в kmain().
+         ▼
+┌─────────────────┐  boot.cpp :: kmain()  - наш код наконец-то!
+│  Ядро ЫвакОС    │  Дальше - пошаговая инициализация подсистем.
+└────────┬────────┘
+         ▼
+   Рабочий стол
+  </div>
+
+  <h3>Что делает <code>kmain()</code> по шагам</h3>
+  <p>Файл <code>kernel/src/boot.cpp</code>. Порядок строгий - каждый шаг опирается на предыдущий:</p>
+  <table>
+    <tr><th>#</th><th>Вызов</th><th>Что настраивает</th></tr>
+    <tr><td>1</td><td><code>fb::init()</code></td><td>framebuffer от Limine (адрес, ширина, pitch, формат пикселя)</td></tr>
+    <tr><td>2</td><td><code>font::init()</code></td><td>PSF2-шрифт 8×16 с кириллицей (встроен в ядро через <code>.incbin</code>)</td></tr>
+    <tr><td>3</td><td><code>gdt::init()</code></td><td>таблица сегментов + TSS - фундамент колец защиты</td></tr>
+    <tr><td>4</td><td><code>interrupts::init()</code></td><td>таблица прерываний (IDT): как реагировать на ошибки и устройства</td></tr>
+    <tr><td>5</td><td><code>pic::remap()</code></td><td>контроллер прерываний 8259 - перенаправляет IRQ устройств</td></tr>
+    <tr><td>6</td><td><code>pmm::init()</code></td><td>менеджер физических страниц (по карте памяти от Limine)</td></tr>
+    <tr><td>7</td><td><code>heap::init()</code></td><td>куча <code>kmalloc/kfree</code> - динамическая память ядра</td></tr>
+    <tr><td>8</td><td><code>fs::init()</code> + <code>blk::init()</code></td><td>файловая система в ОЗУ; поиск диска; загрузка с диска</td></tr>
+    <tr><td>9</td><td><code>pit::init(100)</code></td><td>таймер 100 Гц - "сердцебиение" для многозадачности</td></tr>
+    <tr><td>10</td><td><code>ps2::/keyboard::/mouse::init()</code></td><td>устройства ввода PS/2</td></tr>
+    <tr><td>11</td><td><code>gui::init()</code></td><td>рисует рабочий стол, панель, окно</td></tr>
+    <tr><td>12</td><td><code>sched::init/create()</code></td><td>создаёт потоки: GUI, USB, пул процессов</td></tr>
+    <tr><td>13</td><td><code>interrupts::enable()</code> + <code>sched::start()</code></td><td>включает прерывания → многозадачность поехала</td></tr>
+  </table>
+  <p>После <code>sched::start()</code> исходный контекст <code>kmain</code> становится
+  "потоком 0" (idle) и просто крутит <code>hlt</code>, отдавая процессор реальным потокам.</p>
+</section>
+
+<!-- 4. КОЛЬЦА -->
+<section id="rings">
+  <h2><span class="num">4</span> Кольца защиты процессора <span class="pill red">ключевая тема</span></h2>
+  <p>Процессор x86 умеет работать на четырёх уровнях привилегий - их называют
+  <strong>кольцами</strong> (rings). Это аппаратная защита: чем меньше номер кольца,
+  тем больше власти.</p>
+
+  <div class="diagram">
+        ┌───────────────────────────────────────────┐
+        │  Кольцо 0  - ЯДРО (полная власть)          │
+        │   ┌─────────────────────────────────────┐  │
+        │   │  Кольцо 1  - (не используется)       │  │
+        │   │   ┌───────────────────────────────┐  │  │
+        │   │   │  Кольцо 2  - (не используется) │  │  │
+        │   │   │   ┌─────────────────────────┐  │  │  │
+        │   │   │   │ Кольцо 3 - ПРОГРАММЫ     │  │  │  │
+        │   │   │   │ (минимум прав)          │  │  │  │
+        │   │   │   └─────────────────────────┘  │  │  │
+        │   │   └───────────────────────────────┘  │  │
+        │   └─────────────────────────────────────┘  │
+        └───────────────────────────────────────────┘
+  </div>
+
+  <table class="ring-table">
+    <tr><th>Кольцо</th><th>Кто там</th><th>Что можно</th></tr>
+    <tr><td>0</td><td><strong>Ядро ЫвакОС</strong></td><td>Всё: прямой доступ к железу (порты <code>in/out</code>), управление страницами, прерывания, любая память. Если код кольца&nbsp;0 ошибётся - падает вся система.</td></tr>
+    <tr><td>1-2</td><td>пусто</td><td>Исторически - для драйверов. Современные ОС (и ЫвакОС) их не используют: только 0 и 3.</td></tr>
+    <tr><td>3</td><td><strong>Программы пользователя</strong> (hello, paint, catch)</td><td>Только своя память и "разрешённые" действия. Нельзя трогать порты, чужую память, прерывания. Чтобы что-то сделать с железом - нужно <em>попросить</em> ядро через системный вызов.</td></tr>
+  </table>
+
+  <h3>Зачем это нужно</h3>
+  <p>Представь: программа-игра <code>catch.c</code> содержит баг и пишет мусор по случайному
+  адресу памяти. Без колец она бы затёрла ядро или другую программу - и всё повисло.
+  В кольце&nbsp;3 процессор <em>аппаратно</em> запрещает ей выходить за свою память:
+  при попытке возникает <strong>исключение #PF (Page Fault)</strong>, ядро его ловит и
+  показывает экран паники вместо тотального краха.</p>
+
+  <h3>Как происходит переход между кольцами</h3>
+  <p>Кольцо хранится в младших двух битах селектора кода (поле <code>CPL</code> - Current
+  Privilege Level). Переходы строго регламентированы:</p>
+  <ul>
+    <li><strong>0 → 3</strong> (ядро запускает программу): инструкция <code>iretq</code>
+      с кадром, где <code>cs=0x1B</code> (кольцо 3). См. <code>cpu/usermode.S :: enter_ring3</code>.</li>
+    <li><strong>3 → 0</strong> (программа просит ядро): инструкция <code>int 0x80</code>
+      - программный "прерывание-вызов". Процессор сам поднимает привилегии до кольца&nbsp;0,
+      переключает стек на <em>стек ядра</em> (из TSS) и прыгает в обработчик.</li>
+  </ul>
+  <div class="callout warn"><span class="tag">Архитектурное решение ЫвакОС</span>
+  Программы кольца&nbsp;3 живут в <em>общем</em> адресном пространстве (без отдельного CR3 на
+  процесс), но грузятся по разным адресам и компилируются позиционно-независимо (<code>-fPIC</code>).
+  Это проще и безопаснее для самодельной ОС, чем полная изоляция страниц - её добавим позже.</div>
+</section>
+
+<!-- 5. GDT -->
+<section id="gdt">
+  <h2><span class="num">5</span> Сегменты, GDT и TSS</h2>
+  <p>В 64-битном режиме сегментация почти отключена (память "плоская"), но процессор всё
+  равно требует <strong>GDT</strong> - Глобальную Таблицу Дескрипторов - чтобы знать, какой
+  код в каком кольце. Файл <code>cpu/gdt.cpp</code>.</p>
+  <table>
+    <tr><th>Селектор</th><th>Что</th><th>Кольцо</th></tr>
+    <tr><td><code>0x00</code></td><td>null (обязательный пустой)</td><td>-</td></tr>
+    <tr><td><code>0x08</code></td><td>код ядра</td><td>0</td></tr>
+    <tr><td><code>0x10</code></td><td>данные ядра</td><td>0</td></tr>
+    <tr><td><code>0x18</code></td><td>код пользователя</td><td>3</td></tr>
+    <tr><td><code>0x20</code></td><td>данные пользователя</td><td>3</td></tr>
+    <tr><td><code>0x28</code></td><td>TSS (Task State Segment)</td><td>-</td></tr>
+  </table>
+  <h3>TSS - зачем</h3>
+  <p>Когда программа в кольце&nbsp;3 делает <code>int 0x80</code>, процессору нужен
+  <em>безопасный стек ядра</em> (нельзя продолжать на стеке программы - он не доверенный).
+  Адрес этого стека процессор берёт из поля <code>TSS.rsp0</code>. При каждом переключении
+  потока планировщик обновляет <code>TSS.rsp0</code> на стек текущего потока
+  (<code>gdt::setKernelStack()</code>) - это обязательно, чтобы несколько программ кольца&nbsp;3
+  работали корректно.</p>
+</section>
+
+<!-- 6. ПРЕРЫВАНИЯ -->
+<section id="interrupts">
+  <h2><span class="num">6</span> Прерывания и таблица IDT</h2>
+  <p>Прерывание - это сигнал "брось всё и обработай событие". Бывают трёх видов:</p>
+  <ul>
+    <li><strong>Исключения</strong> (0-31): ошибки CPU - деление на ноль (#DE),
+      обращение к чужой памяти (#PF), неверная инструкция (#UD).</li>
+    <li><strong>Аппаратные (IRQ)</strong>: устройства просят внимания - таймер, клавиатура, мышь.</li>
+    <li><strong>Программные</strong>: <code>int 0x80</code> - наш системный вызов.</li>
+  </ul>
+  <p>Таблица <strong>IDT</strong> (<code>cpu/interrupts.cpp</code>) на 256 входов говорит
+  процессору: "для вектора N прыгай по этому адресу". Заглушки-обработчики на ассемблере
+  (<code>cpu/isr.S</code>, генерируется скриптом) сохраняют все регистры в структуру
+  <code>Registers</code> и зовут общий C++-диспетчер <code>isr_dispatch</code>.</p>
+
+  <h3>PIC - кто переводит IRQ в векторы</h3>
+  <p>Контроллер прерываний 8259 (<code>cpu/pic.cpp</code>) перенастраивается
+  (<code>remap</code>), чтобы IRQ устройств не конфликтовали с исключениями CPU:</p>
+  <table>
+    <tr><th>IRQ</th><th>Устройство</th><th>Вектор</th></tr>
+    <tr><td>0</td><td>таймер PIT</td><td>0x20</td></tr>
+    <tr><td>1</td><td>клавиатура PS/2</td><td>0x21</td></tr>
+    <tr><td>2</td><td>каскад (связь двух PIC)</td><td>0x22</td></tr>
+    <tr><td>12</td><td>мышь PS/2</td><td>0x2C</td></tr>
+  </table>
+  <div class="callout info"><span class="tag">Хитрость переключения задач</span>
+  Когда срабатывает таймер (вектор 32), диспетчер <code>isr_dispatch</code> возвращает
+  <code>void*</code> - <em>новый</em> указатель стека. Ассемблер <code>isr.S</code> делает
+  <code>mov %rax, %rsp</code> сразу после <code>call</code> - и вот мы уже на стеке другого
+  потока. Так одно прерывание = одно переключение контекста.</div>
+</section>
+
+<!-- 7. ПАМЯТЬ -->
+<section id="memory">
+  <h2><span class="num">7</span> Память: страницы, PMM и куча</h2>
+  <p>Память в ЫвакОС живёт на трёх уровнях абстракции:</p>
+
+  <div class="diagram">
+┌──────────────────────────────────────────────────────────┐
+│  kmalloc / kfree   - куча: "дай мне 200 байт под объект"  │  ← heap.cpp
+├──────────────────────────────────────────────────────────┤
+│  VMM (страницы)    - "отобрази физ. страницу на адрес"    │  ← vmm.cpp
+├──────────────────────────────────────────────────────────┤
+│  PMM (физ. кадры)  - "дай свободную страницу 4 КиБ"       │  ← pmm.cpp
+└──────────────────────────────────────────────────────────┘
+            ▲ всё опирается на карту памяти от Limine
+  </div>
+
+  <h3>PMM - менеджер физических страниц</h3>
+  <p><code>mem/pmm.cpp</code>. Limine даёт <em>карту памяти</em>: какие куски ОЗУ свободны,
+  какие заняты. PMM строит <strong>битовую карту</strong> (1 бит = 1 страница 4 КиБ:
+  занята/свободна) и по запросу выдаёт/возвращает страницы. Это самый низкий уровень -
+  "сырая" физическая память.</p>
+
+  <h3>VMM - виртуальная память и страницы</h3>
+  <p><code>mem/vmm.cpp</code>. Процессор обращается к <em>виртуальным</em> адресам,
+  а таблицы страниц (4 уровня в x86-64) переводят их в физические. VMM умеет:</p>
+  <ul>
+    <li><code>mapUserPage</code> - отобразить физ. страницу в адрес программы кольца&nbsp;3
+      (с флагами U/S = "доступно пользователю", RW, снять NX);</li>
+    <li><code>mapMmio</code> - отобразить регистры устройства (например, USB-контроллера)
+      как <em>некешируемую</em> память - иначе CPU кешировал бы регистры железа, и драйвер
+      читал бы устаревшие значения.</li>
+  </ul>
+  <p>Limine использует <strong>HHDM</strong> (Higher Half Direct Map) - вся физическая память
+  заранее видна по фиксированному смещению. Удобно: чтобы прочитать физ. адрес, прибавляешь
+  смещение HHDM и читаешь.</p>
+
+  <h3>Куча ядра</h3>
+  <p><code>mem/heap.cpp</code> - арена 16 МиБ, алгоритм <em>first-fit</em> с объединением
+  соседних свободных блоков (coalesce). Это <code>kmalloc/kfree</code> - на них стоит
+  файловая система, реестр программ и всё, что создаётся динамически.</p>
+</section>
+
+<!-- 8. МНОГОЗАДАЧНОСТЬ -->
+<section id="sched">
+  <h2><span class="num">8</span> Многозадачность</h2>
+  <p>Один процессор не может выполнять две программы буквально одновременно (в этой версии
+  используется одно ядро для планировщика). Иллюзия параллельности создаётся
+  <strong>вытесняющим планировщиком</strong> (<code>sched/sched.cpp</code>): таймер 100&nbsp;раз
+  в секунду прерывает текущий поток и отдаёт процессор следующему по кругу (round-robin).</p>
+
+  <h3>Что такое поток здесь</h3>
+  <p>Структура <code>Thread</code> хранит: вершину стека ядра (<code>kstackTop</code>),
+  владельца (<code>owner</code> - для процессов кольца&nbsp;3) и сохранённый контекст.
+  Создание потока (<code>sched::create</code>) строит на его стеке поддельный кадр прерывания
+  - будто поток только что был прерван таймером, - так что первое же переключение "возвращает"
+  управление в его функцию.</p>
+
+  <div class="diagram">
+Таймер (100 Гц)
+     │  int 0x20
+     ▼
+isr.S сохраняет регистры потока А на его стек
+     │
+     ▼
+sched::onTimer():
+   • запомнить rsp потока А
+   • выбрать поток Б (следующий по кругу)
+   • gdt::setKernelStack(Б.kstackTop)   ← TSS.rsp0 на новый поток
+   • вернуть rsp потока Б
+     │
+     ▼
+isr.S:  mov %rax,%rsp;  восстановить регистры;  iretq
+     │
+     ▼
+Продолжается поток Б (как будто и не прерывался)
+  </div>
+
+  <p>Постоянные потоки в системе: <strong>GUI-поток</strong> (рисует десктоп, обрабатывает
+  ввод), <strong>USB-поток</strong> (опрашивает xHCI-контроллеры), <strong>пул процессов</strong>
+  (до 4 одновременных программ кольца&nbsp;3) и <strong>idle</strong> (поток 0, крутит <code>hlt</code>).</p>
+</section>
+
+<!-- 9. СИСТЕМНЫЕ ВЫЗОВЫ -->
+<section id="syscall">
+  <h2><span class="num">9</span> Системные вызовы - мост из кольца 3 в ядро</h2>
+  <p>Программа кольца&nbsp;3 не может сама нарисовать пиксель - у неё нет доступа к
+  framebuffer. Она <em>просит</em> ядро через системный вызов. Механизм:
+  <code>int 0x80</code> с номером вызова в регистре и аргументами в других регистрах.</p>
+  <p>Шлюз настроен с <code>DPL=3</code> (<code>cpu/interrupts.cpp</code>) - чтобы кольцо&nbsp;3
+  имело право его вызвать. Диспетчер (<code>syscall.cpp</code>) разбирает номер:</p>
+  <table>
+    <tr><th>№</th><th>Вызов</th><th>Делает</th></tr>
+    <tr><td>0</td><td>exit</td><td>завершить программу, вернуть управление ядру</td></tr>
+    <tr><td>1</td><td>print</td><td>напечатать строку в терминал</td></tr>
+    <tr><td>2</td><td>getpid</td><td>вернуть номер процесса</td></tr>
+    <tr><td>11-15</td><td>графика</td><td>clear / rect / text / pixel / flush - рисование в холст окна</td></tr>
+    <tr><td>20</td><td>poll_event</td><td>забрать событие (клавиша, мышь, клик, закрытие)</td></tr>
+    <tr><td>21</td><td>wait</td><td>заснуть до следующего события (<code>sti; hlt</code>)</td></tr>
+  </table>
+  <p>Программа рисует не прямо в экран, а в свой <strong>холст</strong> (буфер
+  <code>u32[640×400]</code>). GUI-поток периодически "сливает" (blit) этот холст в окно
+  на экране. Так программа кольца&nbsp;3 изолирована от настоящего framebuffer.</p>
+</section>
+
+<!-- 10. КОЛЬЦО 3 -->
+<section id="ring3">
+  <h2><span class="num">10</span> Кольцо 3 на практике: как живёт программа</h2>
+  <p>Пользовательские программы лежат в <code>userland/</code> (<code>hello.c</code>,
+  <code>paint.c</code>, <code>catch.c</code>). Они пишутся на чистом C с заголовком
+  <code>yvakos.h</code> - это SDK: тонкие обёртки над системными вызовами
+  (<code>yv_rect</code>, <code>yv_text</code>, <code>yv_poll</code>, <code>yv_exit</code> …).</p>
+
+  <h3>Жизненный цикл</h3>
+  <ol>
+    <li><strong>Сборка</strong>: <code>clang -fPIC</code> → <code>ld</code> → <code>objcopy -O binary</code>
+      = плоский позиционно-независимый бинарник. Упаковывается модулем Limine.</li>
+    <li><strong>Реестр</strong>: при загрузке <code>registerPrograms()</code> регистрирует
+      каждый модуль по имени (<code>apps/program.cpp</code>).</li>
+    <li><strong>Запуск</strong>: "Пуск → программа" или команда <code>run hello</code>.
+      Неустановленную программу сначала ставит <em>установщик</em> (анимация ~15&nbsp;с - чисто эстетика).</li>
+    <li><strong>Исполнение</strong>: <code>process::launch</code> берёт слот в пуле (до 4),
+      отображает код по адресу <code>0x10000000 + slot×0x08000000</code>, ставит стек,
+      и <code>enter_ring3</code> прыгает в программу. У каждого слота свой поток, свой холст,
+      своя очередь событий.</li>
+    <li><strong>Завершение</strong>: <code>exit</code> или кнопка ✕ - слот освобождается.</li>
+  </ol>
+  <div class="callout"><span class="tag">Тест на прочность</span> Команда терминала
+  <code>crash</code> намеренно вызывает исключение (#UD/#DE/#PF) - проверка, что ядро ловит
+  ошибки и показывает <em>полноэкранную панику</em>, а не молча виснет. А команда
+  <code>вирус</code> - спецэффект порчи изображения (живой глитч фреймбуфера) для антуража.</div>
+</section>
+
+<!-- 11. ДРАЙВЕРЫ -->
+<section id="drivers">
+  <h2><span class="num">11</span> Драйверы устройств</h2>
+  <p>Драйвер - код, который умеет говорить с конкретным железом и прячет его за простым
+  интерфейсом. Все в <code>kernel/src/drivers/</code>.</p>
+  <div class="grid">
+    <div class="card"><h4>PS/2 (ps2, keyboard, mouse)</h4>
+      Классическая клавиатура и мышь через порты <code>0x60/0x64</code>. IRQ1 и IRQ12.
+      Клавиатура: раскладки US+RU, переключение Alt+Shift. Мышь в QEMU использует
+      абсолютный режим VMMouse (бэкдор-порт), чтобы курсор не "захватывался".</div>
+    <div class="card"><h4>PCI (pci)</h4>
+      Перебор шины через порты <code>0xCF8/0xCFC</code>. Находит устройства по классу
+      (диск, USB-контроллер), читает BAR (адреса регистров), включает bus-master.
+      <code>findAll()</code> возвращает <em>все</em> совпадения - критично для USB.</div>
+    <div class="card"><h4>Диск (ata, ahci, blk)</h4>
+      Два пути к диску: ATA PIO (старые машины) и AHCI/SATA (современные, q35 и реальное
+      железо) через DMA. <code>blk</code> - фасад: выбирает доступный.</div>
+    <div class="card"><h4>USB (xhci)</h4>
+      Самый сложный драйвер - см. отдельный раздел ниже.</div>
+    <div class="card"><h4>Таймер (pit)</h4>
+      Programmable Interval Timer на 100 Гц - пульс планировщика и часов.</div>
+    <div class="card"><h4>Пищалка (speaker)</h4>
+      PC-спикер для звуков (в QEMU выводится в хостовой звук).</div>
+  </div>
+  <div class="callout warn"><span class="tag">Защита диска на реальном ПК</span>
+  Чтобы случайно не затереть таблицу разделов настоящего SATA-диска пользователя,
+  <code>fs::saveToDisk</code> записывает сектор&nbsp;0 <em>только</em> если там уже наша
+  сигнатура <code>YVKF</code> или одни нули. Чтение безопасно всегда.</div>
+</section>
+
+<!-- 12. USB -->
+<section id="usb">
+  <h2><span class="num">12</span> USB: xHCI и HID <span class="pill gold">самое сложное</span></h2>
+  <p>USB на современной машине - это не "воткнул и читаешь байты". Между клавиатурой и ядром
+  стоит <strong>xHCI</strong> - хост-контроллер USB 3.0 с собственной системой колец команд,
+  событий и передач в памяти. Файл <code>drivers/xhci.cpp</code> (~700 строк) запускается
+  в отдельном потоке, чтобы долгая инициализация не вешала загрузку.</p>
+
+  <h3>Как это устроено</h3>
+  <ul>
+    <li><strong>Регистры</strong>: capability / operational / runtime / doorbell - отображены
+      как MMIO (<code>vmm::mapMmio</code>, некешируемо).</li>
+    <li><strong>Кольца (rings)</strong>: командное кольцо (ядро → контроллер), событийное
+      кольцо (контроллер → ядро), и на каждый эндпойнт устройства - кольцо передач. Элемент
+      кольца - TRB (Transfer Request Block).</li>
+    <li><strong>Энумерация</strong>: сброс порта → Enable Slot → Address Device → читаем
+      дескрипторы устройства → SET_CONFIG → настраиваем эндпойнт → SET_PROTOCOL → ставим
+      Normal TRB и звоним в "дверной звонок" (doorbell).</li>
+    <li><strong>HID</strong> (Human Interface Device): клавиатуры/мыши шлют отчёты по
+      interrupt-эндпойнту. Их формат описан <em>report-дескриптором</em>, который драйвер
+      разбирает, чтобы знать, где биты X/Y/кнопок.</li>
+  </ul>
+
+  <div class="callout info"><span class="tag">Большое открытие на реальном железе</span>
+  На десктопе 5950X оказалось <strong>два xHCI-контроллера</strong>: чипсетный AMD
+  [1022:43ee] и процессорный AMD Matisse [1022:149c]. Реальная клавиатура (MonsGeek) и мышь
+  (Logitech G700s) висели на <em>втором</em>, а старый код через <code>pci::find</code> брал
+  только первый - поэтому ничего не работало. Исправлено поддержкой нескольких контроллеров
+  (массив <code>g_hc[4]</code>, <code>findAll</code>).</div>
+
+  <h3>История отладки (что было сломано)</h3>
+  <table>
+    <tr><th>Симптом</th><th>Причина</th><th>Фикс</th></tr>
+    <tr><td>Ничего не работает</td><td>клава/мышь на втором контроллере, его не инициализировали</td><td>мульти-контроллер</td></tr>
+    <tr><td>Отчёты терялись</td><td>главный цикл принимал только код завершения 1, а железо шлёт 13 (Short Packet)</td><td>принимать 1 и 13, всегда переставлять TRB</td></tr>
+    <tr><td>Мышь ползёт медленно</td><td>boot-протокол давал не тот формат; брали не те байты</td><td>разбор report-дескриптора, биты X/Y по 16 бит, Report-протокол</td></tr>
+    <tr><td>Клава мертва</td><td>report-дескриптор читали до SET_CONFIG → запрос отклонялся</td><td>читать после SET_CONFIG; Boot-протокол для клавы</td></tr>
+  </table>
+  <p>Для диагностики есть приложение <strong>"USB-отладка"</strong> (открывается по умолчанию):
+  показывает журнал контроллера, счётчики событий и на каждое устройство - слот, состояние
+  эндпойнта и живые байты отчёта. Это и был главный инструмент разгадки.</p>
+</section>
+
+<!-- 13. ГРАФИКА -->
+<section id="graphics">
+  <h2><span class="num">13</span> Графика и рабочий стол</h2>
+  <h3>Framebuffer - холст всего</h3>
+  <p><code>framebuffer.cpp</code>. Limine даёт линейный буфер: каждый пиксель - 32 бита
+  (RGB по сдвигам каналов). Базовые операции: <code>putPixel</code>, <code>fillRect</code>,
+  <code>clear</code>. Адресация: <code>base + y·pitch + x·4</code> (<em>pitch</em> - байт в
+  строке, может быть больше ширины×4).</p>
+
+  <h3>Шрифт</h3>
+  <p><code>font.cpp</code> + <code>font_data.S</code>. Системный <code>Cyr_a8x16.psfu</code>
+  (PSF2, 8×16, кириллица) встроен прямо в ядро через ассемблерный <code>.incbin</code>.
+  Текст в UTF-8 → glyph по таблице → рисуем 8×16 точек.</p>
+
+  <h3>GUI - рабочий стол с окнами</h3>
+  <p><code>gui/gui.cpp</code> - самый большой файл интерфейса. Модель: <strong>одно активное
+  приложение</strong> на всю рабочую область (не плавающие окна - пока).</p>
+  <ul>
+    <li><strong>Верхняя панель</strong>: часы, статус, индикаторы.</li>
+    <li><strong>Рабочая область</strong>: текущее приложение в рамке.</li>
+    <li><strong>Таскбар</strong> снизу с кнопкой <strong>"Пуск"</strong> и списком процессов.</li>
+    <li><strong>Меню Пуск</strong>: встроенные приложения (Терминал, Файлы, Монитор, О&nbsp;системе,
+      Часы, USB-отладка) + установленные программы.</li>
+    <li><strong>Курсор-стрелка</strong> рисуется в GUI-потоке с сохранением фона
+      (save-under) - не в обработчике прерывания.</li>
+  </ul>
+  <div class="callout info"><span class="tag">Принцип отрисовки</span>
+  Дискретные события (клик, переключение окна, меню) → полная перерисовка
+  (<code>redrawAll</code>). Живой ввод в терминал → инкрементально (быстро). Часы и панель -
+  раз в секунду. Так экран не мерцает и не тормозит. Тема: кремовый стол
+  <code>0xE7E0D0</code>, синие панели <code>0x29384F</code>, красный акцент <code>0xBE3A2B</code>.</div>
+</section>
+
+<!-- 14. ФС -->
+<section id="fs">
+  <h2><span class="num">14</span> Файловая система и диск</h2>
+  <p>ЫвакОС использует <strong>собственную</strong> файловую систему (не FAT32 - своя
+  надёжнее для самодельной ОС). <code>fs/ramfs.cpp</code> держит дерево каталогов и файлов
+  прямо в куче: <code>/bin</code>, <code>/etc/version</code>, <code>/home</code>,
+  <code>/readme.txt</code>.</p>
+  <h3>Постоянство (запись на диск)</h3>
+  <p>Дерево сериализуется на диск своим форматом: суперблок-сигнатура <code>YVKF</code> в
+  секторе&nbsp;0, затем рекурсивно узлы (1=файл, 2=каталог, 0=конец). При загрузке
+  <code>fs::loadFromDisk()</code> читает диск и, если суперблок валиден, заменяет дерево в
+  ОЗУ. Команды терминала: <code>save</code>, <code>load</code>, <code>disk</code>.</p>
+  <p>Командная оболочка (<code>apps/shell.cpp</code>) знает: <code>help, ls, cd, pwd, cat,
+  mkdir, touch, write, append, rm, echo, clear, mem, ps, uptime, ver, run, save, load,
+  disk, usb, crash, вирус</code>.</p>
+</section>
+
+<!-- 15. КАРТА ИСХОДНИКОВ -->
+<section id="filemap">
+  <h2><span class="num">15</span> Карта исходников</h2>
+  <div class="diagram filemap">
+YvakOS/
+├── <span class="dir">kernel/</span>                  <span class="cm"># ЯДРО (кольцо 0)</span>
+│   ├── linker.ld            <span class="cm"># раскладка ядра в памяти (higher-half)</span>
+│   └── src/
+│       ├── boot.cpp         <span class="cm"># kmain() - точка входа, инициализация</span>
+│       ├── limine.h         <span class="cm"># протокол загрузчика</span>
+│       ├── framebuffer.*    <span class="cm"># пиксели, прямоугольники</span>
+│       ├── font.* font_data.S <span class="cm"># PSF2-шрифт с кириллицей</span>
+│       ├── console.*        <span class="cm"># текстовая консоль со скроллом</span>
+│       ├── <span class="dir">cpu/</span>             <span class="cm"># низкоуровневое железо CPU</span>
+│       │   ├── gdt.*        <span class="cm"># сегменты + TSS (кольца)</span>
+│       │   ├── interrupts.* isr.S <span class="cm"># IDT, диспетчер прерываний</span>
+│       │   ├── pic.* pit.*  <span class="cm"># контроллер прерываний, таймер</span>
+│       │   ├── usermode.S   <span class="cm"># enter_ring3 (вход в кольцо 3)</span>
+│       │   └── load.S       <span class="cm"># загрузка GDT/IDT</span>
+│       ├── <span class="dir">mem/</span>             <span class="cm"># память</span>
+│       │   ├── pmm.*        <span class="cm"># физические страницы (битовая карта)</span>
+│       │   ├── vmm.*        <span class="cm"># таблицы страниц, MMIO</span>
+│       │   └── heap.*       <span class="cm"># kmalloc/kfree</span>
+│       ├── <span class="dir">sched/</span>           <span class="cm"># многозадачность</span>
+│       │   └── sched.*      <span class="cm"># потоки, переключение контекста</span>
+│       ├── <span class="dir">drivers/</span>         <span class="cm"># драйверы устройств</span>
+│       │   ├── ps2.* keyboard.* mouse.* <span class="cm"># ввод PS/2</span>
+│       │   ├── pci.*        <span class="cm"># шина PCI</span>
+│       │   ├── ata.* ahci.* blk.* <span class="cm"># диск (PIO / SATA)</span>
+│       │   ├── xhci.*       <span class="cm"># USB (xHCI + HID)</span>
+│       │   └── speaker.*    <span class="cm"># PC-пищалка</span>
+│       ├── <span class="dir">fs/</span>              <span class="cm"># файловая система</span>
+│       │   └── ramfs.*      <span class="cm"># дерево в ОЗУ + сохранение на диск</span>
+│       ├── <span class="dir">gui/</span>             <span class="cm"># рабочий стол</span>
+│       │   └── gui.*        <span class="cm"># панели, окна, меню, курсор</span>
+│       ├── <span class="dir">apps/</span>            <span class="cm"># приложения и процессы</span>
+│       │   ├── shell.*      <span class="cm"># командная оболочка</span>
+│       │   ├── program.*    <span class="cm"># реестр программ + сервер окон</span>
+│       │   ├── process.*    <span class="cm"># пул процессов кольца 3</span>
+│       │   └── virus.*      <span class="cm"># спецэффект порчи экрана</span>
+│       ├── syscall.*        <span class="cm"># системные вызовы (int 0x80)</span>
+│       └── lib/string.*     <span class="cm"># memcpy/memset и т.п. (своё)</span>
+│
+├── <span class="dir">userland/</span>               <span class="cm"># ПРОГРАММЫ (кольцо 3)</span>
+│   ├── yvakos.h             <span class="cm"># SDK: обёртки системных вызовов</span>
+│   ├── user.ld              <span class="cm"># раскладка программы (по 0x400000)</span>
+│   ├── hello.c catch.c paint.c <span class="cm"># примеры/игры</span>
+│
+├── limine.conf             <span class="cm"># конфиг загрузчика (разрешение, модули)</span>
+├── Makefile                <span class="cm"># сборка ядра, программ, образов</span>
+└── docs/
+    └── yvakos-architecture.html  <span class="cm"># этот документ</span>
+  </div>
+</section>
+
+<!-- 16. СБОРКА -->
+<section id="build">
+  <h2><span class="num">16</span> Сборка и запуск</h2>
+  <table>
+    <tr><th>Команда</th><th>Что делает</th></tr>
+    <tr><td><code>make</code></td><td>собрать ядро <code>build/yvakos.elf</code></td></tr>
+    <tr><td><code>make iso</code></td><td>загрузочный ISO (BIOS+UEFI) через Limine</td></tr>
+    <tr><td><code>make run</code></td><td>запуск в QEMU через UEFI (OVMF) + SATA-диск</td></tr>
+    <tr><td><code>make run-usb</code></td><td>QEMU с USB-клавиатурой/мышью (тест xHCI)</td></tr>
+    <tr><td><code>make usb</code></td><td>образ для флешки <code>build/yvakos-usb.img</code> (GPT+ESP)</td></tr>
+    <tr><td><code>make run-disk</code></td><td>QEMU на машине pc с ATA-диском (PIO)</td></tr>
+    <tr><td><code>make clean</code></td><td>очистить <code>build/</code></td></tr>
+  </table>
+  <h3>Запись на реальную флешку</h3>
+  <pre><code>make usb
+sudo dd if=build/yvakos-usb.img of=/dev/sdX bs=4M oflag=sync status=progress</code></pre>
+  <p>Затем грузиться с флешки на реальном ПК (Secure Boot выключить). Образ самодостаточен:
+  загрузчик, конфиг, ядро и программы - всё на одном ESP-разделе FAT32, поэтому UEFI находит
+  всё, что нужно.</p>
+  <div class="callout warn"><span class="tag">Внимание</span> <code>/dev/sdX</code> - это
+  <em>вся флешка</em>. Перепроверь букву диска (<code>lsblk</code>), иначе можно затереть не то.</div>
+</section>
+
+<!-- 17. ГЛОССАРИЙ -->
+<section id="glossary">
+  <h2><span class="num">17</span> Глоссарий</h2>
+  <table>
+    <tr><th>Термин</th><th>Что значит</th></tr>
+    <tr><td>Кольцо (ring)</td><td>аппаратный уровень привилегий CPU. 0 = ядро (всё можно), 3 = программы (минимум прав)</td></tr>
+    <tr><td>Long mode</td><td>64-битный режим работы процессора x86-64</td></tr>
+    <tr><td>Framebuffer</td><td>область памяти, где каждый адрес = пиксель на экране</td></tr>
+    <tr><td>GDT</td><td>Global Descriptor Table - таблица сегментов, задаёт кольца кода/данных</td></tr>
+    <tr><td>TSS</td><td>Task State Segment - хранит стек ядра для входа из кольца 3</td></tr>
+    <tr><td>IDT</td><td>Interrupt Descriptor Table - таблица обработчиков прерываний</td></tr>
+    <tr><td>IRQ</td><td>аппаратное прерывание от устройства (таймер, клавиатура…)</td></tr>
+    <tr><td>PIC</td><td>контроллер прерываний 8259 - переводит IRQ в векторы</td></tr>
+    <tr><td>PMM / VMM</td><td>менеджер физических / виртуальных страниц памяти</td></tr>
+    <tr><td>HHDM</td><td>Higher Half Direct Map - вся физ. память видна по фикс. смещению</td></tr>
+    <tr><td>MMIO</td><td>регистры устройства, отображённые в адресное пространство памяти</td></tr>
+    <tr><td>Страница</td><td>блок памяти 4 КиБ - единица отображения виртуальной памяти</td></tr>
+    <tr><td>Page Fault (#PF)</td><td>исключение при обращении к недоступной/чужой памяти</td></tr>
+    <tr><td>Системный вызов</td><td>способ программы кольца 3 попросить ядро (через int 0x80)</td></tr>
+    <tr><td>Планировщик</td><td>код, делящий процессорное время между потоками</td></tr>
+    <tr><td>Контекст</td><td>сохранённое состояние потока (регистры, стек)</td></tr>
+    <tr><td>xHCI</td><td>хост-контроллер USB 3.0</td></tr>
+    <tr><td>HID</td><td>Human Interface Device - класс USB для клавиатур/мышей</td></tr>
+    <tr><td>TRB</td><td>Transfer Request Block - элемент кольца USB-контроллера</td></tr>
+    <tr><td>PCI / BAR</td><td>шина устройств / адрес регистров устройства на ней</td></tr>
+    <tr><td>AHCI / SATA</td><td>интерфейс современных дисков (через DMA)</td></tr>
+    <tr><td>Limine</td><td>загрузчик, передающий управление ядру и дающий framebuffer</td></tr>
+    <tr><td>ELF</td><td>формат исполняемого файла ядра</td></tr>
+    <tr><td>freestanding</td><td>сборка без стандартной библиотеки (для голого железа)</td></tr>
+  </table>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <span class="star">★</span> ЫвакОС © Ывак Inc. - самодельная операционная система ·
+  документ архитектуры, версия 0.11 · <span class="star">★</span>
+</footer>
+
+</body>
+</html>
