@@ -2,6 +2,6 @@
 #pragma once
 #include "../types.h"
 namespace yvak::speaker {
-void tone(yvak::u32 hz);   // включить тон заданной частоты (0 - выключить)
+void tone(yvak::u32 hz);
 void silence();
 }

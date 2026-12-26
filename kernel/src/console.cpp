@@ -5,14 +5,12 @@
 #include "lib/string.h"
 
 namespace yvak::console {
-
 namespace {
-
 u32 g_fg = 0, g_bg = 0;
-u64 g_x0 = 0, g_y0 = 0;     // левый верхний угол области (пиксели)
-u64 g_wpx = 0, g_hpx = 0;   // размеры области (пиксели)
-u64 g_cols = 0, g_rows = 0; // в символах
-u64 g_col = 0, g_row = 0;   // курсор (символы)
+u64 g_x0 = 0, g_y0 = 0;
+u64 g_wpx = 0, g_hpx = 0;
+u64 g_cols = 0, g_rows = 0;
+u64 g_col = 0, g_row = 0;
 
 void drawGlyph(u32 codepoint, u64 cellX, u64 cellY) {
     u64 px = g_x0 + cellX * font::width();
@@ -27,27 +25,18 @@ void newline() {
     g_col = 0;
     ++g_row;
     if (g_row >= g_rows) {
-        // Скролл вверх на одну текстовую строку копированием пикселей.
-        // Строка целиком уходит в memcpy: побайтовый цикл был заметен на глаз,
-        // когда в терминал сыпался вывод программы.
-        //
-        // Отсечение тут обязательно, и это не перестраховка: окно терминала
-        // можно утащить за левый край экрана, тогда g_x0 приезжает сюда
-        // "отрицательным" (u64 завернулся), и memcpy уходил писать в чужую
-        // память. Ловилось это не сразу и не здесь.
         u32 gh = font::height();
         i64 cx = (i64)g_x0, cy = (i64)g_y0, cw = (i64)g_wpx, ch = (i64)g_hpx;
         if (fb::clipTo(cx, cy, cw, ch) && ch > (i64)gh) {
             for (i64 y = 0; y + (i64)gh < ch; ++y)
                 memcpy(fb::rowPtr(cy + y) + cx, fb::rowPtr(cy + y + gh) + cx, (u64)cw * 4);
-            fb::markDirty((u64)cx, (u64)cy, (u64)cw, (u64)ch);   // скролл писал в буфер напрямую
+            fb::markDirty((u64)cx, (u64)cy, (u64)cw, (u64)ch);
         }
         fb::fillRect(g_x0, g_y0 + (g_rows - 1) * gh, g_wpx, gh, g_bg);
         g_row = g_rows - 1;
     }
 }
-
-} // namespace
+}
 
 void setColors(u32 fgHex, u32 bgHex) {
     g_fg = fb::packHex(fgHex);
@@ -73,7 +62,7 @@ void putChar(u32 codepoint) {
     if (codepoint == '\n') { newline(); return; }
     if (codepoint == '\r') { g_col = 0; return; }
     if (codepoint == '\t') { g_col = (g_col + 4) & ~3ull; if (g_col >= g_cols) newline(); return; }
-    if (codepoint == 8) {  // backspace
+    if (codepoint == 8) {
         if (g_col > 0) { --g_col; drawGlyph(' ', g_col, g_row); }
         return;
     }
@@ -109,5 +98,4 @@ void printHex(u64 v) {
         if (nib || started || shift == 0) { putChar(hex[nib]); started = true; }
     }
 }
-
-} // namespace yvak::console
+}

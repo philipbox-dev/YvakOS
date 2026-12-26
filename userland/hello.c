@@ -1,6 +1,6 @@
 // ЫвакОС - пример GUI-программы на C (кольцо 3).
-// Рисует окно, считает кадры, ставит точки по кликам мыши, выходит по клавише.
-#include "yvakos.h"
+
+#include "yvgfx.h"
 
 static void utoa(unsigned v, char* out) {
     char tmp[12]; int i = 0;
@@ -18,9 +18,12 @@ static int ndots = 0;
 __attribute__((section(".text.start"))) void _start(void) {
     unsigned frame = 0;
     for (;;) {
-        // Фон и шапка.
-        yv_clear(0x202C3E);
-        yv_rect(0, 0, YV_CANVAS_W, 46, 0xBE3A2B);
+        // Кадр по окну (yvgfx.h): чёткий при любом размере, мышь в тех же координатах.
+        yg_fb f; yg_frame(&f, YV_CANVAS_W, YV_CANVAS_H);
+        yg_clear(&f, 0x202C3E);
+        yg_rect(&f, 0, 0, YV_CANVAS_W, 46, 0xBE3A2B);
+        for (int i = 0; i < ndots; ++i) yg_rect(&f, dotx[i] - 2, doty[i] - 2, 5, 5, 0xE8B923);
+        yg_present(&f);
         yv_text(16, 14, "Привет! Это программа на C для ЫвакОС.", 0xF0EADB);
 
         yv_text(16, 70,  "Я работаю в кольце 3 и рисую через системные вызовы.", 0xE7E0D0);
@@ -30,13 +33,8 @@ __attribute__((section(".text.start"))) void _start(void) {
         yv_text(16, 140, "Кадр:", 0xE8B923);
         yv_text(80, 140, num, 0xF0EADB);
 
-        // Нарисованные точки.
-        for (int i = 0; i < ndots; ++i)
-            yv_rect(dotx[i] - 2, doty[i] - 2, 5, 5, 0xE8B923);
-
         yv_flush();
 
-        // События.
         yv_event e;
         while (yv_poll(&e)) {
             if (e.type == YV_EV_KEY || e.type == YV_EV_CLOSE) yv_exit();

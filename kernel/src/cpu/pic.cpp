@@ -3,7 +3,6 @@
 #include "../io.h"
 
 namespace yvak::pic {
-
 using namespace yvak::io;
 
 namespace {
@@ -16,15 +15,16 @@ constexpr u8  EOI = 0x20;
 void remap() {
     outb(PIC1_CMD, ICW1_INIT | ICW1_ICW4); wait();
     outb(PIC2_CMD, ICW1_INIT | ICW1_ICW4); wait();
-    outb(PIC1_DATA, OFFSET1); wait();   // смещение векторов master
-    outb(PIC2_DATA, OFFSET2); wait();   // смещение векторов slave
-    outb(PIC1_DATA, 0x04); wait();      // slave на линии IRQ2
+    // Алишер
+    outb(PIC1_DATA, OFFSET1); wait();
+    outb(PIC2_DATA, OFFSET2); wait();
+    outb(PIC1_DATA, 0x04); wait();
     outb(PIC2_DATA, 0x02); wait();
     outb(PIC1_DATA, ICW4_8086); wait();
     outb(PIC2_DATA, ICW4_8086); wait();
 
-    outb(PIC1_DATA, 0xFF);             // замаскировать все линии
-    outb(PIC2_DATA, 0xFF);            // (нужные размаскируют драйверы)
+    outb(PIC1_DATA, 0xFF);
+    outb(PIC2_DATA, 0xFF);
 }
 
 void eoi(u8 irq) {
@@ -40,5 +40,4 @@ void setMask(u8 irq, bool masked) {
     else        val &= ~(1 << bit);
     outb(port, val);
 }
-
-} // namespace yvak::pic
+}

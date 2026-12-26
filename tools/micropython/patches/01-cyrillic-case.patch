@@ -1,0 +1,47 @@
+diff --git a/py/objstr.c b/py/objstr.c
+index b2516fa..6d5ba96 100644
+--- a/py/objstr.c
++++ b/py/objstr.c
+@@ -2034,12 +2034,42 @@ MP_DEFINE_CONST_FUN_OBJ_2(str_rpartition_obj, str_rpartition);
+ #endif
+ 
+ // Supposedly not too critical operations, so optimize for code size
++#if MICROPY_PY_BUILTINS_STR_UNICODE
++// YvakOS: Cyrillic letters (U+0400..U+045F) take two bytes in UTF-8 in both cases,
++// so the length of the string does not change.
++static unichar cyr_caseconv(unichar c, bool upper) {
++    if (upper) {
++        if (c >= 0x430 && c <= 0x44F) return c - 0x20;
++        if (c >= 0x450 && c <= 0x45F) return c - 0x50;
++    } else {
++        if (c >= 0x410 && c <= 0x42F) return c + 0x20;
++        if (c >= 0x400 && c <= 0x40F) return c + 0x50;
++    }
++    return c;
++}
++#endif
++
+ static mp_obj_t str_caseconv(unichar (*op)(unichar), mp_obj_t self_in) {
+     GET_STR_DATA_LEN(self_in, self_data, self_len);
+     vstr_t vstr;
+     vstr_init_len(&vstr, self_len);
+     byte *data = (byte *)vstr.buf;
++    #if MICROPY_PY_BUILTINS_STR_UNICODE
++    bool is_str = mp_obj_get_type(self_in) == &mp_type_str;
++    #endif
+     for (size_t i = 0; i < self_len; i++) {
++        #if MICROPY_PY_BUILTINS_STR_UNICODE
++        byte b = self_data[0];
++        if (is_str && (b == 0xD0 || b == 0xD1) && i + 1 < self_len && (self_data[1] & 0xC0) == 0x80) {
++            unichar c = ((b & 0x1F) << 6) | (self_data[1] & 0x3F);
++            c = cyr_caseconv(c, op == unichar_toupper);
++            *data++ = 0xC0 | (c >> 6);
++            *data++ = 0x80 | (c & 0x3F);
++            self_data += 2;
++            i++;
++            continue;
++        }
++        #endif
+         *data++ = op(*self_data++);
+     }
+     return mp_obj_new_str_type_from_vstr(mp_obj_get_type(self_in), &vstr);

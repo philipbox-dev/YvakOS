@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YScript - ЫвакОС</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">Язык YScript</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html">Терминал</a>
+  <a href="yscript.html" class="here">YScript</a>
+  <a href="yvakcc.html">ЫвакСС</a>
+  <a href="yvakjs.html">Приложения на JS</a>
+  <a href="primery.html">Примеры</a>
+</nav>
+<main>
+
+<h1>YScript</h1>
+<p class="lead">Небольшой язык с отступами, похожий на Python. Файлы с
+расширением <code>.ys</code> компилируются в байткод и выполняются машиной
+внутри ядра.</p>
+
+<div class="note"><strong>О числах.</strong> Ядро собрано без SSE, аппаратных
+дробных чисел в нём нет. Целые - точные 64-битные, а дробные хранятся как
+числа с фиксированной запятой 16.16, этого хватает для записей вроде
+<code>3.14</code>.</div>
+
+<h2>Как запускать</h2>
+<table>
+  <tr><th>Команда</th><th>Что делает</th></tr>
+  <tr><td><code>run файл.ys</code></td><td>Запустить программу</td></tr>
+  <tr><td><code>check файл.ys</code></td><td>Проверить синтаксис</td></tr>
+  <tr><td><code>build файл.ys</code></td><td>Собрать в байткод и показать размер</td></tr>
+  <tr><td><code>ide [файл.ys]</code></td><td>Открыть ЫвакIDE</td></tr>
+</table>
+<p>Код верхнего уровня выполняется сразу, функция <code>main</code> не нужна.</p>
+
+<h2>Основы</h2>
+<p>Блоки задаются отступами, комментарий начинается с <code>#</code>.</p>
+<pre><code>x = 5                 # переменная
+name = "мир"
+print("привет,", name)</code></pre>
+
+<h3>Ветвления и циклы</h3>
+<pre><code>if x &gt; 0:
+    print("больше нуля")
+elif x == 0:
+    print("ноль")
+else:
+    print("меньше нуля")
+
+i = 0
+while i &lt; 5:
+    print(i)
+    i = i + 1
+    if i == 3:
+        break          # ещё есть continue
+
+for x in range(1, 5):
+    print(x)</code></pre>
+
+<h3>Функции</h3>
+<pre><code>def add(a, b):
+    return a + b
+
+def factorial(n):
+    if n &lt;= 1:
+        return 1
+    return n * factorial(n - 1)
+
+print(add(2, 3), factorial(5))</code></pre>
+
+<h3>Списки</h3>
+<pre><code>xs = [10, 20, 30]
+print(xs[0], len(xs))
+append(xs, 40)
+xs[1] = 99
+for v in xs:
+    print(v)</code></pre>
+
+<h3>Структуры</h3>
+<pre><code>struct Point:
+    x
+    y
+
+struct Rect:
+    pos
+    w
+    h
+
+def area(r):
+    return r.w * r.h
+
+p = Point(10, 20)
+print(p.x)
+p.x = 99
+
+r = Rect(Point(0, 0), 40, 5)
+print(area(r), r.pos.x)</code></pre>
+<p>Поля задаются по порядку, пропущенные в конце становятся <code>None</code>.
+Структуры, как и списки, передаются по ссылке.</p>
+
+<h2>Операторы</h2>
+<table>
+  <tr><th>Группа</th><th>Операторы</th><th>Замечание</th></tr>
+  <tr><td>Арифметика</td><td><code>+ - * / %</code></td><td>Для двух целых <code>/</code> делит нацело</td></tr>
+  <tr><td>Сравнение</td><td><code>== != &lt; &gt; &lt;= &gt;=</code></td><td></td></tr>
+  <tr><td>Логика</td><td><code>and or not</code></td><td>Со срезанием: второй аргумент может не вычисляться</td></tr>
+  <tr><td>Биты</td><td><code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code></td><td>Только для целых</td></tr>
+  <tr><td>Записи</td><td><code>0xFF</code>, <code>3.14</code>, <code>"строка"</code>, <code>True False None</code></td><td></td></tr>
+</table>
+
+<h2>Встроенные функции</h2>
+<p><code>print</code>, <code>len</code>, <code>str</code>, <code>int</code>,
+<code>float</code>, <code>bool</code>, <code>abs</code>, <code>chr</code>,
+<code>ord</code>, <code>hex</code>, <code>rgb</code>,
+<code>range(n)</code> и <code>range(a, b[, шаг])</code>,
+<code>append(список, значение)</code>, <code>input()</code>.</p>
+
+<h3>Строки</h3>
+<pre><code>parts = split("a,b,c", ",")      # [a, b, c]; split(s) режет по пробелам
+print(join("-", parts))           # a-b-c
+print(find("мама", "ма"))         # 0, а если нет, то -1
+print(replace("кот", "т", "д"))   # код
+print(upper("ывак"), lower("ОС")) # ЫВАК ос, кириллица тоже
+print(strip("  x  "))             # x
+print(startswith("file.ys", "file"), endswith("file.ys", ".ys"))
+print(substr("abcdef", 2, 3))     # cde
+print(contains("ывакос", "ак"))   # True</code></pre>
+<p>Длина и номера символов считаются в байтах, как у <code>len</code> и
+<code>s[i]</code>: русская буква занимает два байта.</p>
+
+<h3>Списки</h3>
+<pre><code>xs = [5, 3, 9]
+insert(xs, 0, 7)      # [7, 5, 3, 9]
+print(pop(xs))        # 9, а pop(xs, 0) снимает первый
+sort(xs)              # на месте: числа по значению, строки по алфавиту
+remove(xs, 0)         # убрать по номеру
+print(contains(xs, 5))</code></pre>
+
+<h3>Словари</h3>
+<pre><code>d = dict()
+d["кот"] = 3
+d["пёс"] = 5
+print(d["кот"], len(d), has(d, "ёж"))
+for k in keys(d):
+    print(k, d[k])
+remove(d, "кот")
+print(d)              # {пёс: 5}</code></pre>
+<p>Ключом может быть строка или число. Чтение несуществующего ключа даёт ошибку
+выполнения, проверяйте его через <code>has</code>.</p>
+
+<h2>Системная библиотека</h2>
+
+<h3>Память</h3>
+<pre><code>p = alloc(64)        # адрес как число
+poke32(p, 12345)     # есть poke8 и poke16
+print(peek32(p))     # -&gt; 12345
+free(p)</code></pre>
+<p>Чтение и запись проверяются по границам выделенного куска: случайный адрес
+даёт ошибку выполнения, а не портит систему.</p>
+
+<h3>Файлы</h3>
+<pre><code>write_file("/note.txt", "привет\n")
+text = read_file("/note.txt")
+
+h = open("/log.txt", "a")   # "r" читать, "w" переписать, "a" дописать
+write(h, "строка\n")
+close(h)</code></pre>
+
+<h3>Время</h3>
+<pre><code>print(ticks(), uptime())    # такты таймера; секунды с запуска
+sleep(200)                  # миллисекунды</code></pre>
+
+<h3>Окно и рисование</h3>
+<pre><code>window("Моя программа", 400, 300)
+gfx_clear(0x101828)
+gfx_rect(20, 40, 100, 60, rgb(80, 160, 220))
+gfx_line(0, 0, 400, 300, 0xFFCC00)
+gfx_text(20, 130, "Привет!", 0xFFFFFF)
+gfx_flush()                 # показать нарисованное</code></pre>
+<p>Цвет задаётся как <code>0xRRGGBB</code> или <code>rgb(r, g, b)</code>.
+Программа рисует в своё окно на рабочем столе.</p>
+
+<h3>Клавиши и мышь</h3>
+<p>Программа работает по шагам, поэтому система не замирает, пока она
+крутится. <code>Esc</code> останавливает программу.</p>
+<pre><code>ev = poll_event()     # None или [тип, a, b]; тип 1 - клавиша, a - код
+
+while True:
+    ev = poll_event()
+    while ev != None:
+        k = ev[1]
+        if k == 119:      # w
+            print("вверх")
+        ev = poll_event()
+    sleep(16)</code></pre>
+<table>
+  <tr><th>Клавиша</th><th>Код</th></tr>
+  <tr><td>w a s d</td><td>119, 97, 115, 100</td></tr>
+  <tr><td>Стрелки влево, вправо, вверх, вниз</td><td>57344, 57345, 57346, 57347</td></tr>
+  <tr><td>Пробел</td><td>32</td></tr>
+</table>
+
+<h3>Прямые вызовы ядра</h3>
+<pre><code>syscall(1)          # такты
+syscall(2)          # секунды работы
+syscall(3, 100)     # пауза 100 мс
+syscall(4, 64)      # выделить 64 байта, вернёт адрес
+syscall(5, addr)    # освободить</code></pre>
+
+<h2>Модули и потоки</h2>
+<p><code>import имя</code> в начале строки подключает <code>имя.ys</code> из папки
+программы или по полному пути. Функции модуля видны во всей программе.</p>
+<pre><code>def считать(итог, n):
+    append(итог, n * n)
+
+итог = []
+t = thread_spawn("считать", итог, 12)
+while thread_alive(t):
+    sleep(10)
+print(итог)          # -&gt; [144]</code></pre>
+<p>Потоки идут по очереди внутри интерпретатора, <code>sleep</code> усыпляет только
+свой поток, данные передаются через списки и словари. <code>thread_count()</code>
+считает живые потоки.</p>
+
+<h2>Ошибки</h2>
+<p>Проверка показывает первую ошибку с номером строки, например
+<code>строка 4: ожидается ':'</code>. Ошибки во время работы (деление на ноль,
+выход за границы списка, зависший цикл) печатаются как
+<code>ошибка выполнения</code> и не роняют систему.</p>
+
+<div class="note">Готовые программы лежат в <code>~/Примеры</code>: разбор
+каждой - на странице <a href="primery.html">Примеры</a>.</div>
+
+</main>
+<footer>ЫвакОС, версия 1.7.</footer>
+</body>
+</html>

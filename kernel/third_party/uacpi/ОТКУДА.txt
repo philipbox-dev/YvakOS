@@ -1,0 +1,1 @@
+uACPI c0edece (2026-10-17), https://github.com/uACPI/uACPI, лицензия MIT (LICENSE). Без правок.

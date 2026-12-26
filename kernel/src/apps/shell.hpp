@@ -3,25 +3,61 @@
 #include "../types.h"
 
 namespace yvak::shell {
+void init();
+void onChar(yvak::u32 cp);
 
-void init();             // подготовить шелл, напечатать баннер и приглашение
-void onChar(yvak::u32 cp); // обработать введённый символ (эхо, правка строки, Enter)
-void render();           // перерисовать содержимое в консоль (при активации окна)
-void feed(const char* s, yvak::u64 n); // вывод от пользовательской программы
-void scriptFinished();   // YScript-программа завершилась - вернуть приглашение
+void onKey(yvak::u32 cp, yvak::u16 key, yvak::u8 mods);
 
-// Есть ли уже заведённый пользователь (/etc/passwd). false - нужен мастер
-// первого запуска.
+const char* prompt();
+void input(char* out, int cap);
+int  inputCaret();
+bool inputActive();
+bool jobActive();
+void cancelJob();
+void render();
+void feed(const char* s, yvak::u64 n);
+void scriptFinished();
+
 bool hasUser();
 
-// Завести профиль из мастера первого запуска: создать /home/<логин>, записать
-// /etc/passwd, перейти в домашний каталог и сохранить ФС.
+// Сессии для вкладок терминала: экран (через буфер вывода), строка ввода, папка,
+// история и root у каждой свои, учётная запись общая. Переключать можно, только пока
+// не идёт команда: поток задания в оболочке один.
+// here: новая сессия начинает в той же папке, что и текущая, а не дома.
+void* newSession(bool here = false);
+// Папка сессии целиком (nullptr - загруженная сейчас).
+void  sessionPath(const void* s, char* out, int cap);
+void  freeSession(void* s);
+void  saveSession(void* s);
+void  loadSession(const void* s);
+// Имя текущей папки сессии (nullptr - текущая сессия) для заголовка вкладки.
+const char* sessionDirName(const void* s);
+
+// Запускает GSP, если он ещё не работает, и включает тёмный выход. Вернёт текст ошибки или
+// nullptr. Из любого потока: в терминал ничего не пишет.
+const char* enableSecondMonitor();
+// Проверить копировщик карты и пустить через него вывод кадра. nullptr - получилось.
+const char* enableCopyEngine();
+
 void createProfile(const char* fullname, const char* login, const char* avatar);
 
-// Данные текущего пользователя - для меню "Пуск".
-const char* userName();     // отображаемое имя
+const char* userName();
+void setFullName(const char* name);
+bool renameUser(const char* from, const char* to);
 const char* userLogin();
-const char* userAvatar();   // ASCII-рожица либо имя файла из папки "Аватары"
+const char* userAvatar();
+void setAvatar(const char* av);
 const char* userHome();
 
-} // namespace yvak::shell
+// Несколько пользователей: каждая папка в /home (на флешке это корень YVAKDATA) -
+// свой пользователь. Экран входа даёт выбрать, кем войти.
+// Команды оболочки для поиска рабочего стола.
+int  commandCount();
+bool commandInfo(int i, const char** name, const char** alias, const char** args, const char** desc);
+
+constexpr int USERS_MAX = 8;
+constexpr int USER_LOGIN_MAX = 32;
+int listUsers(char (*out)[USER_LOGIN_MAX], int max);
+bool switchUser(const char* login);
+void lockOtherHomes();
+}

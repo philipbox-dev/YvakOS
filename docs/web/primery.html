@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Примеры - ЫвакОС</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">Примеры</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html">Терминал</a>
+  <a href="yscript.html">YScript</a>
+  <a href="yvakcc.html">ЫвакСС</a>
+  <a href="yvakjs.html">Приложения на JS</a>
+  <a href="primery.html" class="here">Примеры</a>
+</nav>
+<main>
+
+<h1>Примеры</h1>
+<p class="lead">Готовые программы, которые уже лежат в системе. Их можно
+запустить как есть, а можно открыть в ЫвакIDE и переделать под себя.</p>
+
+<h2>Игры и программы на JavaScript</h2>
+<p>Лежат в <code>~/Приложения</code> и появляются в Пуске. Открываются
+двойным щелчком, а чтобы посмотреть код - открой
+<code>main.js</code> внутри папки в ЫвакIDE.</p>
+
+<div class="cards">
+  <div class="card">
+    <h3>Пятнашки</h3>
+    <p>Классическая головоломка на 15 фишек. Показывает холст, обработку
+    щелчков, перерисовку поля и уведомления.</p>
+    <p><span class="tag teal">холст</span><span class="tag">щелчки</span></p>
+  </div>
+  <div class="card">
+    <h3>Сапёр</h3>
+    <p>Поле 10 на 10, двенадцать мин, флажки правой кнопкой. Мины
+    расставляются после первого щелчка, поэтому на нём не подорвёшься.</p>
+    <p><span class="tag teal">холст</span><span class="tag blue">правая кнопка</span><span class="tag">рекурсия</span></p>
+  </div>
+  <div class="card">
+    <h3>Таймер</h3>
+    <p>Не игра, а программа: ползунок, кнопки, надписи и холст в одном окне,
+    отсчёт по таймеру и уведомление в конце.</p>
+    <p><span class="tag">виджеты</span><span class="tag blue">таймер</span></p>
+  </div>
+</div>
+
+<h3>Как устроены Пятнашки</h3>
+<p>Поле - плоский список из шестнадцати чисел, ноль означает пустую клетку.
+Чтобы расстановка точно складывалась, игра не перемешивает список как попало,
+а делает четыреста случайных ходов от уже собранного положения:</p>
+<pre><code>for (let i = 0; i &lt; 400; ++i) {
+  const n = neighbours(board.indexOf(0));
+  swap(n[(Math.random() * n.length) | 0], board.indexOf(0));
+}</code></pre>
+<p>Щелчок по фишке проверяет, стоит ли она рядом с пустой клеткой, и если
+да - меняет их местами.</p>
+
+<h2>Игры на YScript</h2>
+<table>
+  <tr><th>Файл</th><th>Что это</th><th>Запуск</th></tr>
+  <tr><td><code>hello.ys</code></td><td>Первая программа: вывод, цикл, список, рекурсия</td><td><code>run ~/Примеры/hello.ys</code></td></tr>
+  <tr><td><code>graphics.ys</code></td><td>Окно, прямоугольники, линии, текст, работа с памятью</td><td><code>run ~/Примеры/graphics.ys</code></td></tr>
+  <tr><td><code>structs.ys</code></td><td>Структуры и вложенные поля</td><td><code>run ~/Примеры/structs.ys</code></td></tr>
+  <tr><td><code>animate.ys</code></td><td>Анимация в окне</td><td><code>run ~/Примеры/animate.ys</code></td></tr>
+  <tr><td><code>files.ys</code></td><td>Чтение и запись файлов</td><td><code>run ~/Примеры/files.ys</code></td></tr>
+  <tr><td><code>snake.ys</code></td><td>Змейка</td><td><code>run ~/Примеры/snake.ys</code></td></tr>
+  <tr><td><code>catch.ys</code></td><td>Поймай падающее</td><td><code>run ~/Примеры/catch.ys</code></td></tr>
+  <tr><td><code>tetris.ys</code></td><td>Тетрис: семь фигур, повороты, счёт за ряды</td><td><code>run ~/Примеры/tetris.ys</code></td></tr>
+</table>
+
+<h3>Как устроен Тетрис</h3>
+<p>Вложенных списков в языке нет, поэтому поле - один плоский список, а клетка
+с координатами (x, y) лежит по номеру <code>y * W + x</code>. Семь фигур тоже
+хранятся в одном списке: на каждую по четыре пары смещений.</p>
+<pre><code>figury = [
+    0, 1, 1, 1, 2, 1, 3, 1,     # палка
+    0, 0, 0, 1, 1, 1, 2, 1,     # уголок
+    ...
+]</code></pre>
+<p>Поворот считается вокруг клетки (1, 1): новый x равен 2 минус старый y, а
+новый y равен старому x. Если после поворота фигура налезла на стенку или на
+чужие клетки, старые смещения возвращаются обратно.</p>
+<p>Ещё одна особенность языка: функция видит только свои параметры, глобальные
+переменные ей не доступны. Поэтому поле, фигура и набор фигур передаются
+в функции списками - списки ходят по ссылке, и правки внутри функции видны
+снаружи.</p>
+
+<h2>Программы на ЫвакСС</h2>
+<table>
+  <tr><th>Файл</th><th>Что это</th><th>Запуск</th></tr>
+  <tr><td><code>hello.c</code></td><td>Рамка, заголовок, столбики - самый короткий каркас</td><td><code>cc ~/Примеры/hello.c</code></td></tr>
+  <tr><td><code>calc.c</code></td><td>Факториалы 1..6 рекурсией, в виде столбиков</td><td><code>cc ~/Примеры/calc.c</code></td></tr>
+  <tr><td><code>zvezdy.c</code></td><td>Звёзды разлетаются из середины окна</td><td><code>cc ~/Примеры/zvezdy.c</code></td></tr>
+  <tr><td><code>ponq.c</code></td><td>Понг: мяч и две ракетки, которые играют сами</td><td><code>cc ~/Примеры/ponq.c</code></td></tr>
+  <tr><td><code>chasticy.c</code></td><td>Частицы: структуры, <code>malloc</code>, <code>sprintf</code> и анимация</td><td><code>cc ~/Примеры/chasticy.c</code></td></tr>
+</table>
+
+<h3>Старый и новый синтаксис</h3>
+<p><code>hello.c</code>, <code>calc.c</code>, <code>zvezdy.c</code> и
+<code>ponq.c</code> написаны для первой версии ЫвакСС (<code>func</code>, только
+целые, без строк), а <code>chasticy.c</code> уже на обычном Си: структуры, указатели,
+<code>printf</code> и <code>rand()</code>. Собираются и те, и другие. Что умеет язык,
+написано на странице <a href="yvakcc.html">ЫвакСС</a>.</p>
+
+<div class="note">Любой пример можно скопировать: открой его в ЫвакIDE,
+сохрани под своим именем в домашней папке и правь. Исходные файлы в
+<code>~/Примеры</code> система восстановит при следующем запуске, так что
+испортить их насовсем нельзя.</div>
+
+</main>
+<footer>ЫвакОС, версия 1.7.</footer>
+</body>
+</html>

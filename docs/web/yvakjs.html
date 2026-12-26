@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Приложения на JavaScript - ЫвакОС</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">Приложения на JavaScript</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html">Терминал</a>
+  <a href="yscript.html">YScript</a>
+  <a href="yvakcc.html">ЫвакСС</a>
+  <a href="yvakjs.html" class="here">Приложения на JS</a>
+  <a href="primery.html">Примеры</a>
+</nav>
+<main>
+
+<h1>Приложения на JavaScript</h1>
+<p class="lead">Третий способ писать для ЫвакОС: настоящее окно с кнопками,
+списками, полями и холстом, а код - обычный JavaScript.</p>
+
+<h2>Что такое .yapp</h2>
+<p>Приложение - это папка с именем вида <code>Имя.yapp</code>, внутри
+<code>app.ini</code> и <code>main.js</code>:</p>
+<pre><code>Пятнашки.yapp/
+    app.ini
+    main.js</code></pre>
+<pre><code># app.ini
+name = Пятнашки
+icon = grid-3x3
+main = main.js</code></pre>
+<p>Отдельный файл <code>.js</code> тоже запускается, просто без имени и значка.
+Папка открывается двойным щелчком в Файлах или командой
+<code>open ~/Приложения/Пятнашки.yapp</code>. Чтобы приложение появилось в
+Пуске, положи его в <code>~/Приложения</code>.</p>
+
+<h2>Окно</h2>
+<pre><code>const win = ui.window("Привет", 420, 300);
+
+win.label("Это надпись", 20, 20, 200, 24);
+win.title2("Крупный заголовок", 20, 50, 300, 30);
+
+win.button("Нажми", 20, 90, 120, 36, () =&gt; {
+  ui.notify("Привет", "Кнопка нажата");
+});
+
+win.primary("Главная кнопка", 160, 90, 160, 36, () =&gt; win.close());</code></pre>
+
+<h3>Виджеты</h3>
+<table>
+  <tr><th>Вызов</th><th>Что создаёт</th></tr>
+  <tr><td><code>win.label(текст, x, y, w, h)</code></td><td>Надпись</td></tr>
+  <tr><td><code>win.title2(текст, x, y, w, h)</code></td><td>Заголовок покрупнее</td></tr>
+  <tr><td><code>win.button(текст, x, y, w, h, fn)</code></td><td>Кнопка</td></tr>
+  <tr><td><code>win.primary(текст, x, y, w, h, fn)</code></td><td>Главная кнопка, акцентным цветом</td></tr>
+  <tr><td><code>win.field(x, y, w, h, подсказка)</code></td><td>Поле ввода</td></tr>
+  <tr><td><code>win.list(x, y, w, h)</code></td><td>Список</td></tr>
+  <tr><td><code>win.check(текст, x, y, w, h, fn)</code></td><td>Галочка</td></tr>
+  <tr><td><code>win.slider(min, max, знач, x, y, w, h, fn)</code></td><td>Ползунок</td></tr>
+  <tr><td><code>win.canvas(x, y, w, h)</code></td><td>Холст для рисования</td></tr>
+</table>
+<p>У каждого виджета есть <code>text</code>, <code>enabled</code>,
+<code>visible</code>, методы <code>move(x, y, w, h)</code> и
+<code>focus()</code>. У списка - <code>add</code>, <code>set</code>,
+<code>remove</code>, <code>clear</code>, <code>count</code>,
+<code>item(i)</code>, <code>items</code>, <code>selected</code>. У галочки -
+<code>checked</code>, у ползунка - <code>value</code>.</p>
+
+<h3>События</h3>
+<pre><code>const b = win.button("Раз", 20, 20, 100, 32);
+b.onclick = () =&gt; console.log("щелчок");
+
+const f = win.field(20, 60, 200, 32, "введите имя");
+f.onchange = () =&gt; console.log("теперь:", f.text);
+
+const lst = win.list(20, 100, 200, 160);
+lst.onselect = i =&gt; console.log("выбрано", i, lst.item(i));
+lst.onactivate = i =&gt; console.log("двойной щелчок по", i);
+
+win.onkey = (key) =&gt; { if (key === "Escape") win.close(); };
+win.onclose = () =&gt; console.log("окно закрывается");
+win.onresize = (w, h) =&gt; console.log("новый размер", w, h);</code></pre>
+<p>В <code>onkey</code> приходит строка: обычный символ (<code>"a"</code>,
+<code>"ф"</code>, <code>" "</code>) или имя особой клавиши -
+<code>"Escape"</code>, <code>"Enter"</code>, <code>"Tab"</code>,
+<code>"Backspace"</code>, <code>"Delete"</code>, <code>"ArrowLeft"</code>,
+<code>"ArrowRight"</code>, <code>"ArrowUp"</code>, <code>"ArrowDown"</code>,
+<code>"Home"</code>, <code>"End"</code>, <code>"PageUp"</code>,
+<code>"PageDown"</code>. Вторым аргументом идёт код клавиши, третьим -
+модификаторы.</p>
+
+<h2>Холст</h2>
+<pre><code>const c = win.canvas(0, 0, 400, 300);
+c.clear("#EFE6D3");
+c.rect(20, 20, 80, 40, "#E04A33");
+c.round(120, 20, 80, 40, 10, "#F2B229");
+c.circle(260, 40, 24, "#3D6FE0");
+c.line(20, 90, 380, 90, "#161B26", 3);
+c.text(20, 110, "Нарисовано на холсте", "#161B26", 16);
+
+c.onclick = (x, y) =&gt; console.log("щелчок в", x, y);
+c.onmousedown = (x, y, кнопка) =&gt; {};
+c.onmouseup = (x, y, кнопка) =&gt; {};
+c.onmousemove = (x, y) =&gt; {};</code></pre>
+<p>Цвета задаются строкой вида <code>"#RRGGBB"</code>. Размер холста -
+<code>c.width</code> и <code>c.height</code>.</p>
+
+<h2>Время</h2>
+<pre><code>const id = setInterval(() =&gt; tick(), 16);   // примерно 60 кадров в секунду
+setTimeout(() =&gt; console.log("через секунду"), 1000);
+clearInterval(id);</code></pre>
+
+<h2>Файлы и система</h2>
+<pre><code>fs.write("~/Документы/счёт.txt", "42");
+const s = fs.read("~/Документы/счёт.txt");
+const names = fs.list("~/Документы");
+if (fs.exists("~/заметка.txt")) fs.remove("~/заметка.txt");
+fs.mkdir("~/Новая папка");
+
+ui.notify("Готово", "Файл сохранён");
+ui.open("~/Картинки/кот.png");   // откроет подходящим приложением
+console.log("это уходит в консоль ЫвакIDE");</code></pre>
+
+<h2>API версии 2</h2>
+<p>С <code>api=2</code> в <code>app.ini</code> приложение получает байты, картинки,
+диалоги, сеть, шифрование, буфер обмена и звук. Права пишутся в
+<code>permissions=</code> через запятую, при первом запуске система спрашивает
+разрешение.</p>
+<pre><code>name=Погода
+api=2
+permissions=net</code></pre>
+<p><code>net</code> даёт <code>fetch</code> и <code>net.connect</code>, <code>files</code> все файлы
+(без него своя папка, <code>app.data</code> и выбранное в диалоге), <code>clipboard</code>
+буфер обмена, <code>system</code> сведения о системе.</p>
+<pre><code>const img = ui.loadImage(путь);           // png, jpg, webp
+img.rotate(90).save(app.data + "/a.png");
+canvas.image(img, 0, 0);
+const путь = await ui.openFile();
+const i = await ui.menu(["Открыть", "-", "Удалить"]);
+const r = await fetch("https://example.com");  const t = await r.text();
+const s = net.connect("example.com", 443, { tls: true });
+crypto.sha256("abc");  crypto.randomBytes(16);
+clipboard.writeText("привет");
+audio.tone(440, 150);
+const st = audio.stream({ rate: 44100, channels: 2 });  st.write(отсчёты);
+system.info();</code></pre>
+<div class="note">Всё сразу показывает приложение <strong>Самопроверка API</strong>.</div>
+
+<h2>Каркас игры</h2>
+<pre><code>const win = ui.window("Игра", 420, 420);
+const c = win.canvas(0, 0, 420, 420);
+let x = 200, dx = 4;
+
+win.onkey = k =&gt; { if (k === "Escape") win.close(); };
+
+setInterval(() =&gt; {
+  x += dx;
+  if (x &lt; 20 || x &gt; 400) dx = -dx;
+  c.clear("#161B26");
+  c.circle(x, 210, 18, "#F2B229");
+  c.text(12, 20, "Esc - выход", "#E9DFC9", 14);
+}, 16);</code></pre>
+
+<div class="note">Готовые приложения лежат в <code>~/Приложения</code>:
+<strong>Пятнашки</strong>, <strong>Сапёр</strong> и <strong>Таймер</strong>.
+Открой любое из них в ЫвакIDE и посмотри, как устроено.</div>
+
+</main>
+<footer>ЫвакОС, версия 1.7.</footer>
+</body>
+</html>

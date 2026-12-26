@@ -1,28 +1,22 @@
 // YvakOS - host services for YScript: memory, files, time, raw syscalls.
-// Graphics/window services live in gui/gui.cpp (same yvak::host namespace).
+
 #include "../lang/host.hpp"
 #include "../mem/heap.hpp"
 #include "../fs/ramfs.hpp"
 #include "../cpu/pit.hpp"
 
 namespace yvak::host {
-
 namespace {
-
-// --- tracked allocations (so peek/poke can be bounds-checked) ---
 constexpr int MAX_ALLOC = 256;
 struct Block { u64 addr; u64 size; };
 Block g_blocks[MAX_ALLOC]; int g_nblocks = 0;
 
-// --- open files ---
 constexpr int MAX_FILES = 32;
 struct OpenFile { fs::Node* node; int mode; bool used; };
 OpenFile g_files[MAX_FILES];
-
-} // namespace
+}
 
 void scriptBegin() {
-    // free any leftovers from a previous run
     for (int i = 0; i < g_nblocks; ++i) if (g_blocks[i].addr) heap::kfree(reinterpret_cast<void*>(g_blocks[i].addr));
     g_nblocks = 0;
     for (int i = 0; i < MAX_FILES; ++i) g_files[i].used = false;
@@ -33,7 +27,6 @@ void scriptEnd() {
     for (int i = 0; i < MAX_FILES; ++i) g_files[i].used = false;
 }
 
-// ---------------- memory ----------------
 u64 memAlloc(u64 n) {
     if (n == 0 || n > (16u * 1024 * 1024)) return 0;
     if (g_nblocks >= MAX_ALLOC) return 0;
@@ -71,22 +64,20 @@ void memPoke(u64 addr, int width, u64 val) {
     else *reinterpret_cast<volatile u64*>(addr) = val;
 }
 
-// ---------------- files ----------------
 int fileOpen(const char* path, int mode) {
     fs::Node* n = fs::resolve(path, fs::root());
     if (mode == 0) { if (!n || n->isDir) return -1; }
     else {
         if (!n) {
-            // create in the parent directory
             const char* base = path; for (const char* p = path; *p; ++p) if (*p == '/') base = p + 1;
-            // build parent path
+
             char parent[192]; int pl = (int)(base - path);
             if (pl <= 0) { fs::Node* r = fs::root(); n = fs::createFile(r, base); }
             else { if (pl > 190) pl = 190; for (int i = 0; i < pl; ++i) parent[i] = path[i]; parent[pl] = 0;
                    fs::Node* d = fs::resolve(parent, fs::root()); if (!d) return -1; n = fs::createFile(d, base); }
         }
         if (!n || n->isDir) return -1;
-        if (mode == 1) fs::write(n, "", 0, false);   // truncate
+        if (mode == 1) fs::write(n, "", 0, false);
     }
     for (int i = 0; i < MAX_FILES; ++i) if (!g_files[i].used) { g_files[i] = { n, mode, true }; return i; }
     return -1;
@@ -105,7 +96,6 @@ bool fileWrite(int h, const char* data, int len) {
 }
 void fileClose(int h) { if (h >= 0 && h < MAX_FILES) g_files[h].used = false; }
 
-// ---------------- time ----------------
 u64 ticks() { return pit::ticks(); }
 u64 hz() { return pit::hz() ? pit::hz() : 100; }
 void sleepMs(u64 ms) {
@@ -113,8 +103,7 @@ void sleepMs(u64 ms) {
     while (pit::ticks() < target) asm volatile("pause");
 }
 
-// ---------------- raw syscall gate ----------------
-i64 rawSyscall(i64 n, i64 a, i64 b, i64 /*c*/, i64 /*d*/) {
+i64 rawSyscall(i64 n, i64 a, i64 b, i64 , i64 ) {
     switch (n) {
         case 1: return (i64)ticks();
         case 2: return (i64)(ticks() / hz());
@@ -125,5 +114,4 @@ i64 rawSyscall(i64 n, i64 a, i64 b, i64 /*c*/, i64 /*d*/) {
         default: return 0;
     }
 }
-
-} // namespace yvak::host
+}

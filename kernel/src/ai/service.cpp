@@ -1,18 +1,5 @@
 // ЫвакОС - реализация службы языковой модели.
-//
-// Здесь три вещи, которых не было в первой версии и без которых окно "Разум"
-// не имело бы смысла:
-//
-//  1. Разметка диалога. Раньше запрос уходил в модель голым текстом, и она его
-//     ДОПИСЫВАЛА: на "Назови три цвета" отвечала "...которые можно использовать
-//     в проекте". Теперь запрос оборачивается служебными токенами Llama 3, и
-//     модель понимает, что она собеседник и что настала её очередь говорить.
-//  2. Память разговора. Кэш ключей и значений не сбрасывается между вопросами,
-//     а продолжается с той позиции, где остановились. Это не только даёт модели
-//     помнить сказанное, но и быстрее: заново прогонять переписку не надо.
-//  3. Чаты. Их несколько, у каждого свой снимок кэша (внутри сеанса модель
-//     помнит каждый), и текст всех чатов складывается на диск - то есть
-//     переживает выключение машины.
+
 #include "service.hpp"
 #include "llama.hpp"
 #include "../sched/sched.hpp"
@@ -20,21 +7,23 @@
 #include "../cpu/fpu.hpp"
 #include "../fs/ramfs.hpp"
 #include "../mem/pmm.hpp"
+#include "../apps/shell.hpp"
+#include "../mem/heap.hpp"
+#include "../lib/klog.hpp"
+
+namespace yvak::desk { bool isPrimaryUser(); }
 
 namespace yvak::ai::service {
-
 namespace {
-
-constexpr u32 PROMPT_CAP = 1024;      // символов в одном вопросе
-constexpr u32 TOKENS_CAP = 512;       // токенов в разобранном вопросе
-constexpr u32 DEFAULT_CTX = 512;      // на контекст линейно тратится память
-constexpr u32 TEXT_CAP = 6144;        // видимый текст одного чата
+constexpr u32 PROMPT_CAP = 1024;
+constexpr u32 TOKENS_CAP = 512;
+constexpr u32 DEFAULT_CTX = 512;
+constexpr u32 TEXT_CAP = 6144;
 constexpr int TITLE_CAP = 40;
 
 const char* const CHATS_DIR = "Чаты";
 const char* const CHATS_FILE = "чаты.txt";
 
-// ---- модель ----
 const u8* g_blob = nullptr;
 u64 g_blobSize = 0;
 
@@ -44,35 +33,29 @@ const char* g_error = "";
 int g_percent = 0;
 const char* g_phase = "";
 
-// ---- служебные токены разметки диалога ----
 struct Special { u32 bos, startHeader, endHeader, eot; bool ok; };
 Special g_sp = {};
 
-// ---- параметры ----
 float g_temp = 0.7f;
 u32   g_maxTokens = 160;
 char  g_system[256] = "Ты помощник операционной системы ЫвакОС. Отвечай кратко, "
                       "по делу и на русском языке.";
 
-// ---- чаты ----
 struct Chat {
     bool used = false;
     char title[TITLE_CAP] = "";
     char text[TEXT_CAP] = "";
     u32  textLen = 0;
-    u32  pos = 0;              // сколько токенов лежит в кэше этого чата
-    u64  snapPhys = 0;         // снимок кэша (0 - нет)
+    u32  pos = 0;
+    u64  snapPhys = 0;
     u64  snapPages = 0;
-    bool remembered = false;   // снимок соответствует тексту
+    bool remembered = false;
 };
 
 Chat g_chats[MAX_CHATS];
 int  g_cur = 0;
 u64  g_snapBytes = 0;
 
-// ---- заявки рабочему потоку ----
-// Писатель один (поток интерфейса), читатель один (рабочий поток), оба на одном
-// ядре, поэтому хватает простых флагов.
 enum Req { REQ_NONE, REQ_LOAD, REQ_ASK };
 volatile int  g_req = REQ_NONE;
 volatile bool g_stop = false;
@@ -83,8 +66,6 @@ u32  g_tokens[TOKENS_CAP];
 u64  g_tokensDone = 0;
 u64  g_msPerToken = 0;
 u32  g_seed = 20260903u;
-
-// ================= мелочи =================
 
 u64 slen(const char* s) { u64 n = 0; while (s[n]) ++n; return n; }
 
@@ -101,8 +82,6 @@ u64 nowMs() {
 
 Chat& cur() { return g_chats[g_cur]; }
 
-// Дописать текст в видимую ленту текущего чата. Когда лента заполнена,
-// выбрасываем начало: чат должен продолжать работать, а не упираться.
 void emit(const char* s, u32 n) {
     Chat& c = cur();
     if (n >= TEXT_CAP) { s += n - TEXT_CAP / 2; n = TEXT_CAP / 2; }
@@ -120,8 +99,6 @@ void emitStr(const char* s) { emit(s, static_cast<u32>(slen(s))); }
 
 void setProgress(int p, const char* phase) { g_percent = p; g_phase = phase; }
 
-// ================= снимки кэша =================
-
 void dropSnapshot(Chat& c) {
     if (!c.snapPhys) return;
     for (u64 i = 0; i < c.snapPages; ++i) pmm::free(c.snapPhys + i * pmm::PAGE);
@@ -131,8 +108,6 @@ void dropSnapshot(Chat& c) {
     c.remembered = false;
 }
 
-// Отложить состояние модели для чата c. Не вышло с памятью - чат просто
-// перестаёт быть "помнящим", это не ошибка.
 void takeSnapshot(Chat& c) {
     dropSnapshot(c);
     if (c.pos == 0) return;
@@ -151,9 +126,6 @@ void takeSnapshot(Chat& c) {
     g_snapBytes += pages * pmm::PAGE;
 }
 
-// ================= разметка диалога =================
-
-// Дописать в g_tokens служебный токен.
 bool push(u32& n, u32 tok) {
     if (n >= TOKENS_CAP) return false;
     g_tokens[n++] = tok;
@@ -166,7 +138,6 @@ bool pushText(u32& n, const char* text) {
     return true;
 }
 
-// "<|start_header_id|>роль<|end_header_id|>\n\n"
 bool pushHeader(u32& n, const char* role) {
     if (!push(n, g_sp.startHeader)) return false;
     if (!pushText(n, role)) return false;
@@ -174,8 +145,6 @@ bool pushHeader(u32& n, const char* role) {
     return pushText(n, "\n\n");
 }
 
-// Собрать токены очередного хода. В начале чата добавляется системная строка -
-// именно она держит язык ответа и объясняет модели, кто она.
 u32 buildTurn(const char* user, bool fresh) {
     u32 n = 0;
     if (fresh) {
@@ -191,18 +160,82 @@ u32 buildTurn(const char* user, bool fresh) {
     return n;
 }
 
-// ================= работа =================
+// Модель файлом: на флешке полной сборки она в раздел EFI не влезает (там корень
+// Linux), а модулем её читала бы прошивка при каждом старте. Поэтому лежит на
+// разделе данных или на другой флешке и читается при первой загрузке Разума.
+char g_filePath[200] = "";
+u64 g_probeMs = 0;
+u8* g_fileBlob = nullptr;
+
+bool tryPath(const char* path) {
+    fs::Node* f = fs::resolve(path, nullptr);
+    if (!f || f->isDir || fs::sizeOf(f) < (1u << 20)) return false;
+    sCopy(g_filePath, path, sizeof(g_filePath));
+    return true;
+}
+
+// Где искать: общая папка /home/.models (видят все пользователи), свой дом,
+// корень любой подключённой флешки и её папка models.
+bool findModelFile() {
+    if (tryPath("/home/.models/model.ykm")) return true;
+    char p[200];
+    const char* home = shell::userHome();
+    sCopy(p, home, sizeof(p)); u64 n = slen(p);
+    sCopy(p + n, "/model.ykm", sizeof(p) - n);
+    if (tryPath(p)) return true;
+    fs::Node* media = fs::resolve("/media", nullptr);
+    if (!media) return false;
+    fs::list(media);
+    for (fs::Node* d = media->firstChild; d; d = d->nextSibling) {
+        if (!d->isDir) continue;
+        sCopy(p, "/media/", sizeof(p)); n = slen(p);
+        sCopy(p + n, d->name, sizeof(p) - n); n = slen(p);
+        sCopy(p + n, "/model.ykm", sizeof(p) - n);
+        if (tryPath(p)) return true;
+        sCopy(p + n, "/models/model.ykm", sizeof(p) - n);
+        if (tryPath(p)) return true;
+    }
+    return false;
+}
+
+// Без модуля смотрим файл не чаще раза в 3 секунды: state() зовут из отрисовки.
+void probeFile() {
+    if (g_blob || g_state != ST_ABSENT) return;
+    u64 now = nowMs();
+    if (g_probeMs && now - g_probeMs < 3000) return;
+    g_probeMs = now;
+    if (findModelFile()) { g_state = ST_UNLOADED; klog::f("разум: модель файлом %s\n", g_filePath); }
+}
+
+// Читаем файл в память кусками по 4 МБ, с процентами в окне Разума.
+bool readModelFile() {
+    fs::Node* f = fs::resolve(g_filePath, nullptr);
+    if (!f) { g_error = "файл модели пропал"; return false; }
+    u64 size = fs::sizeOf(f);
+    u8* buf = static_cast<u8*>(heap::kmalloc(size));
+    if (!buf) { g_error = "не хватило памяти под модель"; return false; }
+    constexpr u64 CHUNK = 4ull << 20;
+    for (u64 off = 0; off < size; off += CHUNK) {
+        u64 n = size - off < CHUNK ? size - off : CHUNK;
+        if (fs::readAt(f, off, buf + off, n) != (i64)n) { heap::kfree(buf); g_error = "модель не прочиталась с диска"; return false; }
+        setProgress((int)(off * 30 / size), "читаю модель с диска");
+    }
+    g_fileBlob = buf;
+    g_blob = buf;
+    g_blobSize = size;
+    klog::f("разум: модель прочитана, %llu МБ\n", (unsigned long long)(size >> 20));
+    return true;
+}
 
 void doLoad() {
     setProgress(0, "начинаем");
+    if (!g_blob && g_filePath[0] && !readModelFile()) { g_state = ST_UNLOADED; return; }
     if (!g_llama.load(g_blob, g_blobSize, DEFAULT_CTX, setProgress)) {
         g_error = g_llama.error();
         g_state = ST_UNLOADED;
         return;
     }
 
-    // Служебные токены ищем один раз: обычным BPE их разбирать нельзя, они
-    // распались бы на куски вроде "<|", "start", "_id", "|>".
     const Tokenizer& t = g_llama.tok();
     g_sp.bos = t.findToken("<|begin_of_text|>");
     g_sp.startHeader = t.findToken("<|start_header_id|>");
@@ -211,8 +244,6 @@ void doLoad() {
     g_sp.ok = g_sp.bos != Tokenizer::NOT_FOUND && g_sp.startHeader != Tokenizer::NOT_FOUND &&
               g_sp.endHeader != Tokenizer::NOT_FOUND && g_sp.eot != Tokenizer::NOT_FOUND;
     if (!g_sp.ok) {
-        // Модель без разметки диалога. Работать будет, но как дописывание
-        // текста, а не как собеседник - честно скажем об этом.
         g_sp.bos = g_llama.hdr().bos;
         g_sp.startHeader = g_sp.endHeader = g_sp.eot = g_llama.hdr().eos;
     }
@@ -225,8 +256,6 @@ void doLoad() {
 void doAsk() {
     Chat& c = cur();
 
-    // Чат начинается с чистого кэша, если модель его не помнит: либо он новый,
-    // либо восстановлен с диска после перезагрузки, где снимка не было.
     const bool fresh = !c.remembered || c.pos == 0;
     if (fresh) c.pos = 0;
     else if (!g_llama.kvRestore(pmm::phys2virt(c.snapPhys), c.pos)) c.pos = 0;
@@ -236,11 +265,10 @@ void doAsk() {
     emitStr(g_prompt);
     emitStr("\n");
 
-    // Заголовок чата - начало первого вопроса.
     if (!c.title[0]) {
         u32 k = 0;
         while (g_prompt[k] && k < TITLE_CAP - 4 && g_prompt[k] != '\n') { c.title[k] = g_prompt[k]; ++k; }
-        // Не режем посреди символа UTF-8.
+
         while (k > 0 && (static_cast<u8>(c.title[k - 1]) & 0xC0) == 0x80) --k;
         c.title[k] = 0;
     }
@@ -252,8 +280,6 @@ void doAsk() {
         return;
     }
 
-    // Прогон вопроса: логиты нужны только с последнего токена, но пройти надо
-    // по всем, иначе в кэше не окажется ключей и значений предыдущих.
     const float* logits = nullptr;
     for (u32 i = 0; i < n; ++i) {
         logits = g_llama.forward(g_tokens[i], c.pos + i);
@@ -288,25 +314,19 @@ void doAsk() {
     saveChats();
 }
 
-// Рабочий поток: спит на hlt, пока не появится заявка. hlt отдаёт процессор до
-// ближайшего прерывания, а таймер и так тикает, так что это не активное
-// ожидание - соседние потоки работают в полную силу.
 void worker() {
     for (;;) {
         const int req = g_req;
         if (req != REQ_NONE) {
             g_req = REQ_NONE;
             g_stop = false;
-            // На время счёта берём себе несколько тиков подряд. Без этого поток
-            // модели получает лишь 1/8 процессора и токен идёт вшестеро дольше,
-            // чем считается. Четыре - компромисс: рабочий стол продолжает
-            // перерисовываться и слушать клавиатуру.
+
             sched::setWeight(g_thread, 4);
             if (req == REQ_LOAD) { g_state = ST_LOADING; doLoad(); }
             else { g_state = ST_BUSY; doAsk(); g_state = ST_READY; }
             sched::setWeight(g_thread, 1);
         }
-        asm volatile("hlt");
+        sched::nap();
     }
 }
 
@@ -317,10 +337,7 @@ bool ensureThread() {
     sched::setName(g_thread, "разум (модель)");
     return true;
 }
-
-} // namespace
-
-// ================= наружу =================
+}
 
 void setBlob(const u8* data, u64 size) {
     g_blob = data;
@@ -329,12 +346,13 @@ void setBlob(const u8* data, u64 size) {
     g_chats[0].used = true;
 }
 
-State state() { return g_state; }
+State state() { probeFile(); return g_state; }
 const char* error() { return g_error; }
 int progressPercent() { return g_percent; }
 const char* progressPhase() { return g_phase; }
 
 bool requestLoad() {
+    probeFile();
     if (g_state == ST_ABSENT) { g_error = "модель не приехала с загрузчиком"; return false; }
     if (g_state != ST_UNLOADED) return false;
     if (!fpu::available()) { g_error = "процессор без SSE2 - считать нечем"; return false; }
@@ -369,8 +387,6 @@ bool ask(const char* text) {
 }
 
 void stop() { g_stop = true; }
-
-// ---- чаты ----
 
 int chatCount() {
     int n = 0;
@@ -426,11 +442,27 @@ bool deleteChat(int i) {
 const char* transcript() { return cur().text; }
 u32 transcriptLen() { return cur().textLen; }
 
-// Формат файла нарочно простой и читаемый глазами: строка-разделитель с именем
-// чата, дальше его текст. Такой файл не жалко открыть Блокнотом.
+// Чаты лежали в корне, общие на всех. Теперь у каждого в ~/.ывак/Чаты; старые
+// из корня забирает первый пользователь, они его и были.
+fs::Node* chatsDir(bool create) {
+    fs::Node* home = fs::resolve(shell::userHome(), nullptr);
+    if (!home || !home->isDir) return nullptr;
+    fs::Node* yv = fs::find(home, ".ывак");
+    if (!yv && create) yv = fs::mkdir(home, ".ывак");
+    fs::Node* dir = yv ? fs::find(yv, CHATS_DIR) : nullptr;
+    if (dir) return dir;
+    fs::Node* old = fs::find(fs::root(), CHATS_DIR);
+    if (old && desk::isPrimaryUser()) {
+        if (!yv) yv = fs::mkdir(home, ".ывак");
+        // Корень и дом на разных разделах: move не всегда может, тогда копия.
+        if (yv && fs::move(old, yv)) return old;
+        if (yv) if (fs::Node* c = fs::copy(old, yv)) { fs::remove(old); return c; }
+    }
+    return create && yv ? fs::mkdir(yv, CHATS_DIR) : nullptr;
+}
+
 bool saveChats() {
-    fs::Node* dir = fs::find(fs::root(), CHATS_DIR);
-    if (!dir) dir = fs::mkdir(fs::root(), CHATS_DIR);
+    fs::Node* dir = chatsDir(true);
     if (!dir) return false;
     fs::Node* f = fs::find(dir, CHATS_FILE);
     if (!f) f = fs::createFile(dir, CHATS_FILE);
@@ -449,12 +481,14 @@ bool saveChats() {
 }
 
 void loadChats() {
-    fs::Node* dir = fs::find(fs::root(), CHATS_DIR);
+    // Сначала чистим: при смене пользователя чужие чаты не должны остаться в памяти.
+    for (int i = 0; i < MAX_CHATS; ++i) g_chats[i] = Chat{};
+    fs::Node* dir = chatsDir(false);
     if (!dir) return;
     fs::Node* f = fs::find(dir, CHATS_FILE);
+    if (f && !f->data && f->ext) fs::load(f);
     if (!f || !f->data || !f->size) return;
 
-    for (int i = 0; i < MAX_CHATS; ++i) g_chats[i] = Chat{};
     int idx = -1;
     const char* p = f->data;
     const char* end = f->data + f->size;
@@ -484,8 +518,6 @@ void loadChats() {
     g_cur = 0;
 }
 
-// ---- параметры ----
-
 float temperature() { return g_temp; }
 void setTemperature(float t) {
     if (t < 0.0f) t = 0.0f;
@@ -503,8 +535,6 @@ void setMaxTokens(u32 n) {
 const char* systemPrompt() { return g_system; }
 void setSystemPrompt(const char* s) { if (s) sCopy(g_system, s, sizeof(g_system)); }
 
-// ---- цифры ----
-
 u32 ctxUsed() { return cur().pos; }
 u32 ctxSize() { return g_state == ST_READY || g_state == ST_BUSY ? g_llama.ctxSize() : 0; }
 u64 weightBytes() { return g_blobSize; }
@@ -518,5 +548,4 @@ bool describe(u32& layers, u32& dModel, u32& heads, u32& vocab) {
     layers = h.nLayers; dModel = h.dModel; heads = h.nHeads; vocab = h.nVocab;
     return true;
 }
-
-} // namespace yvak::ai::service
+}

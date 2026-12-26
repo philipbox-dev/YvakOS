@@ -4,9 +4,6 @@
 using yvak::usize;
 using yvak::u8;
 
-// На x86-64 отдаём копирование самому процессору: `rep movsb`/`rep stosb` на
-// Zen 3 (ERMS) обгоняют любой цикл, который можно написать без SSE, а SSE в
-// ядре отключён флагами сборки. На других архитектурах остаётся честный цикл.
 #if defined(__x86_64__)
 extern "C" void* memcpy(void* dst, const void* src, usize n) {
     void* ret = dst;
@@ -25,8 +22,7 @@ extern "C" void* memmove(void* dst, const void* src, usize n) {
     const auto* s = static_cast<const u8*>(src);
     if (d == s || n == 0) return dst;
     if (d < s) return memcpy(dst, src, n);
-    // Перекрытие "справа налево": rep movsb с DF=1 трогает флаг направления,
-    // а его состояние ожидают все остальные - проще честный обратный цикл.
+
     for (usize i = n; i > 0; --i) d[i - 1] = s[i - 1];
     return dst;
 }
@@ -70,4 +66,16 @@ extern "C" usize strlen(const char* s) {
     usize n = 0;
     while (s[n]) ++n;
     return n;
+}
+
+extern "C" int strcmp(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return (int)(u8)*a - (int)(u8)*b;
+}
+
+extern "C" int strncmp(const char* a, const char* b, usize n) {
+    for (usize i = 0; i < n; ++i) {
+        if (a[i] != b[i] || !a[i]) return (int)(u8)a[i] - (int)(u8)b[i];
+    }
+    return 0;
 }

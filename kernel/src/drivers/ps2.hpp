@@ -3,11 +3,12 @@
 #include "../types.h"
 
 namespace yvak::ps2 {
-
-void init();                       // включить оба порта, IRQ1/IRQ12, трансляцию
-void waitWrite();                  // дождаться готовности к записи
-void waitRead();                   // дождаться данных
-void writeMouse(yvak::u8 byte);    // отправить байт в порт мыши (с 0xD4)
-yvak::u8 read();                   // прочитать из 0x60
-
-} // namespace yvak::ps2
+void init();
+// Есть ли контроллер i8042. Без него опрашивать мышь и клавиатуру PS/2 незачем.
+bool present();
+void waitWrite();
+void waitRead();
+void writeMouse(yvak::u8 byte);
+yvak::u8 read();
+void kbdPort(bool on);
+}

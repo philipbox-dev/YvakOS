@@ -1,11 +1,15 @@
 // ЫвакОС - 2048. W/A/S/D - сдвигать плитки, собери 2048.
-#include "yvakos.h"
+#include "yvui.h"
 
 #define N 4
-#define CELL 90
+#define W 640
+#define H 400
 #define GAP 10
-#define OX 140
-#define OY 60
+#define CELL ((H - YU_BAR_H - 24 - GAP * (N + 1)) / N)
+#define BOARD (N * (CELL + GAP) + GAP)
+#define OX ((W - BOARD) / 2 + GAP)
+#define OY (YU_BAR_H + 12 + GAP)
+
 
 static unsigned seed = 7u;
 static unsigned rnd(void) { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; }
@@ -33,7 +37,6 @@ static void spawn(void) {
             if (!g[r][c] && k-- == 0) { g[r][c] = (rnd() % 10 == 0) ? 4 : 2; return; }
 }
 
-// Сдвиг одного ряда из 4 значений влево с объединением; возвращает прибавку к счёту.
 static int slideRow(int* a, int* moved) {
     int tmp[N], n = 0, gain = 0;
     for (int i = 0; i < N; ++i) if (a[i]) tmp[n++] = a[i];
@@ -47,7 +50,7 @@ static int slideRow(int* a, int* moved) {
     return gain;
 }
 
-static int move(int dir, int* score) {  // 0=влево 1=вправо 2=вверх 3=вниз
+static int move(int dir, int* score) {
     int moved = 0;
     for (int i = 0; i < N; ++i) {
         int line[N];
@@ -83,6 +86,8 @@ static int canMove(void) {
 }
 
 __attribute__((section(".text.start"))) void _start(void) {
+    yv_canvas(W, H);
+    seed = yv_random32() | 1;
     int score = 0;
     spawn(); spawn();
     char num[12];
@@ -96,7 +101,7 @@ __attribute__((section(".text.start"))) void _start(void) {
                 int dir = -1;
                 if (yv_left(k)) dir = 0; else if (yv_right(k)) dir = 1;
                 else if (yv_up(k)) dir = 2; else if (yv_down(k)) dir = 3;
-                else if (k == YV_KEY_SPACE && !canMove()) {   // рестарт
+                else if ((k == YV_KEY_SPACE || yv_restart(k)) && !canMove()) {
                     for (int r = 0; r < N; ++r) for (int c = 0; c < N; ++c) g[r][c] = 0;
                     score = 0; spawn(); spawn();
                 }
@@ -104,24 +109,34 @@ __attribute__((section(".text.start"))) void _start(void) {
             }
         }
 
-        yv_clear(0x1B1712);
-        yv_text(OX, 24, "2048   Счёт:", 0xF0EADB);
-        yv_utoa(score, num); yv_text(OX + 120, 24, num, 0xE8B923);
-        yv_rect(OX - GAP, OY - GAP, N * (CELL + GAP) + GAP, N * (CELL + GAP) + GAP, 0x3A332B);
+        static yv_record rec;
+        unsigned best = yv_record_tick(&rec, "2048.rec", !canMove(), (unsigned)score);
+        yg_fb f; yg_frame(&f, W, H);   // кадр по окну: чётко при любом размере
+        yg_vgrad(&f, 0, H, 0x221D17, 0x16120E);
+        yu_bar(&f);
+        yu_round_rect(&f, OX - GAP, OY - GAP, BOARD, BOARD, 14, 0x3A332B, 256);
         for (int r = 0; r < N; ++r)
             for (int c = 0; c < N; ++c) {
-                int x = OX + c * (CELL + GAP), y = OY + r * (CELL + GAP);
-                int v = g[r][c];
-                yv_rect(x, y, CELL, CELL, v ? tileColor(v) : 0x4A4137);
-                if (v) {
-                    yv_utoa(v, num);
-                    int len = 0; while (num[len]) ++len;
-                    yv_text(x + CELL / 2 - len * 4, y + CELL / 2 - 8, num, 0x2A1F12);
-                }
+                int x = OX + c * (CELL + GAP), y = OY + r * (CELL + GAP), v = g[r][c];
+                yu_round_rect(&f, x, y, CELL, CELL, 10, v ? tileColor(v) : 0x4A4137, 256);
+                if (v >= 128) yu_round_rect(&f, x, y, CELL, CELL / 2, 10, 0xFFFFFF, 30);   // большие плитки блестят
             }
-        if (!canMove()) {
-            yv_text(OX, OY + N * (CELL + GAP) + 16, "Ходов нет. Пробел - заново.", 0xD64B4B);
-        }
+        if (!canMove()) yu_dialog(&f, 320, 100);
+        yg_present(&f);
+        char right[48]; right[0] = 0;
+        yu_cat(right, "счёт "); yu_catn(right, (u32)score); yu_cat(right, "   рекорд "); yu_catn(right, best);
+        yu_bar_text(W, "2048", right);
+        for (int r = 0; r < N; ++r)
+            for (int c = 0; c < N; ++c) {
+                int v = g[r][c];
+                if (!v) continue;
+                yv_utoa(v, num);
+                int size = v < 100 ? CELL / 2 : v < 1000 ? CELL * 2 / 5 : CELL / 3;
+                u32 st = YV_STYLE(size, YV_W_BOLD);
+                int x = OX + c * (CELL + GAP), y = OY + r * (CELL + GAP);
+                yv_text_ex(x + (CELL - yv_text_width_ex(num, st)) / 2, y + (CELL - size * 3 / 2) / 2, num, v >= 8 ? 0xFFF8EC : 0x4A3B2A, st);
+            }
+        if (!canMove()) { yu_dialog_line(&f, 100, 0, "Ходов нет", 0xFF7A6B); yu_dialog_line(&f, 100, 2, "Пробел - заново", 0xB8C0CF); }
         yv_flush();
         yv_wait();
     }

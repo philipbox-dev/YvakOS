@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЫвакСС - ЫвакОС</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">Язык ЫвакСС</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html">Терминал</a>
+  <a href="yscript.html">YScript</a>
+  <a href="yvakcc.html" class="here">ЫвакСС</a>
+  <a href="yvakjs.html">Приложения на JS</a>
+  <a href="primery.html">Примеры</a>
+</nav>
+<main>
+
+<h1>ЫвакСС</h1>
+<p class="lead">Второй язык системы: почти весь Си, с дробными числами, указателями
+на функции и структурами по значению, с окном любого размера и сетью.
+Программа компилируется прямо в ядре в машинный код x86-64 и работает в кольце 3
+отдельным окном. Файлы с расширением <code>.c</code>.</p>
+
+<div class="note">YScript выполняется машиной байткода, а ЫвакСС выдаёт настоящий
+машинный код, поэтому программы на нём быстрые. Библиотека (<code>printf</code>,
+строки, <code>malloc</code>, графика) написана на этом же Си и подключается к каждой
+программе сама: <code>#include</code> не нужен.</div>
+
+<h2>Как запускать</h2>
+<ul>
+  <li><code>cc файл.c</code> в терминале: собрать и запустить, ошибки печатаются с
+  номером строки;</li>
+  <li><code>ide файл.c</code>: открыть в ЫвакIDE, кнопка <strong>Проверить</strong>
+  только компилирует, <strong>Запустить</strong> открывает окно программы;</li>
+  <li>всё, что программа печатает через <code>printf</code> и <code>puts</code>,
+  появляется в терминале или в консоли ЫвакIDE.</li>
+</ul>
+
+<h2>Что есть в языке</h2>
+<table>
+  <tr><th>Что</th><th>Как в Си</th></tr>
+  <tr><td>Типы</td><td><code>void</code>, <code>char</code>, <code>short</code>,
+  <code>int</code> (4 байта), <code>long</code> (8 байт), <code>unsigned</code>,
+  указатели любой глубины, массивы (и многомерные), <code>struct</code>,
+  <code>union</code>, <code>enum</code>, <code>typedef</code>, <code>sizeof</code></td></tr>
+  <tr><td>Операторы</td><td>арифметика, сравнения, <code>&amp;&amp;</code> и
+  <code>||</code> с коротким вычислением, побитовые, сдвиги, <code>?:</code>, запятая,
+  <code>+= -= *= /= %= &amp;= |= ^= &lt;&lt;= &gt;&gt;=</code>, <code>++</code> и
+  <code>--</code>, <code>&amp;</code> и <code>*</code>, <code>[]</code>,
+  <code>.</code> и <code>-&gt;</code>, приведение типов</td></tr>
+  <tr><td>Управление</td><td><code>if/else</code>, <code>while</code>,
+  <code>do/while</code>, <code>for</code> с объявлением внутри, <code>switch</code>,
+  <code>break</code>, <code>continue</code>, <code>return</code></td></tr>
+  <tr><td>Объявления</td><td>глобальные переменные с начальными значениями,
+  инициализация массивов и структур в фигурных скобках, прототипы, рекурсия,
+  функции с <code>...</code>, до шестнадцати аргументов</td></tr>
+  <tr><td>Препроцессор</td><td><code>#define ИМЯ значение</code>, <code>#undef</code>;
+  <code>#include</code> пропускается</td></tr>
+  <tr><td>Литералы</td><td><code>123</code>, <code>0xFF</code>, <code>0b101</code>,
+  восьмеричные, суффиксы <code>u</code> и <code>l</code>, <code>'a'</code>,
+  <code>'\n'</code>, <code>'\x41'</code>; <code>'ы'</code> даёт код Юникода, так же
+  приходят клавиши</td></tr>
+</table>
+
+<h2>Библиотека</h2>
+<table>
+  <tr><th>Что</th><th>Функции</th></tr>
+  <tr><td>Вывод</td><td><code>printf</code>, <code>sprintf</code>, <code>snprintf</code>
+  (<code>%d %i %u %x %X %c %s %p %%</code>, ширина, флаги <code>0</code> и
+  <code>-</code>), <code>puts</code>, <code>putchar</code>, <code>print</code></td></tr>
+  <tr><td>Строки</td><td><code>strlen strcpy strncpy strcat strcmp strncmp strchr
+  strstr</code>, <code>atoi atol itoa</code>, <code>isdigit isalpha isspace toupper
+  tolower</code></td></tr>
+  <tr><td>Память</td><td><code>malloc free calloc realloc</code> (куча 1 МБ),
+  <code>memcpy memmove memset memcmp</code></td></tr>
+  <tr><td>Числа</td><td><code>abs labs min max rand srand</code></td></tr>
+  <tr><td>Дробные</td><td><code>double</code> и <code>float</code>, <code>sqrt sin cos
+  tan atan atan2 exp log pow floor ceil round fmod fabs atof</code>, <code>M_PI</code>,
+  <code>%f</code> и <code>%.3f</code> в <code>printf</code></td></tr>
+  <tr><td>Окно</td><td><code>clear(цвет)</code>, <code>rect(x, y, w, h,
+  цвет)</code>, <code>text(x, y, строка, цвет)</code>, <code>pixel</code>,
+  <code>line</code>, <code>circle</code>, <code>flush()</code>. Холст сначала 640 на
+  400; <code>canvas_size(ш, в)</code> делает любой до 3840 на 2160,
+  <code>window_title(текст)</code> меняет заголовок, событие <code>YV_EV_RESIZE</code>
+  приносит новый размер окна</td></tr>
+  <tr><td>Сеть</td><td><code>http_get(адрес, буфер, размер)</code>,
+  <code>http_post(адрес, json, буфер, размер)</code>: HTTP и HTTPS, длина ответа или
+  минус код ошибки. Пример: <code>~/Примеры/pogoda.c</code></td></tr>
+  <tr><td>События и время</td><td><code>poll(&amp;ev)</code> с полями <code>type, code,
+  x, y</code>, <code>wait()</code> (кадр 60 Гц), <code>ticks_ms()</code>,
+  <code>sleep_ms(мс)</code></td></tr>
+  <tr><td>Файлы</td><td><code>fs_write(имя, данные, длина)</code>,
+  <code>fs_read(имя, буфер, размер)</code></td></tr>
+  <tr><td>Выход</td><td><code>exit(код)</code> или <code>return</code> из
+  <code>main</code></td></tr>
+</table>
+<p>Цвет пишется как <code>0xRRGGBB</code>. Константы: <code>NULL</code>,
+<code>EOF</code>, <code>YV_CANVAS_W</code>, <code>YV_CANVAS_H</code>,
+<code>YV_EV_KEY</code>, <code>YV_EV_MOUSE</code>, <code>YV_EV_CLICK</code>,
+<code>YV_EV_CLOSE</code>, <code>YV_KEY_ENTER</code>. Любую функцию библиотеки можно
+заменить своей с тем же именем.</p>
+
+<div class="warn note">Программа с окном после рисования вызывает
+<code>flush()</code> и крутит цикл с <code>wait()</code>, иначе <code>main()</code>
+закончится и окно сразу закроется.</div>
+
+<h2>Пример</h2>
+<pre><code>#define N 5
+typedef struct { char name[16]; int score; } Player;
+
+Player top[N] = { {"Ывак", 90}, {"Аня", 75}, {"Боря", 82}, {"Вера", 99}, {"Гоша", 60} };
+
+int main() {
+    for (int i = 0; i &lt; N; i++)
+        for (int j = i + 1; j &lt; N; j++)
+            if (top[j].score &gt; top[i].score) { Player t = top[i]; top[i] = top[j]; top[j] = t; }
+    for (int i = 0; i &lt; N; i++) printf("%d. %-6s %3d\n", i + 1, top[i].name, top[i].score);
+    return 0;
+}</code></pre>
+
+<h2>Чего пока нет</h2>
+<p><code>goto</code> и макросов с параметрами.</p>
+
+<h2>Старые программы</h2>
+<p>Программы прошлой версии собираются как раньше: <code>func имя(int a)</code>
+значит <code>int имя(int a)</code>, а <code>print</code>, <code>clear</code>,
+<code>rect</code>, <code>text</code>, <code>wait</code> стали обычными функциями
+библиотеки. Одна разница: <code>int</code> теперь 32-битный, как в настоящем Си.</p>
+
+<div class="note">Готовые программы в <code>~/Примеры</code>:
+<code>chasticy.c</code> (структуры, <code>malloc</code>, анимация),
+<code>hello.c</code>, <code>calc.c</code>, <code>zvezdy.c</code>, <code>ponq.c</code>.
+Разбор на странице <a href="primery.html">Примеры</a>.</div>
+
+</main>
+<footer>ЫвакОС, версия 1.7.</footer>
+</body>
+</html>

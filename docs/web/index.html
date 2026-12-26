@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЫвакОС - руководство</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">ЫвакОС - руководство</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html" class="here">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html">Терминал</a>
+  <a href="yscript.html">YScript</a>
+  <a href="yvakcc.html">ЫвакСС</a>
+  <a href="yvakjs.html">Приложения на JS</a>
+  <a href="primery.html">Примеры</a>
+</nav>
+<main>
+
+<h1>ЫвакОС</h1>
+<p class="lead">Операционная система, написанная с нуля: своё ядро, своя файловая
+система, свой интерфейс, свои языки программирования. Это руководство описывает
+всё, что в ней есть.</p>
+
+<div class="card">
+  <h3>Что это за система</h3>
+  <p>ЫвакОС загружается с флешки на обычном компьютере с UEFI, держит файлы в
+  памяти и сохраняет их на тот же носитель. В ней нет Linux: ядро, драйверы,
+  оконная система, браузер, Телеграм и компиляторы написаны для неё самой. Чужой
+  код взят только там, где писать своё нет смысла: шифрование, движок JavaScript,
+  декодеры видео.</p>
+  <p>
+    <span class="tag">x86-64</span>
+    <span class="tag blue">UEFI</span>
+    <span class="tag teal">флешка</span>
+    <span class="tag red">без Linux</span>
+  </p>
+</div>
+
+<h2>С чего начать</h2>
+<div class="cards">
+  <div class="card">
+    <h3>Работа в системе</h3>
+    <p>Рабочий стол, панель задач, окна, виджеты, настройки оформления и
+    горячие клавиши.</p>
+    <a href="rabota.html">Открыть раздел</a>
+  </div>
+  <div class="card">
+    <h3>Терминал</h3>
+    <p>Команды оболочки: файлы, запуск программ, сеть, диск.</p>
+    <a href="terminal.html">Открыть раздел</a>
+  </div>
+  <div class="card">
+    <h3>YScript</h3>
+    <p>Простой язык с отступами. Годится, чтобы сразу что-то посчитать или
+    нарисовать.</p>
+    <a href="yscript.html">Открыть раздел</a>
+  </div>
+  <div class="card">
+    <h3>ЫвакСС</h3>
+    <p>Си со своим компилятором прямо в системе: указатели, структуры, библиотека. Программы рисуют в окно.</p>
+    <a href="yvakcc.html">Открыть раздел</a>
+  </div>
+  <div class="card">
+    <h3>Приложения на JavaScript</h3>
+    <p>Полноценные окна с кнопками, списками и холстом. Пакет .yapp.</p>
+    <a href="yvakjs.html">Открыть раздел</a>
+  </div>
+  <div class="card">
+    <h3>Примеры</h3>
+    <p>Готовые игры и программы, которые лежат в папке Примеры и запускаются
+    сразу.</p>
+    <a href="primery.html">Открыть раздел</a>
+  </div>
+</div>
+
+<h2>Что входит в систему</h2>
+<table>
+  <tr><th>Часть</th><th>Что умеет</th></tr>
+  <tr><td>Ядро</td><td>Вытесняющая многозадачность, своя куча, виртуальная память, прерывания</td></tr>
+  <tr><td>Файловая система</td><td>Своя ЫвакФС в памяти, снимок на разделе флешки, чтение и запись FAT и exFAT</td></tr>
+  <tr><td>Железо</td><td>USB (xHCI), клавиатура и мышь PS/2, тачпад ALPS, звук HD Audio, диски AHCI и ATA, сеть, видеокарты NVIDIA RTX 40 через GSP</td></tr>
+  <tr><td>Интерфейс</td><td>Оконная система со сглаживанием, тенями и темами, панель задач, значки, виджеты</td></tr>
+  <tr><td>Приложения</td><td>Файлы, Браузер, Терминал, ЫвакIDE, Блокнот, Текст, Заметки, Задачи, Календарь, Калькулятор, Фото, Рисование, Audias, Видео, Документы, Телеграм, Разум, Настройки</td></tr>
+  <tr><td>Языки</td><td>YScript, ЫвакСС, JavaScript (для приложений .yapp)</td></tr>
+  <tr><td>Форматы</td><td>PNG, JPEG, GIF, WebP, QOI, WAV, MP3, FLAC, Opus, AAC, MP4 и H.264, PDF, HTML и CSS</td></tr>
+</table>
+
+<h2>Где что лежит</h2>
+<table>
+  <tr><th>Путь</th><th>Что внутри</th></tr>
+  <tr><td><code>~</code></td><td>Домашняя папка: Документы, Картинки, Музыка, Видео, Примеры</td></tr>
+  <tr><td><code>~/Примеры</code></td><td>Готовые программы на YScript и ЫвакСС</td></tr>
+  <tr><td><code>~/Приложения</code></td><td>Установленные пакеты .yapp</td></tr>
+  <tr><td><code>/usr/share/doc/yvakos</code></td><td>Это руководство, в HTML и PDF</td></tr>
+  <tr><td><code>/usr/share/backgrounds</code></td><td>Обои</td></tr>
+  <tr><td><code>/bin</code></td><td>Встроенные программы</td></tr>
+</table>
+
+<div class="note">
+  <strong>Как открыть это руководство прямо в системе.</strong>
+  Браузер - адрес <code>/usr/share/doc/yvakos/html/index.html</code>, или в
+  Файлах зайти в ту же папку и открыть <code>index.html</code>. Рядом лежит
+  <code>Руководство ЫвакОС.pdf</code>, он открывается в Документах.
+</div>
+
+</main>
+<footer>ЫвакОС, версия 1.7. Руководство обновляется вместе с системой.</footer>
+</body>
+</html>

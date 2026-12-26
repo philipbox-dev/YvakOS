@@ -5,15 +5,9 @@ extern "C" const yvak::u8 yvak_font_start[];
 extern "C" const yvak::u8 yvak_font_end[];
 
 namespace yvak::font {
-
 namespace {
-
-// packed обязателен: структура читается прямо из файла, который genfont.py
-// пишет плотно, байт в байт. Сейчас поля и так выровнены (sizeof==20), но
-// стоит переставить хоть одно - и разбор молча поедет. На точно таком же
-// заголовке иконок (Yki1Header) я уже на это наступил.
 struct __attribute__((packed)) Ykf1Header {
-    u8  magic[4];       // 'Y' 'K' 'F' '1'
+    u8  magic[4];
     u16 cellW;
     u16 cellH;
     u32 numGlyphs;
@@ -22,12 +16,11 @@ struct __attribute__((packed)) Ykf1Header {
 };
 
 const Ykf1Header* g_hdr = nullptr;
-const u8* g_glyphs = nullptr;   // numGlyphs * cellW * cellH байт (глиф 0 - пустой)
-const u16* g_map = nullptr;     // плоская карта: codepoint -> glyph index (0 = нет)
+const u8* g_glyphs = nullptr;
+const u16* g_map = nullptr;
 u32 g_cellBytes = 0;
 bool g_ready = false;
-
-} // namespace
+}
 
 int decodeUtf8(const char* s, u32& out) {
     const auto* p = reinterpret_cast<const u8*>(s);
@@ -53,17 +46,11 @@ int decodeUtf8(const char* s, u32& out) {
     return 1;
 }
 
-// Дополнительные (редкие) кодовые точки вне диапазона kMapSize, идут после
-// плоской карты в файле: u32 extraCount, затем extraCount * (u32 cp, u16 idx).
 namespace {
-// packed: без него компилятор добавит 2 байта паддинга после каждой записи
-// (u32+u16 выравнивается на 8), а genfont.py пишет их по 6 байт подряд.
-// Ловил долго, потому что баг был вежливый: g_extra[0] читался правильно
-// (смещение 0 совпадает), а со второго символа - каша, и в тексте вылезал "?".
 struct __attribute__((packed)) ExtraEntry { u32 cp; u16 idx; };
 const ExtraEntry* g_extra = nullptr;
 u32 g_extraCount = 0;
-} // namespace
+}
 
 bool init() {
     g_hdr = reinterpret_cast<const Ykf1Header*>(yvak_font_start);
@@ -107,5 +94,4 @@ const u8* glyph(u32 codepoint) {
     }
     return g_glyphs + (u64)idx * g_cellBytes;
 }
-
-} // namespace yvak::font
+}

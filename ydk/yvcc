@@ -1,0 +1,7 @@
+#!/bin/sh
+# Один исходник C -> ELF64 ET_REL. Требуется только clang и заголовки YDK.
+set -eu
+sdk=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec clang --target=x86_64-elf -std=c11 -O2 -Wall -Wextra -ffreestanding \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+    -fpie -mno-red-zone -mgeneral-regs-only -I"$sdk/include" -c "$@"

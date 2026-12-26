@@ -2,9 +2,8 @@
 #include "program.hpp"
 
 namespace yvak::program {
-
 namespace {
-constexpr int MAX_PROGS = 32;   // с запасом: модулей теперь может быть до 64
+constexpr int MAX_PROGS = 128;
 Prog g_progs[MAX_PROGS];
 int  g_count = 0;
 
@@ -26,5 +25,4 @@ Prog* find(const char* name) {
     return nullptr;
 }
 void setInstalled(int i) { if (i >= 0 && i < g_count) g_progs[i].installed = true; }
-
-} // namespace yvak::program
+}

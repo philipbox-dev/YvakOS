@@ -3,19 +3,33 @@
 #include "../types.h"
 
 namespace yvak::rtc {
-
 struct DateTime {
-    int year;      // полный год, напр. 2026
-    int month;     // 1..12
-    int day;       // 1..31
-    int hour;      // 0..23
-    int minute;    // 0..59
-    int second;    // 0..59
-    int weekday;   // 0=воскресенье .. 6=суббота
+    int year;
+    int month;
+    int day;
+    int hour;
+    int minute;
+    int second;
+    int weekday;
 };
 
-DateTime now();                 // прочитать текущие дату/время из CMOS
-const char* monthName(int m);   // название месяца (1..12) по-русски
-const char* weekdayName(int w); // название дня недели (0..6) по-русски
+DateTime now();
+const char* monthNameNom(int m);
+const char* weekdayShort(int w);
 
-} // namespace yvak::rtc
+yvak::u64 epoch();
+DateTime fromEpoch(yvak::u64 secs);
+yvak::u64 toEpoch(const DateTime& t);
+// тик-так
+void setTzOffset(int minutes);
+int  tzOffset();
+
+DateTime local();
+DateTime localFromEpoch(yvak::u64 secs);
+
+void setLocal(const DateTime& t);
+int  daysInMonth(int year, int month);
+int  weekdayOf(int year, int month, int day);
+const char* monthName(int m);
+const char* weekdayName(int w);
+}

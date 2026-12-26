@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" font-family="Inter, 'Segoe UI', Arial, sans-serif">
+  <title>Разделы загрузочной флешки</title>
+  <rect width="880" height="300" rx="14" fill="#F6F1E7"/>
+  <text x="32" y="44" font-size="22" font-weight="700" fill="#161B26">Загрузочная флешка изнутри</text>
+  <text x="32" y="68" font-size="13" fill="#5A6070">Таблица GPT, три раздела. Обновление системы переписывает только первый</text>
+
+  <g font-size="12" fill="#161B26">
+    <rect x="32" y="92" width="250" height="110" rx="10" fill="#D9442C"/>
+    <text x="46" y="118" font-size="14" font-weight="700" fill="#FFFFFF">ЫвакОС (ESP)</text>
+    <text x="46" y="140" fill="#FFFFFF">FAT32, 1 ГиБ</text>
+    <text x="46" y="160" fill="#FFFFFF">Limine, ядро, программы,</text>
+    <text x="46" y="178" fill="#FFFFFF">звуки, справка, модель</text>
+
+    <rect x="290" y="92" width="190" height="110" rx="10" fill="#161B26"/>
+    <text x="304" y="118" font-size="14" font-weight="700" fill="#E8B923">YVAK</text>
+    <text x="304" y="140" fill="#F6F1E7">снимки ФС A и B</text>
+    <text x="304" y="160" fill="#F6F1E7">с контрольной суммой:</text>
+    <text x="304" y="178" fill="#F6F1E7">настройки, профиль</text>
+
+    <rect x="488" y="92" width="360" height="110" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="502" y="118" font-size="14" font-weight="700">YVAKDATA</text>
+    <text x="502" y="140">exFAT на всё оставшееся место</text>
+    <text x="502" y="160">домашняя папка: музыка, видео, загрузки,</text>
+    <text x="502" y="178">прошивки NVIDIA в ~/nvidia</text>
+
+    <text x="32" y="236" font-size="13" font-weight="700">Чем пишется:</text>
+    <text x="140" y="236">./flash.sh (окно), make flash или tools/flash_write.py с режимом system</text>
+    <text x="32" y="262" font-size="13" font-weight="700">Чем читается на Linux:</text>
+    <text x="212" y="262">YVAKDATA монтируется как обычная флешка exFAT</text>
+  </g>
+</svg>

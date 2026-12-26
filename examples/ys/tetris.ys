@@ -1,0 +1,186 @@
+# Тетрис на YScript. Запуск:  run ~/Примеры/tetris.ys
+# Управление: A и D - влево и вправо, W - повернуть, S - уронить, Esc - выход.
+#
+# Функции в языке видят только свои параметры, поэтому поле, фигура и
+# положение передаются им списками: списки живут по ссылке.
+
+W = 10
+H = 18
+CELL = 22
+X0 = 20
+Y0 = 10
+
+# Поле - один плоский список: клетка (x, y) лежит в pole[y * W + x].
+pole = []
+i = 0
+while i < W * H:
+    append(pole, 0)
+    i = i + 1
+
+# Семь фигур, каждая - четыре пары смещений подряд (x, y, x, y, ...).
+figury = [
+    0, 1, 1, 1, 2, 1, 3, 1,
+    0, 0, 0, 1, 1, 1, 2, 1,
+    2, 0, 0, 1, 1, 1, 2, 1,
+    1, 0, 2, 0, 1, 1, 2, 1,
+    1, 0, 2, 0, 0, 1, 1, 1,
+    1, 0, 0, 1, 1, 1, 2, 1,
+    0, 0, 1, 0, 1, 1, 2, 1
+]
+cveta = [0x35BFD2, 0x3D6FE0, 0xF2B229, 0xF4BC3A, 0x3DBE7E, 0xA07CF0, 0xE04A33]
+
+def vzyat(figury, tek, nomer):
+    k = 0
+    while k < 8:
+        tek[k] = figury[nomer * 8 + k]
+        k = k + 1
+    return 0
+
+def mozhno(pole, tek, nx, ny):
+    W = 10
+    H = 18
+    k = 0
+    while k < 4:
+        x = nx + tek[k * 2]
+        y = ny + tek[k * 2 + 1]
+        if x < 0 or x >= W or y >= H:
+            return False
+        if y >= 0 and pole[y * W + x] != 0:
+            return False
+        k = k + 1
+    return True
+
+def povernut(pole, tek, fx, fy):
+    # Поворот вокруг клетки (1, 1): новый x равен 2 - старый y.
+    staryj = [0, 0, 0, 0, 0, 0, 0, 0]
+    k = 0
+    while k < 8:
+        staryj[k] = tek[k]
+        k = k + 1
+    k = 0
+    while k < 4:
+        x = tek[k * 2]
+        y = tek[k * 2 + 1]
+        tek[k * 2] = 2 - y
+        tek[k * 2 + 1] = x
+        k = k + 1
+    if not mozhno(pole, tek, fx, fy):
+        k = 0
+        while k < 8:
+            tek[k] = staryj[k]
+            k = k + 1
+    return 0
+
+def polozhit(pole, tek, fx, fy, cvet):
+    W = 10
+    k = 0
+    while k < 4:
+        x = fx + tek[k * 2]
+        y = fy + tek[k * 2 + 1]
+        if y >= 0:
+            pole[y * W + x] = cvet + 1
+        k = k + 1
+    return 0
+
+def ubrat_ryady(pole):
+    W = 10
+    H = 18
+    ubrano = 0
+    y = H - 1
+    while y >= 0:
+        polno = True
+        x = 0
+        while x < W:
+            if pole[y * W + x] == 0:
+                polno = False
+            x = x + 1
+        if polno:
+            ubrano = ubrano + 1
+            yy = y
+            while yy > 0:
+                x = 0
+                while x < W:
+                    pole[yy * W + x] = pole[(yy - 1) * W + x]
+                    x = x + 1
+                yy = yy - 1
+            x = 0
+            while x < W:
+                pole[x] = 0
+                x = x + 1
+        else:
+            y = y - 1
+    return ubrano
+
+window("Тетрис", X0 * 2 + W * CELL, Y0 * 2 + H * CELL + 56)
+
+tek = [0, 0, 0, 0, 0, 0, 0, 0]
+fx = 3
+fy = 0
+ochki = 0
+zhiv = True
+zaderzhka = 0
+
+seed = ticks() * 1103515245 + 12345
+fcvet = abs(seed) % 7
+vzyat(figury, tek, fcvet)
+
+while zhiv:
+    ev = poll_event()
+    while ev != None:
+        k = ev[1]
+        if k == 97 or k == 57344:
+            if mozhno(pole, tek, fx - 1, fy):
+                fx = fx - 1
+        if k == 100 or k == 57345:
+            if mozhno(pole, tek, fx + 1, fy):
+                fx = fx + 1
+        if k == 119 or k == 57346:
+            povernut(pole, tek, fx, fy)
+        if k == 115 or k == 57347:
+            while mozhno(pole, tek, fx, fy + 1):
+                fy = fy + 1
+        ev = poll_event()
+
+    zaderzhka = zaderzhka + 1
+    if zaderzhka >= 8:
+        zaderzhka = 0
+        if mozhno(pole, tek, fx, fy + 1):
+            fy = fy + 1
+        else:
+            polozhit(pole, tek, fx, fy, fcvet)
+            ochki = ochki + ubrat_ryady(pole) * 10
+            seed = seed * 1103515245 + 12345
+            fcvet = abs(seed) % 7
+            vzyat(figury, tek, fcvet)
+            fx = 3
+            fy = 0
+            if not mozhno(pole, tek, fx, fy):
+                zhiv = False
+
+    gfx_clear(0x161B26)
+    gfx_rect(X0 - 4, Y0 - 4, W * CELL + 6, H * CELL + 6, 0x2A3345)
+
+    y = 0
+    while y < H:
+        x = 0
+        while x < W:
+            v = pole[y * W + x]
+            if v != 0:
+                gfx_rect(X0 + x * CELL, Y0 + y * CELL, CELL - 2, CELL - 2, cveta[v - 1])
+            x = x + 1
+        y = y + 1
+
+    k = 0
+    while k < 4:
+        gfx_rect(X0 + (fx + tek[k * 2]) * CELL, Y0 + (fy + tek[k * 2 + 1]) * CELL, CELL - 2, CELL - 2, cveta[fcvet])
+        k = k + 1
+
+    gfx_text(X0, Y0 + H * CELL + 10, "Очки: " + ochki, 0xE9DFC9)
+    gfx_text(X0, Y0 + H * CELL + 32, "A D - вбок, W - поворот, S - уронить", 0x8894A8)
+    gfx_flush()
+    sleep(40)
+
+gfx_clear(0x201014)
+gfx_text(90, 180, "Игра окончена", 0xE04A33)
+gfx_text(90, 210, "Очки: " + ochki, 0xFFFFFF)
+gfx_flush()

@@ -1,28 +1,11 @@
 # ЫвакОС - система сборки. © Ывак Inc.
-#
-# Цели:
-#   make            - собрать ядро (build/yvakos.elf)
-#   make iso        - собрать загрузочный образ (build/yvakos.iso) через Limine
-#   make run        - запустить в QEMU через UEFI (OVMF)
-#   make run-bios   - запустить в QEMU через Legacy BIOS
-#   make test       - тесты отсечения графики (собираются под хост)
-#   make clean      - очистить build/
-#
-# Полезные переменные:
-#   OPT=-O0   - собрать ядро без оптимизации (для отладки в gdb)
-#   KVM=0     - запустить QEMU без аппаратного ускорения
-#   LITE=1    - облегчённая сборка (без картинок, в build-lite/)
-#
-# Компилятор выбирается автоматически: x86_64-elf-g++ если установлен,
-# иначе clang++ (--target=x86_64-elf). Линковка - host ld (поддерживает elf_x86_64).
 
-# ---- Архитектура ----
-# По умолчанию x86-64 (ПК). Для Raspberry Pi 4:  make ARCH=aarch64 iso-arm
+SHELL := /bin/bash
+.DEFAULT_GOAL := all
+
 ARCH ?= x86_64
 
 ifeq ($(ARCH),aarch64)
-  # ---- Тулчейн AArch64 bare-metal (Raspberry Pi 4 / Cortex-A72) ----
-  # GNU ld хоста не умеет aarch64 - линкуем через ld.lld, objcopy через llvm-objcopy.
   CXX          := clang++
   LD           := ld.lld
   OBJCOPY      := llvm-objcopy
@@ -33,7 +16,6 @@ ifeq ($(ARCH),aarch64)
   LDEMU        := -m aarch64elf
   LINKERLD     := kernel/linker-rpi4.ld
 else
-  # ---- Тулчейн x86-64 (по умолчанию) ----
   ifneq ($(shell command -v x86_64-elf-g++ 2>/dev/null),)
     CXX          := x86_64-elf-g++
     LD           := x86_64-elf-ld
@@ -53,16 +35,10 @@ else
   LIMINE_EFI   := BOOTX64.EFI
 endif
 
-# ---- Облегчённая сборка (LITE=1 или цель `make lite`) ----
-# Зачем: обычный образ на 8 МБ - это на 3,2 МБ обои, на 3 МБ загрузчик UEFI и
-# по мелочи иконки с лого. Системе всё это не нужно, чтобы работать: фон
-# рисуется формулой, иконки - примитивами. Обычная сборка не меняется ни на
-# байт, всё живёт в отдельном каталоге и под своим именем.
 LITE ?= 0
 ifeq ($(LITE),1)
   BUILD  := build-lite
   ISO    := $(BUILD)/yvakos-lite.iso
-  # -Os вместо -O2 и вырезание неиспользуемых секций: код ядра меньше на треть.
   EXTRACXX += -DYVAK_LITE -Os -ffunction-sections -fdata-sections
   LDEXTRA  := --gc-sections
 else
@@ -70,29 +46,28 @@ else
   ISO    := $(BUILD)/yvakos.iso
 endif
 
-# Имя готового ядра ЗАВИСИТ ОТ АРХИТЕКТУРЫ, и это не косметика.
-# Раньше и x86, и aarch64 линковались в один и тот же build/yvakos.elf: стоило
-# после обычной сборки сделать `make ARCH=aarch64`, как x86-ядро молча
-# заменялось ARM-ным, а следующий `make iso` спокойно паковал его в образ.
-# Limine на таком встречает "PANIC: elf: Not an x86-64 ELF file", и искать
-# причину идёшь куда угодно, только не в Makefile. Объекты были разделены, а
-# результат линковки - нет.
-ifeq ($(ARCH),x86_64)
-  KERNEL := $(BUILD)/yvakos.elf
-else
-  KERNEL := $(BUILD)/yvakos-$(ARCH).elf
+# Профиль сборки (kernel/src/profile.cpp): одно ядро, разные образы.
+#   make PROFILE=text iso | usb      full text legkaya yvak95 mostech kruzhok radio razum tablo aurora zen
+# Ядро у всех одно, профиль уходит ему строкой загрузчика. Отличаются limine.conf,
+# ISO и образ флешки, поэтому у каждого профиля свои имена файлов.
+PROFILE ?= full
+PROFILES := full text legkaya yvak95 mostech kruzhok radio razum tablo aurora zen
+ifeq ($(filter $(PROFILE),$(PROFILES)),)
+  $(error Нет такого профиля: $(PROFILE). Есть: $(PROFILES))
+endif
+PSUF := $(if $(filter full,$(PROFILE)),,-$(PROFILE))
+ifneq ($(PSUF),)
+  ISO := $(BUILD)/yvakos$(PSUF).iso
 endif
 
-# Объекты тоже раздельно по архитектуре.
+ifeq ($(ARCH),x86_64)
+  KERNEL := $(BUILD)/ydro.elf
+else
+  KERNEL := $(BUILD)/ydro-$(ARCH).elf
+endif
+
 OBJDIR := $(BUILD)/obj/$(ARCH)
 
-# ---- Флаги ----
-# OPT задаётся отдельно, потому что облегчённая сборка ставит свой -Os (см. выше)
-# и второй -O2 в хвосте флагов его бы перебил.
-#
-# Уровень оптимизации тут не косметика: без -O ядро собиралось с -O0 (умолчание
-# clang), и графика буквально ползала - каждый пиксель проходил через невстроенный
-# вызов. Если надо отлаживаться в gdb - собирай `make OPT=-O0 -g`.
 OPT ?= -O2
 ifeq ($(LITE),1)
   OPT :=
@@ -101,65 +76,176 @@ endif
 CXXFLAGS := $(TARGETFLAGS) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-builtin $(OPT) $(EXTRACXX) \
             -fno-pic -fno-pie $(ARCHCXXFLAGS) \
-            -Wall -Wextra -Ikernel/src
+            -Wall -Wextra -Ikernel/src -Ikernel/third_party/bearssl/inc -Ikernel/third_party/bearssl_compat -DYVAK_KERNEL
 
-# -DYVAK_LITE нужен и ассемблеру: icon_data.S по нему пропускает .incbin.
 ASFLAGS := $(TARGETFLAGS) -ffreestanding $(ARCHASFLAGS) $(if $(filter 1,$(LITE)),-DYVAK_LITE,)
 
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 $(LDEMU) -T $(LINKERLD) $(LDEXTRA)
 
-# ---- Исходники ----
 ifeq ($(ARCH),aarch64)
-  # Milestone 1 RPi4 bare-metal: переносимое ядро (графика/шрифт) + старт + mailbox-FB.
-  # По мере порта (GIC/таймер/MMU/pmm/USB) список растёт до полного ядра.
   SRCS_CPP := kernel/src/boot_rpi4.cpp kernel/src/framebuffer.cpp \
               kernel/src/font.cpp kernel/src/console.cpp kernel/src/lib/string.cpp \
               kernel/src/mem/pmm.cpp
   SRCS_ASM := kernel/src/start_rpi4.S kernel/src/font_data.S
 else
-  # x86-64: всё ядро, кроме точек входа других архитектур.
   SRCS_CPP := $(filter-out kernel/src/boot_aarch64.cpp kernel/src/boot_rpi4.cpp,\
                 $(shell find kernel/src -name '*.cpp'))
   SRCS_ASM := $(filter-out kernel/src/start_rpi4.S,$(shell find kernel/src -name '*.S'))
 endif
-OBJS     := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
+BEARSSL_DIR  := kernel/third_party/bearssl
+BEARSSL_SKIP := hash/ghash_pclmul.c rand/sysrng.c symcipher/aes_x86ni_ctr.c symcipher/aes_x86ni_cbcdec.c \
+                symcipher/chacha20_sse2.c symcipher/aes_x86ni_ctrcbc.c symcipher/aes_x86ni_cbcenc.c symcipher/aes_x86ni.c
+ifeq ($(ARCH),aarch64)
+  BEARSSL_SRCS :=
+else
+  BEARSSL_SRCS := $(filter-out $(addprefix $(BEARSSL_DIR)/src/,$(BEARSSL_SKIP)), \
+                    $(wildcard $(BEARSSL_DIR)/src/*/*.c) $(BEARSSL_DIR)/src/settings.c) \
+                  kernel/third_party/cacerts/mozilla_tas.c
+endif
+BEARSSL_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(BEARSSL_SRCS))
+CC ?= cc
+ifeq ($(CXX),x86_64-elf-g++)
+  KCC := x86_64-elf-gcc
+else
+  KCC := clang
+endif
+BEARSSL_CFLAGS := $(TARGETFLAGS) -std=c99 -ffreestanding -fno-stack-protector -O2 -fno-pic -fno-pie \
+                  $(ARCHCXXFLAGS) -w -Ikernel/third_party/bearssl_compat -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src \
+                  -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_POWER8=0 -DBR_USE_URANDOM=0 \
+                  -DBR_USE_WIN32_RAND=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_LE_UNALIGNED=1 -DBR_64=1
+
+# uACPI: интерпретатор AML (батарея, крышка, события EC). Свой libc он несёт сам.
+UACPI_DIR := kernel/third_party/uacpi
+ifeq ($(ARCH),aarch64)
+  UACPI_SRCS :=
+else
+  UACPI_SRCS := $(wildcard $(UACPI_DIR)/source/*.c)
+endif
+UACPI_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(UACPI_SRCS))
+UACPI_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -fno-stack-protector -O2 -fno-pic -fno-pie \
+                -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only -w \
+                -I$(UACPI_DIR)/include -DUACPI_USE_BUILTIN_STRING -DUACPI_SIZED_FREES
+
+QJS_DIR := kernel/third_party/quickjs
+ifeq ($(ARCH),aarch64)
+  QJS_SRCS :=
+else
+  QJS_SRCS := $(QJS_DIR)/quickjs.c $(QJS_DIR)/libregexp.c $(QJS_DIR)/libunicode.c $(QJS_DIR)/dtoa.c \
+              $(wildcard kernel/third_party/musl_math/*.c)
+endif
+QJS_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(QJS_SRCS))
+QJS_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-protector -O2 -fno-pic -fno-pie \
+              -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w -D__wasi__ \
+              -Ikernel/third_party/libc/include -Ikernel/third_party/musl_math
+
+MPY_DIR := kernel/third_party/micropython
+ifeq ($(ARCH),aarch64)
+  MPY_SRCS :=
+else
+  MPY_SRCS := $(wildcard $(MPY_DIR)/py/*.c) $(wildcard $(MPY_DIR)/extmod/*.c) $(wildcard $(MPY_DIR)/port/*.c) \
+              $(MPY_DIR)/shared/runtime/gchelper_generic.c $(MPY_DIR)/shared/timeutils/timeutils.c
+endif
+MPY_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(MPY_SRCS))
+MPY_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-protector -O2 -fno-pic -fno-pie \
+              -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w -DNDEBUG -DYVAK_KERNEL_MPY \
+              -Ikernel/third_party/libc/include -Ikernel/third_party/musl_math -I$(MPY_DIR)
+
+PLM_DIR := kernel/third_party/pl_mpeg
+ifeq ($(ARCH),aarch64)
+  PLM_SRCS :=
+else
+  PLM_SRCS := $(PLM_DIR)/plmpeg.c kernel/third_party/minimp4/minimp4.c kernel/third_party/simplewebp/simplewebp.c
+endif
+PLM_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(PLM_SRCS))
+PLM_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-protector -O2 -fno-pic -fno-pie \
+              -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w \
+              -Ikernel/third_party/libc/include -Ikernel/third_party/musl_math
+
+H264_DIR := kernel/third_party/openh264
+H264_INC := -Ikernel/third_party/openh264_compat -I$(H264_DIR)/codec/api/wels \
+            -I$(H264_DIR)/codec/common/inc -I$(H264_DIR)/codec/decoder/core/inc \
+            -I$(H264_DIR)/codec/decoder/plus/inc
+ifeq ($(ARCH),aarch64)
+  H264_SRCS :=
+else
+  H264_SRCS := $(filter-out $(H264_DIR)/codec/common/src/WelsThreadLib.cpp $(H264_DIR)/codec/common/src/crt_util_safe_x.cpp,\
+                 $(wildcard $(H264_DIR)/codec/common/src/*.cpp)) \
+               $(wildcard $(H264_DIR)/codec/decoder/core/src/*.cpp) \
+               $(wildcard $(H264_DIR)/codec/decoder/plus/src/*.cpp) \
+               kernel/third_party/openh264_compat/yvak_wels.cpp
+endif
+H264_OBJS := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(H264_SRCS))
+ifeq ($(ARCH),aarch64)
+  H264_ASM_SRCS :=
+else
+  H264_ASM_SRCS := $(filter-out %/asm_inc.asm,$(wildcard $(H264_DIR)/codec/common/x86/*.asm) \
+                     $(wildcard $(H264_DIR)/codec/decoder/core/x86/*.asm))
+endif
+H264_ASM_OBJS := $(patsubst kernel/%.asm,$(OBJDIR)/%.asm.o,$(H264_ASM_SRCS))
+# Без AVX2: ядро хранит только состояние SSE (fxsave), регистров ymm в нём нет.
+H264_ASMFLAGS := -f elf64 -DUNIX64 -I$(H264_DIR)/codec/common/x86/
+H264_CXXFLAGS := $(TARGETFLAGS) -std=c++11 -ffreestanding -fno-exceptions -fno-rtti \
+                 -fno-threadsafe-statics -fno-stack-protector -O2 -fno-pic -fno-pie \
+                 -m64 -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w \
+                 -nostdlibinc -DX86_ASM -Ikernel/third_party/libc/include $(H264_INC)
+
+FDK_DIR := kernel/third_party/fdk_aac
+FDK_LIBS := libAACdec libFDK libMpegTPDec libSBRdec libPCMutils libSYS libArithCoding libDRCdec libSACdec
+FDK_INC := $(foreach l,$(FDK_LIBS),-I$(FDK_DIR)/$(l)/include -I$(FDK_DIR)/$(l)/src)
+ifeq ($(ARCH),aarch64)
+  FDK_SRCS :=
+else
+  FDK_SRCS := $(foreach l,$(FDK_LIBS),$(wildcard $(FDK_DIR)/$(l)/src/*.cpp))
+endif
+FDK_OBJS := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(FDK_SRCS))
+FDK_CXXFLAGS := $(TARGETFLAGS) -std=c++11 -ffreestanding -fno-exceptions -fno-rtti \
+                -fno-threadsafe-statics -fno-stack-protector -O2 -fno-pic -fno-pie \
+                -m64 -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w \
+                -nostdlibinc -Ikernel/third_party/libc/include $(FDK_INC)
+
+OPUS_DIR := kernel/third_party/opus
+OPUS_INC := -I$(OPUS_DIR)/include -I$(OPUS_DIR)/celt -I$(OPUS_DIR)/silk -I$(OPUS_DIR)/silk/fixed -I$(OPUS_DIR)/src
+ifeq ($(ARCH),aarch64)
+  OPUS_SRCS :=
+else
+  OPUS_SRCS := $(wildcard $(OPUS_DIR)/celt/*.c) $(wildcard $(OPUS_DIR)/silk/*.c) \
+               $(wildcard $(OPUS_DIR)/silk/fixed/*.c) \
+               $(OPUS_DIR)/src/opus.c $(OPUS_DIR)/src/opus_decoder.c $(OPUS_DIR)/src/opus_encoder.c \
+               $(OPUS_DIR)/src/repacketizer.c $(OPUS_DIR)/src/extensions.c
+endif
+OPUS_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(OPUS_SRCS))
+# Целочисленный Opus, временные массивы в своём буфере: стек потока всего 32 КБ.
+OPUS_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-protector -O2 \
+               -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse \
+               -fno-math-errno -w -DOPUS_BUILD -DFIXED_POINT=1 -DDISABLE_FLOAT_API \
+               -DNONTHREADSAFE_PSEUDOSTACK -DGLOBAL_STACK_SIZE=200000 \
+               -Ikernel/third_party/libc/include $(OPUS_INC)
+
+OBJS     := $(BEARSSL_OBJS) $(UACPI_OBJS) $(QJS_OBJS) $(MPY_OBJS) $(PLM_OBJS) $(OPUS_OBJS) $(H264_OBJS) $(H264_ASM_OBJS) $(FDK_OBJS) $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
             $(patsubst kernel/%.S,$(OBJDIR)/%.S.o,$(SRCS_ASM))
 
-# ---- Модуль инференса: единственный кусок ядра со включённым SSE ----
-# Всё остальное ядро принципиально собирается с -mgeneral-regs-only: так
-# обработчикам прерываний не нужно сохранять регистры SSE, и переключение
-# контекста остаётся дешёвым. Но языковая модель это миллиарды умножений
-# float, и на целых числах она считалась бы секундами за токен.
-#
-# Поэтому SSE включается ровно для kernel/src/ai/, а планировщик сохраняет
-# состояние FPU через FXSAVE (см. cpu/fpu.cpp и sched/sched.cpp).
-AI_SRCS := $(wildcard kernel/src/ai/*.cpp)
+AI_SRCS := kernel/src/audio/edition.cpp $(wildcard kernel/src/ai/*.cpp) $(wildcard kernel/src/js/*.cpp) $(wildcard kernel/src/web/*.cpp) $(wildcard kernel/src/ui/*.cpp) $(wildcard kernel/src/desk/*.cpp) $(wildcard kernel/src/media/*.cpp) $(wildcard kernel/src/doc/*.cpp)
 AI_OBJS := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(AI_SRCS))
 AI_CXXFLAGS := $(filter-out -mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only,$(CXXFLAGS)) \
-               -msse -msse2 -mfpmath=sse
+               -msse -msse2 -mfpmath=sse -fno-math-errno
 
-# ---- Пользовательские программы (кольцо 3) ----
-# Добавить программу: положить userland/имя.c и дописать имя в USER_PROGS.
-# Строки module_path/module_string в limine.conf добавятся автоматически.
-USER_PROGS := hello catch paint tetris snake 2048 mines arkanoid pong life mandel matrix calc
+USER_PROGS := hello catch paint tetris snake 2048 mines arkanoid pong life mandel matrix calc sekundomer \
+              labirint shesterni trassa
 USER_BINS  := $(patsubst %,$(BUILD)/userland/%.bin,$(USER_PROGS))
 UCFLAGS    := --target=x86_64-elf -ffreestanding -fPIC -fno-stack-protector \
               -mno-sse -mno-mmx -mno-red-zone -mgeneral-regs-only -O2 -Wall -Iuserland
+# Программам с числами с плавающей точкой (Мандельброт): SSE2 и double. Ядро сохраняет
+# FPU потока при переключении и на входе в свои вызовы (syscall.cpp), так что можно.
+USER_FP_PROGS := mandel calc
+UCFLAGS_FP := --target=x86_64-elf -ffreestanding -fPIC -fno-stack-protector \
+              -msse2 -mfpmath=sse -fno-math-errno -fno-jump-tables -mno-red-zone -O2 -Wall -Iuserland
 
-# ---- Картинки/фото пользователя (images/*.png|jpg -> формат ЫвакОС .ykt) ----
-# Чтобы добавить своё фото: положи файл в images/ и пересобери (make).
-# Лого рабочего стола = images/logo.png. Сгенерировать стандартное лого:
-#   python3 tools/genlogo.py
-# Обои рабочего стола = images/wall.png|jpg (конвертируются в бОльшем разрешении).
-# В облегчённой сборке картинок нет: ни обоев, ни лого, ни пользовательских.
 ifeq ($(LITE),1)
 ALL_IMGS :=
 else
-ALL_IMGS := $(wildcard images/*.png) $(wildcard images/*.jpg) $(wildcard images/*.jpeg)
+# Файлы с пробелами в имени make разбил бы на слова, а там лежат старые архивные.
+ALL_IMGS := $(shell find images -maxdepth 1 -type f ! -name '* *' \( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' \) | sort)
 endif
-# Обои ищем отдельно от общего списка картинок - и в облегчённой сборке их
-# тоже не должно быть: иначе wall.ykt на 3,2 МБ спокойно уезжает в образ мимо
-# пустого ALL_IMGS (наступил на это при первой сборке).
 ifeq ($(LITE),1)
 WALL_SRC :=
 else
@@ -168,23 +254,24 @@ endif
 WALL_BIN := $(if $(WALL_SRC),$(BUILD)/img/wall.ykt,)
 IMG_SRCS := $(filter-out images/wall.png images/wall.jpg images/wall.jpeg,$(ALL_IMGS))
 
-# ---- Сменные обои (wallpapers/*) ----
-# Всё, что лежит в wallpapers/, становится обоями на выбор в Настройках.
-# Складывать туда картинки может кто угодно, трогать Makefile для этого не надо.
-# Префикс "oboi-" в имени модуля - метка для ядра: по ней boot.cpp раскладывает
-# файлы в папку "Обои", а не в общие "Картинки".
 ifeq ($(LITE),1)
 WALLPAPER_SRCS :=
 else
 WALLPAPER_SRCS := $(wildcard wallpapers/*.png) $(wildcard wallpapers/*.jpg) $(wildcard wallpapers/*.jpeg)
 endif
+# Папка в wallpapers/ - одна картинка в нескольких размерах (tools/mkwall.py).
+# Такие едут как есть, сжатыми: версию под экран система выбирает сама.
+ifeq ($(LITE),1)
+WALLSET_SRCS :=
+else
+WALLSET_SRCS := $(wildcard wallpapers/*/*.jpg)
+endif
+wallset_bin = $(BUILD)/img/oboi-$(notdir $(patsubst %/,%,$(dir $(1))))@$(notdir $(1))
+WALLSET_BINS := $(foreach f,$(WALLSET_SRCS),$(call wallset_bin,$(f)))
 WALLPAPER_BINS := $(patsubst wallpapers/%.png,$(BUILD)/img/oboi-%.ykt,$(filter %.png,$(WALLPAPER_SRCS))) \
                   $(patsubst wallpapers/%.jpg,$(BUILD)/img/oboi-%.ykt,$(filter %.jpg,$(WALLPAPER_SRCS))) \
                   $(patsubst wallpapers/%.jpeg,$(BUILD)/img/oboi-%.ykt,$(filter %.jpeg,$(WALLPAPER_SRCS)))
 
-# ---- Аватарки пользователей (avatars/*) ----
-# Как и обои: имя файла становится подписью, префикс "avatar-" - метка для ядра.
-# Размер маленький (96 px), поэтому в образе они почти ничего не весят.
 ifeq ($(LITE),1)
 AVATAR_SRCS :=
 else
@@ -194,42 +281,64 @@ AVATAR_BINS := $(patsubst avatars/%.png,$(BUILD)/img/avatar-%.ykt,$(filter %.png
                $(patsubst avatars/%.jpg,$(BUILD)/img/avatar-%.ykt,$(filter %.jpg,$(AVATAR_SRCS))) \
                $(patsubst avatars/%.jpeg,$(BUILD)/img/avatar-%.ykt,$(filter %.jpeg,$(AVATAR_SRCS)))
 
-# ---- Системные звуки (sounds/*.wav) ----
-# Имена файлов фиксированные (см. sounds/README.md): по ним ядро находит звук
-# для события. Префикс "zvuk-" - метка для boot.cpp.
 ifeq ($(LITE),1)
 SOUND_SRCS :=
 else
 SOUND_SRCS := $(wildcard sounds/*.wav)
 endif
 SOUND_BINS := $(patsubst sounds/%.wav,$(BUILD)/snd/zvuk-%.ykw,$(SOUND_SRCS))
+# Тема звуков FreeDesktop едет в пакете документации: модулей у Limine всего 64.
+FD_SOUND_SRCS := $(wildcard sounds/freedesktop/*.wav)
+FD_SOUND_BINS := $(patsubst sounds/freedesktop/%.wav,$(BUILD)/snd/fd/%.ykw,$(FD_SOUND_SRCS))
+# Тема "Ывак Legacy" (tools/mksounds.py) и гимн тоже едут в пакете документации.
+LEGACY_SOUND_SRCS := $(wildcard sounds/legacy/*.wav)
+LEGACY_SOUND_BINS := $(patsubst sounds/legacy/%.wav,$(BUILD)/snd/legacy/%.ykw,$(LEGACY_SOUND_SRCS))
+ANTHEM := sounds/anthem/гимн.opus
+OBED := kernel/assets/obed.png
+PASHALKI := $(wildcard kernel/assets/pashalki/*.png)
+
+# Пакет с документацией, примерами и готовыми приложениями. Едет модулем
+# Limine и распаковывается в /usr/share при загрузке.
+ifeq ($(LITE),1)
+DOCPAK :=
+else
+DOCPAK := $(BUILD)/doc/docs.ypak
+endif
+DOCPAK_SRCS := $(wildcard docs/web/*) $(wildcard examples/ys/*) $(wildcard examples/cc/*) \
+               $(shell find examples/apps -type f 2>/dev/null)
+
+$(DOCPAK): tools/mkypak.py tools/mkpdf.sh $(DOCPAK_SRCS) $(FD_SOUND_BINS) $(LEGACY_SOUND_BINS) $(ANTHEM) $(OBED) $(PASHALKI)
+	@mkdir -p $(@D)
+	@rm -rf $(BUILD)/docpak
+	@mkdir -p $(BUILD)/docpak/doc/yvakos/html $(BUILD)/docpak/doc/yvakos/examples $(BUILD)/docpak/yvakos/apps
+	@cp docs/web/* $(BUILD)/docpak/doc/yvakos/html/
+	@cp examples/ys/* examples/cc/* $(BUILD)/docpak/doc/yvakos/examples/
+	@cp -r examples/apps/* $(BUILD)/docpak/yvakos/apps/
+	@mkdir -p $(BUILD)/docpak/sounds/freedesktop
+	@cp $(FD_SOUND_BINS) sounds/freedesktop/CREDITS.txt $(BUILD)/docpak/sounds/freedesktop/
+	@mkdir -p $(BUILD)/docpak/sounds/yvak-legacy
+	@cp $(LEGACY_SOUND_BINS) $(BUILD)/docpak/sounds/yvak-legacy/
+	@cp $(ANTHEM) "$(BUILD)/docpak/sounds/Гимн ЫвакОС.opus"
+	@cp $(OBED) $(BUILD)/docpak/yvakos/.obed.png
+	@mkdir -p $(BUILD)/docpak/yvakos/.pashalki && cp $(PASHALKI) $(BUILD)/docpak/yvakos/.pashalki/
+	@./tools/mkpdf.sh docs/web "$(BUILD)/docpak/doc/yvakos/Руководство ЫвакОС.pdf"
+	@python3 tools/mkypak.py $(BUILD)/docpak $@
 
 IMG_BINS := $(patsubst images/%.png,$(BUILD)/img/%.ykt,$(filter %.png,$(IMG_SRCS))) \
             $(patsubst images/%.jpg,$(BUILD)/img/%.ykt,$(filter %.jpg,$(IMG_SRCS))) \
             $(patsubst images/%.jpeg,$(BUILD)/img/%.ykt,$(filter %.jpeg,$(IMG_SRCS))) \
-            $(WALL_BIN) $(WALLPAPER_BINS) $(AVATAR_BINS) $(SOUND_BINS)
+            $(WALL_BIN) $(WALLPAPER_BINS) $(WALLSET_BINS) $(AVATAR_BINS) $(SOUND_BINS) $(DOCPAK)
 
-# ---- Карта модулей ----
-# На загрузочном разделе ESP файловая система FAT32, а в ней кириллица в именах
-# живёт только как длинное имя (LFN); короткое становится "ZVUK-_~1.YKW".
-# Limine ищет модуль по имени из limine.conf и такой файл не находит - образ
-# для флешки падал в "Failed to open module ... zvuk-????.ykw", хотя ISO с теми
-# же файлами грузился (там Rock Ridge и честный UTF-8).
-#
-# Поэтому на диске все модули лежат под безопасными именами mod01.ykt, mod02.ykw
-# и т.д., а НАСТОЯЩЕЕ имя едет отдельным полем module_string - его ядро и берёт
-# (см. registerPrograms в boot.cpp). Заодно это снимает вопрос с любыми будущими
-# именами: пробелы, юникод, что угодно.
-# ---- Языковая модель ----
-# Файл готовится из GGUF конвертером tools/model2ykm.py и кладётся в models/.
-# Его нет в репозитории (около гигабайта), поэтому если файла нет - система
-# просто собирается без модели, а команда "разум" честно об этом говорит.
-#   python3 tools/model2ykm.py путь/к/модели.gguf models/model.ykm
-# В облегчённой сборке модель не подключается никогда.
+# Модель (~900 МБ) едет только в сборке Разум: остальным она не нужна, а образ
+# вырос бы в разы. В полную сборку - по желанию: make WITH_MODEL=1 iso.
 ifeq ($(LITE),1)
 MODEL_SRC :=
-else
+else ifeq ($(PROFILE),razum)
 MODEL_SRC := $(wildcard models/model.ykm)
+else ifeq ($(WITH_MODEL),1)
+MODEL_SRC := $(wildcard models/model.ykm)
+else
+MODEL_SRC :=
 endif
 
 MODMAP := $(BUILD)/modmap
@@ -247,10 +356,15 @@ $(MODMAP): Makefile $(IMG_BINS) $(MODEL_SRC)
 	  printf 'model.ykm\t%s\tmodel.ykm\n' "$$f" >> $@; \
 	done
 
-# limine.conf генерируется из базы + списков программ/картинок (см. правило ниже).
-LIMINECONF := $(BUILD)/limine.conf
+LIMINECONF := $(BUILD)/limine$(PSUF).conf
+# Для флешки обои не едут модулями: прошивка читала бы 60 МБ при каждом старте.
+# Они лежат на разделе EFI, ядро берёт нужную по оглавлению oboi.idx, когда она
+# понадобится. Модулями остаются только фирменные Шестерёнки: без них стол пустой,
+# если раздел EFI не прочитался. ISO (CD) не трогаем: там ядру EFI не прочитать.
+LIMINECONF_USB := $(BUILD)/limine$(PSUF)-usb.conf
+WALLIDX := $(BUILD)/oboi$(PSUF).idx
+WALL_KEEP := oboi-Шестерёнки@720.jpg oboi-Шестерёнки@1080.jpg
 
-# ---- Прошивка UEFI (OVMF) для QEMU ----
 OVMF := $(firstword $(wildcard \
           /usr/share/ovmf/x64/OVMF.4m.fd \
           /usr/share/edk2/x64/OVMF.4m.fd \
@@ -260,21 +374,13 @@ OVMF := $(firstword $(wildcard \
 
 QEMU      := qemu-system-x86_64
 QEMU_MEM  := 6G
-DISK      := build/yvak.img
-# PC-пищалка и звуковая карта -> хостовой звук (PipeWire).
-# Если бэкенда нет - поменяй на pa/alsa/sdl.
+# У каждой сборки свой диск данных в QEMU: иначе настройки одной (Пуск "Спросить" от
+# Разума, метка profile.applied) переживали запуск другой.
+DISK      := build/yvak$(PSUF).img
 AUDIO     := -audiodev pipewire,id=snd0
-# Звуковая карта: Intel HDA - ровно то, что стоит на реальных платах, так что
-# драйвер отлаживается в QEMU и работает на железе без переделок.
 SOUNDCARD := -device intel-hda -device hda-output,audiodev=snd0
-# USB-контроллер xHCI + клавиатура/мышь - только для теста USB (make run-usb).
-# В обычном run НЕ добавляем: иначе QEMU отдаёт ввод USB-устройству, а PS/2 "немеет".
 USB       := -device qemu-xhci,id=xhci -device usb-kbd -device usb-mouse
 
-# Аппаратное ускорение. Без него QEMU эмулирует каждую инструкцию (TCG), и
-# оболочка ползает не потому, что она медленная, а потому что медленно ВСЁ.
-# Включаем, только если /dev/kvm реально доступен на запись - иначе QEMU просто
-# не запустится, а это хуже, чем медленно. Отключить вручную: make run KVM=0
 KVM ?= $(if $(wildcard /dev/kvm),1,0)
 ifeq ($(KVM),1)
   ACCEL := -accel kvm -cpu host
@@ -284,58 +390,141 @@ endif
 
 QEMUFLAGS := -machine q35,pcspk-audiodev=snd0 $(ACCEL) $(AUDIO) $(SOUNDCARD) -m $(QEMU_MEM) -smp 4 -serial stdio -no-reboot
 
-.PHONY: all iso run run-sdl run-usb usb run-usbimg run-usbdisk run-disk run-bios kernel8 run-rpi4 sdimg-rpi4 clean toolinfo
+.PHONY: all iso run run-sdl run-usb usb vm run-usbimg run-usbdisk run-disk run-bios kernel8 run-rpi4 sdimg-rpi4 clean toolinfo
 
 all: $(KERNEL)
 
 toolinfo:
 	@echo "CXX = $(CXX)   LD = $(LD)   OVMF = $(OVMF)"
 
-# ---- Компиляция ----
 $(OBJDIR)/%.cpp.o: kernel/%.cpp
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(BEARSSL_CFLAGS) -MMD -MP -c $< -o $@
 
 $(OBJDIR)/%.S.o: kernel/%.S
 	@mkdir -p $(@D)
 	$(CXX) $(ASFLAGS) -c $< -o $@
 
-# Инференс - со своими флагами (SSE). Статический шаблон имеет приоритет
-# над общим правилом выше.
+$(UACPI_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(UACPI_CFLAGS) -MMD -MP -c $< -o $@
+
+$(OBJDIR)/src/acpi/%.cpp.o: CXXFLAGS += -I$(UACPI_DIR)/include -DUACPI_USE_BUILTIN_STRING -DUACPI_SIZED_FREES
+
+$(QJS_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(QJS_CFLAGS) -MMD -MP -c $< -o $@
+
+$(OPUS_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(OPUS_CFLAGS) -MMD -MP -c $< -o $@
+
+$(MPY_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(MPY_CFLAGS) $(if $(findstring gchelper,$<),-fomit-frame-pointer) -MMD -MP -c $< -o $@
+
+$(PLM_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(PLM_CFLAGS) -MMD -MP -c $< -o $@
+
+$(FDK_OBJS): $(OBJDIR)/%.cpp.o: kernel/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(FDK_CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(H264_ASM_OBJS): $(OBJDIR)/%.asm.o: kernel/%.asm
+	@mkdir -p $(@D)
+	nasm $(H264_ASMFLAGS) -o $@ $<
+
+$(H264_OBJS): $(OBJDIR)/%.cpp.o: kernel/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(H264_CXXFLAGS) -MMD -MP -c $< -o $@
+
 $(AI_OBJS): $(OBJDIR)/%.cpp.o: kernel/%.cpp
 	@mkdir -p $(@D)
-	$(CXX) $(AI_CXXFLAGS) -c $< -o $@
+	$(CXX) $(AI_CXXFLAGS) $(if $(findstring /src/js/,$@),-Ikernel/third_party/libc/include -Ikernel/third_party/quickjs -D__wasi__) $(if $(findstring /src/media/mpeg,$@),-Ikernel/third_party/pl_mpeg) $(if $(findstring /src/media/opusenc,$@),-nostdlibinc -Ikernel/third_party/libc/include $(OPUS_INC) -DFIXED_POINT=1) $(if $(findstring /src/media/ogg,$@),-nostdlibinc -Ikernel/third_party/libc/include $(OPUS_INC) -DFIXED_POINT=1) $(if $(findstring /src/media/m4a,$@),-nostdlibinc -Ikernel/third_party/libc/include -Ikernel/third_party/minimp4 $(FDK_INC) $(OPUS_INC) -DFIXED_POINT=1) $(if $(findstring /src/media/mp4,$@),-nostdlibinc -Ikernel/third_party/libc/include -Ikernel/third_party/minimp4 $(H264_INC) $(FDK_INC) $(OPUS_INC) -DFIXED_POINT=1) -MMD -MP -c $< -o $@
 
-# ---- Сборка пользовательских программ (плоский бинарник по 0x400000) ----
-$(BUILD)/userland/%.bin: userland/%.c userland/yvakos.h userland/user.ld
+# Крупные ресурсы идут в ядро сжатыми: прошивка читает образ с флешки медленно.
+PACKDIR := $(BUILD)/gen
+$(PACKDIR)/%.z: kernel/assets/% tools/packasset.py
 	@mkdir -p $(@D)
-	clang $(UCFLAGS) -c $< -o $(BUILD)/userland/$*.o
+	python3 tools/packasset.py $< $@
+$(OBJDIR)/src/ui/assets.S.o: $(PACKDIR)/ui.ykf2.z $(PACKDIR)/ui.yki2.z
+$(OBJDIR)/src/ui/assets.S.o $(OBJDIR)/src/ui/unifontasset.S.o: ASFLAGS += -I$(PACKDIR)
+$(OBJDIR)/src/tg/tlasset.S.o: kernel/assets/tl.bin
+$(OBJDIR)/src/ui/emojiasset.S.o: kernel/assets/emoji.bin
+$(OBJDIR)/src/ui/unifontasset.S.o: $(PACKDIR)/unifont.bin.z
+# Сведения о сборке для "О системе": коммит, дата, компилятор, строки кода.
+# Файл переписывается, только когда что-то поменялось.
+$(PACKDIR)/buildinfo.hpp: FORCE
+	@python3 tools/genbuildinfo.py $@ "$$($(CXX) --version 2>/dev/null | head -1)"
+$(OBJDIR)/src/desk/about_info.cpp.o: $(PACKDIR)/buildinfo.hpp
+$(OBJDIR)/src/desk/about_info.cpp.o: AI_CXXFLAGS += -I$(PACKDIR)
+FORCE:
+$(OBJDIR)/src/ui/bootassets.S.o: kernel/assets/browser-logo.png kernel/assets/browser-home.html kernel/assets/home-shop.jpg kernel/assets/home-aurora.jpg kernel/assets/home-zen.jpg kernel/assets/home-plan.jpg kernel/assets/boot-sign.qoi kernel/assets/boot-gear.qoi kernel/assets/boot-text.qoi kernel/assets/boot-os.qoi
+$(OBJDIR)/src/net/rt3070fw.S.o: kernel/third_party/rt3070/rt2870.bin
+$(OBJDIR)/src/net/rtl8125fw.S.o: kernel/third_party/rtl8125/rtl8125b-2.fw
+$(OBJDIR)/src/net/rtl8168fw.S.o: kernel/third_party/rtl8168/rtl8168h-2.fw
+$(OBJDIR)/src/js/prelude.S.o: kernel/src/js/prelude.js kernel/src/js/webaudio.js kernel/src/js/tinymce.js
+$(OBJDIR)/src/lx/vdsoblob.S.o: build/vdso.so
+
+# vDSO для программ Linux: своя маленькая разделяемая библиотека (время без вызова ядра).
+build/vdso.so: kernel/src/lx/vdso/vdso.c kernel/src/lx/vdso/vdso.map kernel/src/lx/vdso/vdso.lds
+	@mkdir -p $(@D)
+	gcc -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -shared \
+	    -Wl,-soname=linux-vdso.so.1 -Wl,--hash-style=both -Wl,--build-id=none \
+	    -Wl,--version-script=kernel/src/lx/vdso/vdso.map -Wl,-T,kernel/src/lx/vdso/vdso.lds \
+	    -Wl,-z,max-page-size=4096 -o $@ $<
+
+-include $(OBJS:.o=.d)
+
+$(BUILD)/userland/%.bin: userland/%.c userland/yvakos.h userland/yvlib.h userland/yvgfx.h userland/yvui.h userland/user.ld
+	@mkdir -p $(@D)
+	clang $(if $(filter $*,$(USER_FP_PROGS)),$(UCFLAGS_FP),$(UCFLAGS)) -c $< -o $(BUILD)/userland/$*.o
+	@# Программы грузятся не по адресу компоновки и ничего не перемещают: абсолютный
+	@# адрес в данных (указатель в константе) указывал бы в пустоту. Ловлю при сборке.
+	@if readelf -r $(BUILD)/userland/$*.o | grep -qE 'R_X86_64_(64|32|32S) '; then \
+	    echo "userland/$*.c: абсолютный адрес в данных (указатель в инициализаторе), так в кольце 3 нельзя:"; \
+	    readelf -r $(BUILD)/userland/$*.o | grep -E 'R_X86_64_(64|32|32S) '; exit 1; fi
 	$(LD) -T userland/user.ld $(BUILD)/userland/$*.o -o $(BUILD)/userland/$*.elf
 	objcopy -O binary $(BUILD)/userland/$*.elf $@
 	@echo "Собрана программа: $@"
 
-# ---- Конвертация картинок пользователя в формат ЫвакОС (.ykt) ----
-# Обои (wall.*) - в высоком разрешении (900), остальные картинки - 420.
 $(BUILD)/img/wall.ykt: $(WALL_SRC) tools/png2ykt.py
 	@mkdir -p $(@D)
 	python3 tools/png2ykt.py $< $@ 900
-# Аватарки: маленький квадрат, альфа сохраняется.
 $(BUILD)/img/avatar-%.ykt: avatars/%.png tools/png2ykt.py
 	@mkdir -p $(@D)
-	python3 tools/png2ykt.py $< $@ 96
+	python3 tools/png2ykt.py $< $@ 160
 $(BUILD)/img/avatar-%.ykt: avatars/%.jpg tools/png2ykt.py
 	@mkdir -p $(@D)
-	python3 tools/png2ykt.py $< $@ 96
+	python3 tools/png2ykt.py $< $@ 160
 $(BUILD)/img/avatar-%.ykt: avatars/%.jpeg tools/png2ykt.py
 	@mkdir -p $(@D)
-	python3 tools/png2ykt.py $< $@ 96
+	python3 tools/png2ykt.py $< $@ 160
 
-# Звуки: приводятся к 48 кГц стерео 16 бит - ровно то, что играет микшер ядра.
+$(BUILD)/snd/fd/%.ykw: sounds/freedesktop/%.wav tools/wav2ykw.py
+	@mkdir -p $(@D)
+	python3 tools/wav2ykw.py $< $@
+
+$(BUILD)/snd/legacy/%.ykw: sounds/legacy/%.wav tools/wav2ykw.py
+	@mkdir -p $(@D)
+	python3 tools/wav2ykw.py $< $@
+
 $(BUILD)/snd/zvuk-%.ykw: sounds/%.wav tools/wav2ykw.py
 	@mkdir -p $(@D)
 	python3 tools/wav2ykw.py $< $@
 
-# Сменные обои из wallpapers/ - тем же разрешением, что и основные.
+define WALLSET_RULE
+$(call wallset_bin,$(1)): $(1)
+	@mkdir -p $$(@D)
+	@cp $$< $$@
+endef
+$(foreach f,$(WALLSET_SRCS),$(eval $(call WALLSET_RULE,$(f))))
+
 $(BUILD)/img/oboi-%.ykt: wallpapers/%.png tools/png2ykt.py
 	@mkdir -p $(@D)
 	python3 tools/png2ykt.py $< $@ 900
@@ -355,10 +544,10 @@ $(BUILD)/img/%.ykt: images/%.jpeg tools/png2ykt.py
 	@mkdir -p $(@D)
 	python3 tools/png2ykt.py $< $@ 420
 
-# ---- Генерация limine.conf (база + модули программ + модули картинок) ----
 $(LIMINECONF): limine.base.conf Makefile $(USER_BINS) $(MODMAP)
 	@mkdir -p $(@D)
 	@cp limine.base.conf $@
+	@printf '    cmdline: profile=%s\n' "$(PROFILE)" >> $@
 	@for p in $(USER_PROGS); do \
 	  printf '    module_path: boot():/boot/%s.bin\n    module_string: %s.bin\n' "$$p" "$$p" >> $@; \
 	done
@@ -368,16 +557,335 @@ $(LIMINECONF): limine.base.conf Makefile $(USER_BINS) $(MODMAP)
 	done < $(MODMAP)
 	@echo "Сгенерирован $@ (программ: $(words $(USER_PROGS)), ресурсов: $(words $(IMG_BINS)))"
 
-# ---- Тесты (собираются под хост, обычным g++) ----
-# Проверяют отсечение графических примитивов: их логика чистая, ядро для этого
-# поднимать незачем, а поймать "край окна вылез с другой стороны экрана" глазами
-# в QEMU - то ещё удовольствие.
+$(WALLIDX): $(LIMINECONF_USB)
+$(LIMINECONF_USB): limine.base.conf Makefile $(USER_BINS) $(MODMAP)
+	@mkdir -p $(@D)
+	@cp limine.base.conf $(LIMINECONF_USB)
+	@: > $(WALLIDX)
+	@printf '    cmdline: profile=%s\n' "$(PROFILE)" >> $(LIMINECONF_USB)
+	@for p in $(USER_PROGS); do \
+	  printf '    module_path: boot():/boot/%s.bin\n    module_string: %s.bin\n' "$$p" "$$p" >> $(LIMINECONF_USB); \
+	done
+	@keep=" $(WALL_KEEP) "; while IFS=$$'\t' read -r alias src orig; do \
+	  [ -n "$$alias" ] || continue; \
+	  case "$$orig" in oboi-*) case "$$keep" in *" $$orig "*) ;; *) \
+	    printf '%s\t%s\n' "$$alias" "$${orig#oboi-}" >> $(WALLIDX); continue;; esac;; esac; \
+	  printf '    module_path: boot():/boot/%s\n    module_string: %s\n' "$$alias" "$$orig" >> $(LIMINECONF_USB); \
+	done < $(MODMAP)
+	@echo "Сгенерирован $(LIMINECONF_USB), обоев с EFI по требованию: $$(wc -l < $(WALLIDX))"
+
+COMMA := ,
 .PHONY: test
+TG_BEARSSL := $(addprefix $(BEARSSL_DIR)/src/,hash/sha1.c hash/sha2small.c hash/sha2big.c mac/hmac.c \
+    symcipher/aes_ct64.c symcipher/aes_ct64_enc.c symcipher/aes_ct64_dec.c symcipher/aes_ct64_cbcenc.c \
+    symcipher/aes_ct64_cbcdec.c symcipher/aes_ct.c symcipher/aes_common.c rsa/rsa_i31_pub.c codec/ccopy.c \
+    codec/dec32be.c codec/enc32be.c codec/dec32le.c codec/enc32le.c codec/dec64be.c codec/enc64be.c \
+    codec/dec64le.c codec/enc64le.c int/i32_div32.c) $(wildcard $(BEARSSL_DIR)/src/int/i31_*.c)
+
 test:
 	@mkdir -p $(BUILD)/tests
+	@# Python: те же исходники MicroPython и порт, что в ядре; ядро заменено заглушками.
+	gcc -std=gnu11 -O1 -g -w -fomit-frame-pointer -I$(MPY_DIR) -o $(BUILD)/tests/test_python tests/test_python.c \
+	    $(filter-out %/port/modyvak.c,$(MPY_SRCS)) $(MPY_DIR)/port/modyvak.c -lm -lpthread
+	@$(BUILD)/tests/test_python
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_wallcolor tests/test_wallcolor.cpp
+	@$(BUILD)/tests/test_wallcolor
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_gesture tests/test_gesture.cpp
+	@$(BUILD)/tests/test_gesture
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_profile tests/test_profile.cpp kernel/src/profile.cpp
+	@$(BUILD)/tests/test_profile
+	g++ -std=c++20 -O2 -Wall -Wextra -Ikernel/src -o $(BUILD)/tests/test_locale tests/test_locale.cpp kernel/src/ui/locale.cpp
+	@$(BUILD)/tests/test_locale
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_board_games tests/test_board_games.cpp
+	@$(BUILD)/tests/test_board_games
 	g++ -std=c++20 -O2 -Wall -Wextra -Ikernel/src \
 	    -o $(BUILD)/tests/test_clip tests/test_clip.cpp tests/stubs.cpp kernel/src/framebuffer.cpp
 	@$(BUILD)/tests/test_clip
+	g++ -std=c++20 -O2 -Wall -Wextra -Ikernel/src \
+	    -o $(BUILD)/tests/test_display tests/test_display.cpp kernel/src/framebuffer.cpp
+	@$(BUILD)/tests/test_display
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_gear tests/test_gear.cpp kernel/src/cpu/gearframe.cpp
+	@$(BUILD)/tests/test_gear
+	@g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(BUILD)/tests/test_tcp_ranges tests/test_tcp_ranges.cpp
+	@$(BUILD)/tests/test_tcp_ranges
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia tests/test_nvidia.cpp
+	@$(BUILD)/tests/test_nvidia
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_vbios tests/test_nvidia_vbios.cpp
+	@$(BUILD)/tests/test_nvidia_vbios
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_firmware tests/test_nvidia_firmware.cpp
+	@$(BUILD)/tests/test_nvidia_firmware
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_gsp tests/test_nvidia_gsp.cpp
+	@$(BUILD)/tests/test_nvidia_gsp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_gsp_queue tests/test_nvidia_gsp_queue.cpp
+	@$(BUILD)/tests/test_nvidia_gsp_queue
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_gsp_rpc tests/test_nvidia_gsp_rpc.cpp
+	@$(BUILD)/tests/test_nvidia_gsp_rpc
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_gsp_disp tests/test_nvidia_gsp_disp.cpp
+	@$(BUILD)/tests/test_nvidia_gsp_disp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_disp tests/test_nvidia_disp.cpp
+	@$(BUILD)/tests/test_nvidia_disp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_snap_zone tests/test_snap_zone.cpp
+	@$(BUILD)/tests/test_snap_zone
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_tg_split tests/test_tg_split.cpp
+	@$(BUILD)/tests/test_tg_split
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_tg_netlog tests/test_tg_netlog.cpp kernel/src/tg/netlog.cpp
+	@$(BUILD)/tests/test_tg_netlog
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_journal tests/test_journal.cpp
+	@$(BUILD)/tests/test_journal
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_held_locks tests/test_held_locks.cpp
+	@$(BUILD)/tests/test_held_locks
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_vt tests/test_vt.cpp kernel/src/apps/vt.cpp
+	@$(BUILD)/tests/test_vt
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_ldisc tests/test_ldisc.cpp
+	@$(BUILD)/tests/test_ldisc
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_scale_row tests/test_scale_row.cpp
+	@$(BUILD)/tests/test_scale_row
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_lx_netlink tests/test_lx_netlink.cpp
+	@$(BUILD)/tests/test_lx_netlink
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_vpn_route tests/test_vpn_route.cpp
+	@$(BUILD)/tests/test_vpn_route
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_vpn_sub tests/test_vpn_sub.cpp
+	@$(BUILD)/tests/test_vpn_sub $(BUILD)/tests/vpn_conf.json
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_vpn_clash tests/test_vpn_clash.cpp
+	@$(BUILD)/tests/test_vpn_clash
+	@# Конфиг проверяет сам sing-box, если он уже скачан (tools/singbox.sh).
+	@SB=$$(SINGBOX_CACHE=$${SINGBOX_CACHE:-$$HOME/.cache/yvakos-lx/singbox}; ls $$SINGBOX_CACHE/sing-box-*-musl/sing-box 2>/dev/null | head -1); \
+	  if [ -n "$$SB" ]; then $$SB check -c $(BUILD)/tests/vpn_conf.json && echo "sing-box check: OK"; \
+	  else echo "sing-box не скачан, check пропущен"; fi
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_dpi tests/test_dpi.cpp
+	@$(BUILD)/tests/test_dpi
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_filename tests/test_filename.cpp
+	@$(BUILD)/tests/test_filename
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_damage tests/test_damage.cpp
+	@$(BUILD)/tests/test_damage
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_magnet_bday tests/test_magnet_bday.cpp
+	@$(BUILD)/tests/test_magnet_bday
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DYVAK_HOST_TEST -Ikernel/src \
+	    -o $(BUILD)/tests/test_heap tests/test_heap.cpp kernel/src/mem/heap.cpp
+	@ASAN_OPTIONS=detect_leaks=0 $(BUILD)/tests/test_heap
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_warp tests/test_warp.cpp
+	@$(BUILD)/tests/test_warp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_closefx tests/test_closefx.cpp
+	@$(BUILD)/tests/test_closefx
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_fxsound tests/test_fxsound.cpp
+	@$(BUILD)/tests/test_fxsound
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_edition_sound tests/test_edition_sound.cpp
+	@$(BUILD)/tests/test_edition_sound
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_jack tests/test_jack.cpp
+	@$(BUILD)/tests/test_jack
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_winter tests/test_winter.cpp
+	@$(BUILD)/tests/test_winter
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_trail tests/test_trail.cpp
+	@$(BUILD)/tests/test_trail
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_launchfx tests/test_launchfx.cpp
+	@$(BUILD)/tests/test_launchfx
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_topcount tests/test_topcount.cpp
+	@$(BUILD)/tests/test_topcount
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_boxblur tests/test_boxblur.cpp
+	@$(BUILD)/tests/test_boxblur
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_ywidget tests/test_ywidget.cpp
+	@$(BUILD)/tests/test_ywidget
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_icon_filter tests/test_icon_filter.cpp
+	@$(BUILD)/tests/test_icon_filter
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_circle tests/test_circle.cpp
+	@$(BUILD)/tests/test_circle
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_challenge tests/test_challenge.cpp
+	@$(BUILD)/tests/test_challenge
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_gain tests/test_gain.cpp
+	@$(BUILD)/tests/test_gain
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_fifo tests/test_nvidia_fifo.cpp
+	@$(BUILD)/tests/test_nvidia_fifo
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_nvidia_chan tests/test_nvidia_chan.cpp
+	@$(BUILD)/tests/test_nvidia_chan
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_flip tests/test_flip.cpp kernel/src/framebuffer.cpp
+	@ASAN_OPTIONS=detect_leaks=0 $(BUILD)/tests/test_flip
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_blit tests/test_blit.cpp
+	@$(BUILD)/tests/test_blit
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_backend_cpu tests/test_backend_cpu.cpp kernel/src/ui/backend_cpu.cpp
+	@$(BUILD)/tests/test_backend_cpu
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_wmpolicy tests/test_wmpolicy.cpp
+	@$(BUILD)/tests/test_wmpolicy
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_mixer tests/test_mixer.cpp kernel/src/audio/mixer.cpp
+	@$(BUILD)/tests/test_mixer
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -Itests -o $(BUILD)/tests/test_hidtouch tests/test_hidtouch.cpp
+	@$(BUILD)/tests/test_hidtouch
+	@g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_cdcncm tests/test_cdcncm.cpp
+	@$(BUILD)/tests/test_cdcncm
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_smbios tests/test_smbios.cpp
+	@$(BUILD)/tests/test_smbios
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_uac tests/test_uac.cpp
+	@$(BUILD)/tests/test_uac
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_micring tests/test_micring.cpp
+	@$(BUILD)/tests/test_micring
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_dsp tests/test_dsp.cpp
+	@$(BUILD)/tests/test_dsp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_midi tests/test_midi.cpp
+	@$(BUILD)/tests/test_midi
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_board tests/test_board.cpp
+	@$(BUILD)/tests/test_board
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_board_ink tests/test_board_ink.cpp
+	@$(BUILD)/tests/test_board_ink
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_ide_parts tests/test_ide_parts.cpp
+	@$(BUILD)/tests/test_ide_parts
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DYVAK_HOST_TEST -Ikernel/src \
+	    -o $(BUILD)/tests/test_webaudio tests/test_webaudio.cpp kernel/src/web/webaudio.cpp
+	@$(BUILD)/tests/test_webaudio
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_zip tests/test_zip.cpp
+	@$(BUILD)/tests/test_zip $(BUILD)/tests/t.zip
+	@python3 -I tools/checkzip.py $(BUILD)/tests/t.zip
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_tg_store tests/test_tg_store.cpp
+	@ASAN_OPTIONS=detect_leaks=0 $(BUILD)/tests/test_tg_store
+	g++ -std=c++20 -O1 -Wall -Wextra -Ikernel/src \
+	    -o $(BUILD)/tests/test_theme tests/test_theme.cpp tests/stubs_theme.cpp \
+	    kernel/src/ui/theme.cpp kernel/src/ui/theme_presets.cpp
+	@$(BUILD)/tests/test_theme
+	g++ -std=c++20 -O1 -Wall -Wextra -Ikernel/src \
+	    -o $(BUILD)/tests/test_theme_contrast tests/test_theme_contrast.cpp tests/stubs_theme.cpp \
+	    kernel/src/ui/theme.cpp kernel/src/ui/theme_presets.cpp
+	@$(BUILD)/tests/test_theme_contrast
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_unifont tests/test_unifont.cpp kernel/src/ui/unifont.cpp kernel/src/ui/packed.cpp kernel/src/ui/png.cpp
+	@$(BUILD)/tests/test_unifont
+	python3 tools/packasset.py kernel/assets/unifont.bin $(BUILD)/tests/unifont.z
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_inflate tests/test_inflate.cpp -lz
+	@$(BUILD)/tests/test_inflate
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_packed tests/test_packed.cpp kernel/src/ui/packed.cpp kernel/src/ui/png.cpp
+	@$(BUILD)/tests/test_packed kernel/assets/unifont.bin $(BUILD)/tests/unifont.z
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_widget_look tests/test_widget_look.cpp kernel/src/desk/widget_look.cpp
+	@$(BUILD)/tests/test_widget_look
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_tags tests/test_tags.cpp kernel/src/media/tags.cpp
+	@$(BUILD)/tests/test_tags $(ANTHEM)
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_hotkeys tests/test_hotkeys.cpp kernel/src/desk/hotkeys.cpp
+	@$(BUILD)/tests/test_hotkeys
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_codepage tests/test_codepage.cpp kernel/src/lib/codepage.cpp
+	@$(BUILD)/tests/test_codepage
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_tablo tests/test_tablo.cpp
+	@$(BUILD)/tests/test_tablo
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_radio tests/test_radio.cpp
+	@$(BUILD)/tests/test_radio
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_pmm tests/test_pmm.cpp
+	@$(BUILD)/tests/test_pmm
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
+	    -o $(BUILD)/tests/test_yvlib tests/test_yvlib.cpp
+	@$(BUILD)/tests/test_yvlib
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_script tests/test_script.cpp kernel/src/lang/script.cpp
+	@$(BUILD)/tests/test_script
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_files_tabs tests/test_files_tabs.cpp
+	@$(BUILD)/tests/test_files_tabs
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_term_split tests/test_term_split.cpp
+	@$(BUILD)/tests/test_term_split
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_term_find tests/test_term_find.cpp
+	@$(BUILD)/tests/test_term_find
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_files_marks tests/test_files_marks.cpp
+	@$(BUILD)/tests/test_files_marks
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_mkexfat tests/test_mkexfat.cpp kernel/src/fs/mkexfat.cpp
+	@$(BUILD)/tests/test_mkexfat
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -DEXAMPLES='$(subst $(eval) ,$(COMMA),$(patsubst %,"%",$(wildcard examples/cc/*.c)))' \
+	    -o $(BUILD)/tests/test_cc tests/test_cc.cpp $(wildcard kernel/src/lang/cc*.cpp)
+	@ASAN_OPTIONS=detect_leaks=0 $(BUILD)/tests/test_cc
+	g++ -std=c++20 -g -O1 -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_pkg tests/test_pkg.cpp kernel/src/desk/pkg.cpp
+	@$(BUILD)/tests/test_pkg
+	@# Клиент Telegram: BearSSL собирается под хост только нужными кусками, а живой
+	@# разговор с серверами (tests/tg_live.cpp) сюда не входит, ему нужна сеть.
+	@mkdir -p $(BUILD)/tests/tgbr
+	@for f in $(TG_BEARSSL); do o=$(BUILD)/tests/tgbr/$$(basename $$f .c).o; [ -f $$o ] || $(CC) -O2 -w -I$(BEARSSL_DIR)/src -I$(BEARSSL_DIR)/inc -c $$f -o $$o || exit 1; done
+	g++ -std=c++20 -O1 -g -Wall -Wextra -DTG_HOST_TAP -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_tg tests/test_tg.cpp tests/tg_io_host.cpp kernel/src/tg/crypto.cpp \
+	    kernel/src/tg/tl.cpp kernel/src/tg/mtproto.cpp kernel/src/tg/netlog.cpp kernel/src/tg/client.cpp kernel/src/tg/client_chat.cpp \
+	    kernel/src/tg/client_updates.cpp kernel/src/tg/client_cmd.cpp kernel/src/tg/client_info.cpp kernel/src/tg/client_links.cpp kernel/src/tg/entities.cpp \
+	    kernel/src/tg/srp.cpp $(BUILD)/tests/tgbr/*.o -lz
+	@python3 tools/gentl.py --functions $(BUILD)/tests/tl_all.bin
+	@$(BUILD)/tests/test_tg kernel/assets/tl.bin $(BUILD)/tests/tl_all.bin
+	g++ -std=c++20 -O1 -g -fsanitize=address,undefined -w -Ikernel/src -o $(BUILD)/tests/test_jpeg tests/test_jpeg.cpp \
+	    kernel/src/ui/jpegenc.cpp kernel/src/lib/string.cpp
+	@mkdir -p $(BUILD)/tests/jpeg && $(BUILD)/tests/test_jpeg $(BUILD)/tests/jpeg
+	@python3 -c "import PIL.Image as I, glob; [I.open(p).load() for p in glob.glob('$(BUILD)/tests/jpeg/*.jpg')]; print('jpeg pillow: OK')" 2>/dev/null || echo "jpeg: Pillow не найден, чтение файла не проверено"
+	@mkdir -p $(BUILD)/tests/webp
+	@python3 tests/gen_webp.py $(BUILD)/tests/webp
+	gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -w -c kernel/third_party/simplewebp/simplewebp.c -o $(BUILD)/tests/simplewebp.o
+	g++ -std=c++20 -O1 -g -fsanitize=address,undefined -w -Ikernel/src -o $(BUILD)/tests/test_webp tests/test_webp.cpp \
+	    kernel/src/ui/webp.cpp $(BUILD)/tests/simplewebp.o
+	@$(BUILD)/tests/test_webp $(BUILD)/tests/webp
 	@# Тест языковой модели: собирает ядерные ai/ykm.cpp и ai/tokenizer.cpp под
 	@# хост и сверяет их с числами из эталона tools/ykm_ref.py. Без файла
 	@# models/model.ykm тест сам себя пропускает.
@@ -385,16 +893,46 @@ test:
 	    -o $(BUILD)/tests/test_ai tests/test_ai.cpp tests/stubs_ai.cpp \
 	    kernel/src/ai/ykm.cpp kernel/src/ai/tokenizer.cpp kernel/src/ai/llama.cpp
 	@$(BUILD)/tests/test_ai
+	@# Тачпад ALPS v3 Rushmore: драйвер собирается под хост и получает пакеты
+	@# из трассы, снятой с Dell Precision M4800 (tests/alps_trace.h).
+	g++ -std=c++20 -O1 -Wall -Wextra -Ikernel/src \
+	    -o $(BUILD)/tests/test_alps tests/test_alps.cpp tests/stubs_alps.cpp
+	@$(BUILD)/tests/test_alps
+	@# Запись FAT и exFAT: образы через mkfs, проверка fsck (если они есть).
+	g++ -std=c++20 -O1 -Wall -Wextra -Wno-unused-parameter -Ikernel/src \
+	    -o $(BUILD)/tests/test_fat tests/test_fat.cpp tests/stubs_fat.cpp kernel/src/lib/string.cpp \
+	    $(addprefix kernel/src/fs/,vfat.cpp extfs.cpp ntfs.cpp isofs.cpp btrfs.cpp xfs.cpp)
+	@if command -v mkfs.fat >/dev/null && command -v fsck.fat >/dev/null; then \
+	  for cfg in "12 4 1" "16 64 4" "32 300 6"; do set -- $$cfg; img=$(BUILD)/tests/fat$$1.img; \
+	    rm -f $$img; truncate -s $${2}M $$img; mkfs.fat -F $$1 $$img >/dev/null; \
+	    $(BUILD)/tests/test_fat $$img $$3 && fsck.fat -n $$img >/dev/null && echo "FAT$$1: ok" || exit 1; \
+	  done; else echo "mkfs.fat нет, тест FAT пропущен"; fi
+	@if command -v mkfs.exfat >/dev/null && command -v fsck.exfat >/dev/null; then \
+	  for cfg in "64 1 4K" "300 2 32K"; do set -- $$cfg; img=$(BUILD)/tests/exfat$$1.img; \
+	    rm -f $$img; truncate -s $${1}M $$img; mkfs.exfat -c $$3 $$img >/dev/null; \
+	    $(BUILD)/tests/test_fat $$img $$2 >/dev/null && fsck.exfat -n $$img >/dev/null && echo "exFAT $$3: ok" || exit 1; \
+	  done; else echo "mkfs.exfat нет, тест exFAT пропущен"; fi
+	@# Документы: образцы всех форматов сверяются с эталонами, под ASan.
+	g++ -std=c++20 -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -Ikernel/src \
+	    -o $(BUILD)/tests/test_office tests/test_office.cpp $(addprefix kernel/src/doc/,office.cpp zipdocs.cpp textdocs.cpp msoffice.cpp)
+	bash tests/office/check.sh $(CURDIR)/$(BUILD)/tests/test_office
+	@# Чтение ext4, Btrfs и ISO: образ из папки с трудными случаями, сверка с ней.
+	g++ -std=c++20 -O1 -Wall -Wextra -Wno-unused-parameter -DHAVE_MORE -Ikernel/src \
+	    -o $(BUILD)/tests/test_rofs tests/test_rofs.cpp tests/stubs_fat.cpp kernel/src/lib/string.cpp \
+	    $(addprefix kernel/src/fs/,vfat.cpp extfs.cpp ntfs.cpp isofs.cpp btrfs.cpp xfs.cpp)
+	@rm -rf $(BUILD)/tests/rofs; python3 tools/rofscheck.py make $(BUILD)/tests/rofs
+	@check() { $(BUILD)/tests/test_rofs $$2 > $(BUILD)/tests/rofs.txt && python3 tools/rofscheck.py check $(BUILD)/tests/rofs $(BUILD)/tests/rofs.txt $$3 >/dev/null && { echo "$$1: ok"; rm -f $$2; }; }; \
+	img=$(BUILD)/tests/rofs.img; \
+	if command -v mkfs.ext4 >/dev/null; then rm -f $$img; truncate -s 160M $$img; mkfs.ext4 -q -d $(BUILD)/tests/rofs $$img && check ext4 $$img || exit 1; fi; \
+	if command -v mkfs.btrfs >/dev/null; then rm -f $$img; truncate -s 300M $$img; mkfs.btrfs -q -r $(BUILD)/tests/rofs $$img && check Btrfs $$img || exit 1; fi; \
+	if command -v xorriso >/dev/null; then rm -f $$img; xorriso -as mkisofs -quiet -R -o $$img $(BUILD)/tests/rofs 2>/dev/null && check ISO $$img nolinks || exit 1; fi
 
-# ---- Линковка ядра ----
 $(KERNEL): $(OBJS) $(LINKERLD)
 	@mkdir -p $(@D)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 	@echo "Собрано ядро: $@ ($(ARCH))"
 
-# ---- Загрузочный ISO (BIOS + UEFI) через Limine ----
 LIMINE_DIR := /usr/share/limine
-# `make lite` - то же самое, но с LITE=1 (и в своём каталоге build-lite).
 .PHONY: lite lite-run
 lite:
 	@$(MAKE) LITE=1 iso
@@ -405,26 +943,26 @@ BUILD_LITE_ISO := build-lite/yvakos-lite.iso
 
 iso: $(ISO)
 $(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
-	rm -rf $(BUILD)/iso_root
-	mkdir -p $(BUILD)/iso_root/boot/limine $(BUILD)/iso_root/EFI/BOOT
+	rm -rf $(BUILD)/iso_root$(PSUF)
+	mkdir -p $(BUILD)/iso_root$(PSUF)/boot/limine $(BUILD)/iso_root$(PSUF)/EFI/BOOT
 	@# Страховка от чужой архитектуры в образе. Limine на ARM-ядре говорит
 	@# "PANIC: elf: Not an x86-64 ELF file" уже при загрузке, и по этому
 	@# сообщению совершенно непонятно, что виновата сборка. Лучше поймать здесь.
 	@file -b $(KERNEL) | grep -q x86-64 \
 	  || { echo "ОШИБКА: $(KERNEL) собран не под x86-64 - образ делать нельзя."; \
 	       echo "        Сделай: make clean && make"; exit 1; }
-	cp $(KERNEL) $(BUILD)/iso_root/boot/yvakos.elf
-	cp $(USER_BINS) $(BUILD)/iso_root/boot/
+	cp $(KERNEL) $(BUILD)/iso_root$(PSUF)/boot/ydro.elf
+	cp $(USER_BINS) $(BUILD)/iso_root$(PSUF)/boot/
 	@# strip обязателен: пустой список после конкатенации остаётся строкой из
 	@# пробелов, и $(if) считает её непустой - cp уходит без аргументов.
 	@while IFS=$$'\t' read -r alias src orig; do \
 	  [ -n "$$alias" ] || continue; \
-	  cp "$$src" $(BUILD)/iso_root/boot/"$$alias"; \
+	  cp "$$src" $(BUILD)/iso_root$(PSUF)/boot/"$$alias"; \
 	done < $(MODMAP)
-	cp $(LIMINECONF) $(BUILD)/iso_root/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios.sys      $(BUILD)/iso_root/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin   $(BUILD)/iso_root/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI          $(BUILD)/iso_root/EFI/BOOT/
+	cp $(LIMINECONF) $(BUILD)/iso_root$(PSUF)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/limine-bios.sys      $(BUILD)/iso_root$(PSUF)/boot/limine/
+	cp $(LIMINE_DIR)/limine-bios-cd.bin   $(BUILD)/iso_root$(PSUF)/boot/limine/
+	cp $(LIMINE_DIR)/BOOTX64.EFI          $(BUILD)/iso_root$(PSUF)/EFI/BOOT/
 ifeq ($(LITE),1)
 	@# Свой загрузочный раздел UEFI вместо готового limine-uefi-cd.bin.
 	@# Тот занимает ровно 3 МиБ, потому что несёт загрузчики для всех
@@ -442,43 +980,63 @@ ifeq ($(LITE),1)
 	@# не грузятся, - худший исход из возможных.
 	@mdir -i $(BUILD)/esp-lite.img ::/EFI/BOOT | grep -qi BOOTX64 \
 	  || { echo "ОШИБКА: BOOTX64.EFI не попал в загрузочный раздел"; exit 1; }
-	cp $(BUILD)/esp-lite.img $(BUILD)/iso_root/boot/limine/limine-uefi-cd.bin
+	cp $(BUILD)/esp-lite.img $(BUILD)/iso_root$(PSUF)/boot/limine/limine-uefi-cd.bin
 	@# Сжатие ядра: Limine умеет разжимать модули на лету, а ELF ужимается вдвое.
-	@strip -s $(BUILD)/iso_root/boot/yvakos.elf 2>/dev/null || true
+	@strip -s $(BUILD)/iso_root$(PSUF)/boot/ydro.elf 2>/dev/null || true
 else
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin   $(BUILD)/iso_root/boot/limine/
+	cp $(LIMINE_DIR)/limine-uefi-cd.bin   $(BUILD)/iso_root$(PSUF)/boot/limine/
 endif
 	xorriso -as mkisofs -R -r -J \
 	  -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
 	  -hfsplus -apm-block-size 2048 \
 	  --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
 	  --protective-msdos-label \
-	  $(BUILD)/iso_root -o $(ISO)
+	  $(BUILD)/iso_root$(PSUF) -o $(ISO)
 	limine bios-install $(ISO)
 	@echo "Собран образ: $(ISO)"
 
-# ---- Запуск ----
-# SATA-диск (через AHCI на q35) - постоянная ФС работает и в обычном запуске.
+
+# Yvak Driver Kit. Демо вынесено в отдельный ISO, обычные образы без модулей YDK.
+YDK_MODULES ?= $(BUILD)/ydk/hostbridge.ydrv
+.PHONY: ydk ydk-iso test-ydk
+ydk: $(YDK_MODULES)
+
+$(BUILD)/ydk/%.ydrv: ydk/examples/%.c ydk/include/yvak/driver.h ydk/yvcc
+	@mkdir -p $(@D)
+	ydk/yvcc $< -o $@
+
+test-ydk: $(BUILD)/ydk/hostbridge.ydrv
+	g++ -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined -Ikernel/src \
+	    tests/test_ydk.cpp kernel/src/ydk/loader.cpp -o $(BUILD)/ydk/test_ydk
+	$(BUILD)/ydk/test_ydk $<
+
+ydk-iso: $(ISO) $(YDK_MODULES)
+	@set -e; root=$$(mktemp -d $(BUILD)/ydk-iso.XXXXXX); \
+	trap 'rm -rf "$$root"' EXIT; \
+	cp -a $(BUILD)/iso_root$(PSUF)/. "$$root/"; \
+	for mod in $(YDK_MODULES); do \
+	    name=$$(basename "$$mod"); \
+	    test ! -e "$$root/boot/$$name"; \
+	    cp "$$mod" "$$root/boot/$$name"; \
+	    printf '    module_path: boot():/boot/%s\n    module_string: ydk:%s\n' "$$name" "$$name" >> "$$root/boot/limine/limine.conf"; \
+	done; \
+	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
+	    -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus -apm-block-size 2048 \
+	    --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
+	    --protective-msdos-label "$$root" -o $(BUILD)/yvakos-ydk.iso
+	limine bios-install $(BUILD)/yvakos-ydk.iso
+
 SATADISK := -drive id=disk,if=none,file=$(DISK),format=raw -device ide-hd,drive=disk
 
 run: $(ISO) $(DISK)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) -cdrom $(ISO) $(SATADISK)
 
-# Запуск с USB-устройствами для проверки xHCI (команда `usb` в терминале).
 run-usb: $(ISO) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(USB) -bios $(OVMF) -cdrom $(ISO) $(SATADISK)
 
-# SDL-фронтенд держит захват мыши до Ctrl+Alt+G (удобнее для PS/2-мыши).
 run-sdl: $(ISO) $(DISK)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) -cdrom $(ISO) $(SATADISK) -display sdl
 
-# Постоянное хранилище: машина pc (i440fx) с настоящим ATA-диском (PIO).
-# Образ диска сохраняется между запусками - это и есть постоянная ФС.
-# Диск для `make run`. Раньше это был просто пустой сырой файл на 16 МБ - без
-# таблицы разделов. Из-за этого ОС не находила раздел YVAK, ФС никогда не
-# монтировалась, и НИЧЕГО не сохранялось между запусками: профиль пользователя
-# заводился заново на каждой загрузке, и мастер первого запуска встречал снова
-# и снова. Теперь размечаем GPT с разделом YVAK - ровно тем, который ищет ядро.
 $(DISK):
 	@mkdir -p $(@D)
 	dd if=/dev/zero of=$(DISK) bs=1M count=64 status=none
@@ -486,47 +1044,86 @@ $(DISK):
 	@sgdisk -n 1:2048:0 -t 1:8300 -c 1:YVAK $(DISK) >/dev/null 2>&1 || \
 	  echo "ВНИМАНИЕ: нет sgdisk - диск без разделов, файлы сохраняться не будут"
 
-# ---- Образ для USB-флешки (GPT: раздел 1 = ESP FAT32, раздел 2 = YVAK) ----
-# ESP: загрузчик Limine, ядро, программы. YVAK: персистентная ФС ЫвакОС -
-# ОС форматирует его при первом старте и хранит там файлы (не трогая загрузчик).
-USBIMG := $(BUILD)/yvakos-usb.img
+USBIMG := $(BUILD)/yvakos$(PSUF)-usb.img
+# Корень Linux для раздела EFI (tools/webkitroot.py). Пусто или нет папки - образ без него.
+PACKROOT ?= $(HOME)/.cache/yvakos-lx/full-root
+
+# Диски для VirtualBox и VMware из образа флешки (tools/mkvm.sh).
+vm: $(USBIMG)
+	@./tools/mkvm.sh $(USBIMG) $(BUILD)/vm
+
 usb: $(USBIMG)
-$(USBIMG): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
+$(USBIMG): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF_USB) $(WALLIDX)
 	@# Та же страховка, что и в правиле ISO: образ для флешки собирается из того
 	@# же $(KERNEL), и ARM-ядро сюда попадёт так же незаметно.
 	@file -b $(KERNEL) | grep -q x86-64 \
 	  || { echo "ОШИБКА: $(KERNEL) собран не под x86-64 - образ делать нельзя."; \
 	       echo "        Сделай: make clean && make"; exit 1; }
-	rm -f $(BUILD)/esp.img
-	dd if=/dev/zero of=$(BUILD)/esp.img bs=1M count=1024 status=none
-	mkfs.fat -F32 $(BUILD)/esp.img >/dev/null
-	mmd   -i $(BUILD)/esp.img ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine
-	mcopy -i $(BUILD)/esp.img $(LIMINE_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-	mcopy -i $(BUILD)/esp.img $(LIMINECONF) ::/limine.conf
-	mcopy -i $(BUILD)/esp.img $(LIMINECONF) ::/EFI/BOOT/limine.conf
-	mcopy -i $(BUILD)/esp.img $(LIMINECONF) ::/boot/limine/limine.conf
-	mcopy -i $(BUILD)/esp.img $(KERNEL) ::/boot/yvakos.elf
-	for b in $(USER_BINS); do mcopy -i $(BUILD)/esp.img $$b ::/boot/; done
+	rm -f $(BUILD)/esp$(PSUF).img
+	dd if=/dev/zero of=$(BUILD)/esp$(PSUF).img bs=1M count=1024 status=none
+	mkfs.fat -F32 $(BUILD)/esp$(PSUF).img >/dev/null
+	mmd   -i $(BUILD)/esp$(PSUF).img ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine
+	mcopy -i $(BUILD)/esp$(PSUF).img $(LIMINE_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $(BUILD)/esp$(PSUF).img $(LIMINECONF_USB) ::/limine.conf
+	mcopy -i $(BUILD)/esp$(PSUF).img $(LIMINECONF_USB) ::/EFI/BOOT/limine.conf
+	mcopy -i $(BUILD)/esp$(PSUF).img $(LIMINECONF_USB) ::/boot/limine/limine.conf
+	mcopy -i $(BUILD)/esp$(PSUF).img $(WALLIDX) ::/boot/oboi.idx
+	mcopy -i $(BUILD)/esp$(PSUF).img $(KERNEL) ::/boot/ydro.elf
+	@# Вторая ступень Limine для старых BIOS и CSM (OPS в панелях часто стоят в Legacy).
+	mcopy -i $(BUILD)/esp$(PSUF).img $(LIMINE_DIR)/limine-bios.sys ::/boot/limine/limine-bios.sys
+	for b in $(USER_BINS); do mcopy -i $(BUILD)/esp$(PSUF).img $$b ::/boot/; done
+	@# Прошивки NVIDIA с хоста: без них второй монитор на GeForce не зажечь.
+	sh tools/nvfw.sh $(BUILD)/nvfw
+	@if [ -f $(BUILD)/nvfw/gsp-570.144.bin ]; then \
+	  mmd -i $(BUILD)/esp$(PSUF).img ::/firmware && mcopy -s -i $(BUILD)/esp$(PSUF).img $(BUILD)/nvfw ::/firmware/nvidia; fi
+	@# Корень Linux (WebKit, FFmpeg) одним сжатым файлом: браузер работает без раздела
+	@# данных. Пересжимается, только если в корне что-то поменялось.
+	@# sing-box для VPN - в тот же корень, до упаковки.
+	@if [ -f "$(PACKROOT)/usr/bin/ywpe" ]; then sh tools/singbox.sh $(PACKROOT); fi
+	@if [ -f "$(PACKROOT)/usr/bin/ywpe" ]; then \
+	  if [ ! -f $(BUILD)/root.ylx ] || [ -n "$$(find $(PACKROOT) -newer $(BUILD)/root.ylx -print -quit)" ]; then \
+	    python3 tools/packroot.py $(PACKROOT) $(BUILD)/root.ylx || exit 1; fi; \
+	  mmd -i $(BUILD)/esp$(PSUF).img ::/linux && mcopy -i $(BUILD)/esp$(PSUF).img $(BUILD)/root.ylx ::/linux/root.ylx; \
+	else echo "корня Linux в $(PACKROOT) нет: образ без браузера WebKit"; fi
 	@while IFS=$$'\t' read -r alias src orig; do \
 	  [ -n "$$alias" ] || continue; \
-	  mcopy -i $(BUILD)/esp.img "$$src" ::/boot/"$$alias"; \
+	  mcopy -i $(BUILD)/esp$(PSUF).img "$$src" ::/boot/"$$alias"; \
 	done < $(MODMAP)
 	dd if=/dev/zero of=$(USBIMG) bs=1M count=1200 status=none
 	sgdisk -Z $(USBIMG) >/dev/null 2>&1 || true
 	sgdisk -n 1:2048:+1024M -t 1:ef00 -c 1:ЫвакОС \
 	       -n 2:0:0         -t 2:8300 -c 2:YVAK $(USBIMG) >/dev/null
-	dd if=$(BUILD)/esp.img of=$(USBIMG) bs=512 seek=2048 conv=notrunc status=none
+	@# Раздел BIOS boot в щели перед первым: туда Limine кладёт вторую ступень.
+	@# Номер 4, потому что 3 занимает раздел данных, который делает прошивка.
+	sgdisk -a 1 -n 4:34:2047 -t 4:ef02 -c 4:BIOS $(USBIMG) >/dev/null
+	dd if=$(BUILD)/esp$(PSUF).img of=$(USBIMG) bs=512 seek=2048 conv=notrunc status=none
+	@# Загрузочный код BIOS: первая ступень в MBR, вторая между GPT и первым разделом.
+	limine bios-install $(USBIMG) >/dev/null
 	@echo "Готов образ для флешки: $(USBIMG)  (раздел 2 YVAK - под ФС)"
 	@echo "Записать:  sudo dd if=$(USBIMG) of=/dev/sdX bs=4M oflag=sync status=progress"
 
-# Проверить USB-образ прямо в QEMU (UEFI), как будто это флешка.
+# Образы для скачивания в release/: флешка (.img.xz), с корнем Linux, если указан
+# LINUXROOT (папка из tools/webkitroot.py), и live-CD.
+# Все профили разом: ISO для QEMU и образы флешки. Ядро собирается один раз.
+.PHONY: profiles profiles-usb
+profiles: $(KERNEL)
+	@for p in $(PROFILES); do $(MAKE) --no-print-directory PROFILE=$$p iso || exit 1; done
+profiles-usb: $(KERNEL)
+	@for p in $(PROFILES); do $(MAKE) --no-print-directory PROFILE=$$p usb || exit 1; done
+
+.PHONY: release
+release: $(USBIMG) $(ISO)
+	python3 tools/release.py $(if $(LINUXROOT),--full $(LINUXROOT))
+
+# Запись на флешку с окном: выбор флешки, прогресс, проверка.
+.PHONY: flash
+flash:
+	./flash.sh
+
 run-usbimg: $(USBIMG)
 	$(QEMU) $(QEMUFLAGS) $(USB) -bios $(OVMF) -drive file=$(USBIMG),format=raw,if=none,id=ud -device usb-storage,drive=ud 2>/dev/null || \
 	$(QEMU) $(QEMUFLAGS) $(USB) -bios $(OVMF) -drive file=$(USBIMG),format=raw
 
-# Проверка персистентности ФС: образ подключается как SATA/AHCI-диск, который
-# видит blk-драйвер ядра. UEFI грузится с ESP того же диска, ОС монтирует раздел
-# YVAK. Создай файл, перезагрузи (в QEMU: system_reset) - файл должен уцелеть.
 run-usbdisk: $(USBIMG)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) \
 	  -drive file=$(USBIMG),format=raw,if=none,id=yvakdisk \
@@ -540,23 +1137,13 @@ run-disk: $(ISO) $(DISK)
 run-bios: $(ISO)
 	$(QEMU) $(QEMUFLAGS) -cdrom $(ISO)
 
-# ==== Raspberry Pi 4 - bare-metal kernel8.img (БЕЗ UEFI/Limine) ====
-# Прошивка VideoCore грузит kernel8.img по 0x80000; мы сами EL2->EL1, mailbox-FB.
-# Limine на RPi4 НЕ годится: Cortex-A72 (ARMv8.0) входит на EL2 без VHE.
-#
-# Сборка ядра:  make kernel8          (build/kernel8.img)
-# Тест в QEMU:  make run-rpi4         (QEMU -M raspi4b -kernel kernel8.img)
-# Образ SD:     make sdimg-rpi4       (build/yvakos-rpi4.img - прошивка Pi + kernel8.img)
-# Прошить SD:   sudo dd if=build/yvakos-rpi4.img of=/dev/sdX bs=4M oflag=sync
 KERNEL8  := $(BUILD)/kernel8.img
 QEMU_ARM := qemu-system-aarch64
-# Каталог с прошивкой Pi (распакованный pftf/RPi4 zip): start4.elf, fixup4.dat, dtb.
 RPI_FW   := $(BUILD)/rpi4/fw
 
 kernel8:
 	+$(MAKE) ARCH=aarch64 $(KERNEL8)
 
-# Правило выполняется уже в контексте ARCH=aarch64 (см. kernel8).
 $(KERNEL8): $(KERNEL)
 	$(OBJCOPY) -O binary $(KERNEL) $@
 	@echo "Собран kernel8.img: $@ ($$(stat -c%s $@) байт)"
@@ -564,7 +1151,6 @@ $(KERNEL8): $(KERNEL)
 run-rpi4: kernel8
 	$(QEMU_ARM) -M raspi4b -kernel $(KERNEL8) -serial stdio -no-reboot
 
-# Собрать готовый образ SD-карты (FAT32: прошивка Pi + config.txt + kernel8.img).
 sdimg-rpi4: kernel8
 	@test -f $(RPI_FW)/start4.elf || { echo "Нет прошивки Pi в $(RPI_FW) (распакуй pftf/RPi4 zip туда)"; exit 1; }
 	rm -f $(BUILD)/esp-rpi4.img

@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
 # ЫвакОС - конвертер языковой модели GGUF в формат .ykm.
-#
-# Зачем он нужен. GGUF это контейнер с 30+ типами квантования, и почти все они
-# устроены сложно: суперблоки по 256 значений, шестибитные шкалы, отдельные
-# массивы старших битов. Разбирать такое внутри ядра означает написать пару
-# сотен строк, которые невозможно отладить без отладчика.
-#
-# Поэтому вся грязная работа делается здесь, на хосте: тензоры деквантуются в
-# float32 и переквантуются в Q8_0/Q4_0 - форматы из блока в 32 значения и одной
-# шкалы, деквантование которых в ядре занимает десяток строк. Токенизатор тоже
-# готовится здесь: слияния BPE, которые в GGUF записаны строками, заранее
-# превращаются в пары номеров токенов, так что ядру остаётся только хеш-таблица.
-#
-# Использование:
-#   python3 tools/model2ykm.py модель.gguf build/model.ykm [--quant mixed]
-#
-# Режимы --quant:
-#   mixed  - внимание и нормы в Q8_0, эмбеддинги и FFN в Q4_0 (по умолчанию)
-#   q8_0   - всё в Q8_0 (крупнее и точнее)
-#   q4_0   - всё в Q4_0 (вдвое меньше)
 
 import argparse
 import struct
@@ -26,7 +7,6 @@ import sys
 
 import numpy as np
 
-# ---- типы тензоров GGUF, которые мы умеем читать ----
 GGUF_F32   = 0
 GGUF_F16   = 1
 GGUF_Q4_0  = 2
@@ -36,22 +16,17 @@ GGUF_Q6_K  = 14
 
 QK_K = 256
 
-# ---- типы тензоров .ykm (свои, их всего три) ----
 YKM_F32  = 0
 YKM_Q8_0 = 1
 YKM_Q4_0 = 2
 
 YKM_MAGIC = b"YKM1"
-YKM_NAME_CAP = 48          # длина имени тензора в таблице, с завершающим нулём
-YKM_ALIGN = 64             # выравнивание данных каждого тензора
-
-
-# ======================= чтение GGUF =======================
+YKM_NAME_CAP = 48
+YKM_ALIGN = 64
 
 class Gguf:
     """Минимальный читатель GGUF: метаданные и таблица тензоров."""
 
-    # коды скалярных типов метаданных -> формат struct
     SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
               6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 
@@ -72,7 +47,7 @@ class Gguf:
             key = self._read_str()
             self.kv[key] = self._read_value()
 
-        self.tensors = {}          # имя -> (dims, ggml_type, смещение в блоке данных)
+        self.tensors = {}
         self.order = []
         for _ in range(n_tensors):
             name = self._read_str()
@@ -95,7 +70,7 @@ class Gguf:
         t, = struct.unpack("<I", self.f.read(4))
         if t == 8:
             return self._read_str()
-        if t == 9:                                  # массив
+        if t == 9:
             et, = struct.unpack("<I", self.f.read(4))
             n, = struct.unpack("<Q", self.f.read(8))
             if et == 8:
@@ -117,7 +92,6 @@ class Gguf:
         self.f.seek(self.data_start + offset)
         return self.f.read(nbytes), dims, ttype
 
-
 def ggml_nbytes(ttype, n_elems):
     if ttype == GGUF_F32:
         return n_elems * 4
@@ -132,9 +106,6 @@ def ggml_nbytes(ttype, n_elems):
     if ttype == GGUF_Q6_K:
         return n_elems // QK_K * 210
     raise SystemExit(f"тип тензора GGUF {ttype} не поддерживается")
-
-
-# ======================= деквантование =======================
 
 def dequant(raw, ttype, n_elems):
     """Сырые байты тензора -> float32-массив длиной n_elems."""
@@ -152,14 +123,12 @@ def dequant(raw, ttype, n_elems):
         return _deq_q6_k(raw, n_elems)
     raise SystemExit(f"деквантование типа {ttype} не написано")
 
-
 def _deq_q8_0(raw, n):
     nb = n // 32
     b = np.frombuffer(raw, dtype=np.uint8).reshape(nb, 34)
-    d = b[:, 0:2].copy().view(np.float16).astype(np.float32)      # (nb,1)
-    q = b[:, 2:].view(np.int8).astype(np.float32)                 # (nb,32)
+    d = b[:, 0:2].copy().view(np.float16).astype(np.float32)
+    q = b[:, 2:].view(np.int8).astype(np.float32)
     return (q * d).reshape(-1)
-
 
 def _deq_q4_0(raw, n):
     nb = n // 32
@@ -168,9 +137,8 @@ def _deq_q4_0(raw, n):
     qs = b[:, 2:]
     lo = (qs & 0x0F).astype(np.float32) - 8.0
     hi = (qs >> 4).astype(np.float32) - 8.0
-    out = np.concatenate([lo, hi], axis=1)                        # младшие - первые 16
+    out = np.concatenate([lo, hi], axis=1)
     return (out * d).reshape(-1)
-
 
 def _scale_min_k4(scales):
     """Разбор 12 байт шкал суперблока k-кванта: 8 пар (шкала, минимум) по 6 бит.
@@ -189,18 +157,17 @@ def _scale_min_k4(scales):
         m[:, j] = (q[:, j + 4] >> 4) | ((q[:, j] >> 6) << 4)
     return d, m
 
-
 def _deq_q5_k(raw, n):
     nb = n // QK_K
     b = np.frombuffer(raw, dtype=np.uint8).reshape(nb, 176)
-    d = b[:, 0:2].copy().view(np.float16).astype(np.float32)       # (nb,1)
-    dmin = b[:, 2:4].copy().view(np.float16).astype(np.float32)    # (nb,1)
-    sc, mn = _scale_min_k4(b[:, 4:16])                             # (nb,8)
-    qh = b[:, 16:48]                                               # (nb,32) старшие биты
-    ql = b[:, 48:176]                                              # (nb,128) младшие тетрады
+    d = b[:, 0:2].copy().view(np.float16).astype(np.float32)
+    dmin = b[:, 2:4].copy().view(np.float16).astype(np.float32)
+    sc, mn = _scale_min_k4(b[:, 4:16])
+    qh = b[:, 16:48]
+    ql = b[:, 48:176]
 
     out = np.empty((nb, QK_K), dtype=np.float32)
-    for half in range(4):                       # четыре куска по 64 значения
+    for half in range(4):
         low = ql[:, half * 32:(half + 1) * 32]
         bit_lo = 1 << (2 * half)
         bit_hi = 1 << (2 * half + 1)
@@ -213,17 +180,16 @@ def _deq_q5_k(raw, n):
             q2 * (d * sc[:, i2:i2 + 1]) - dmin * mn[:, i2:i2 + 1])
     return out.reshape(-1)
 
-
 def _deq_q6_k(raw, n):
     nb = n // QK_K
     b = np.frombuffer(raw, dtype=np.uint8).reshape(nb, 210)
     ql = b[:, 0:128]
     qh = b[:, 128:192]
-    sc = b[:, 192:208].view(np.int8).astype(np.float32)             # (nb,16)
-    d = b[:, 208:210].copy().view(np.float16).astype(np.float32)    # (nb,1)
+    sc = b[:, 192:208].view(np.int8).astype(np.float32)
+    d = b[:, 208:210].copy().view(np.float16).astype(np.float32)
 
     out = np.empty((nb, QK_K), dtype=np.float32)
-    for n128 in range(2):                       # два куска по 128 значений
+    for n128 in range(2):
         qlo = ql[:, n128 * 64:(n128 + 1) * 64]
         qhi = qh[:, n128 * 32:(n128 + 1) * 32]
         base = n128 * 128
@@ -244,9 +210,6 @@ def _deq_q6_k(raw, n):
             out[:, base + l + 96] = dd * sc[:, sbase + is_ + 6] * q4
     return out.reshape(-1)
 
-
-# ======================= квантование в наш формат =======================
-
 def quant_q8_0(x):
     """float32 -> блоки {f16 шкала; int8 q[32]} (34 байта на 32 значения)."""
     nb = x.size // 32
@@ -260,7 +223,6 @@ def quant_q8_0(x):
     out[:, 2:] = q.view(np.uint8)
     return out.reshape(-1)
 
-
 def quant_q4_0(x):
     """float32 -> блоки {f16 шкала; u8 q[16]} (18 байт на 32 значения).
 
@@ -270,17 +232,14 @@ def quant_q4_0(x):
     nb = x.size // 32
     v = x.reshape(nb, 32)
     idx = np.abs(v).argmax(axis=1)
-    amax = v[np.arange(nb), idx]                  # значение с максимальным модулем, со знаком
+    amax = v[np.arange(nb), idx]
     d = (amax / -8.0).astype(np.float32)
     inv = np.where(d != 0, 1.0 / np.where(d != 0, d, 1.0), 0.0)
-    # Округление именно floor(x + 8.5), как в ggml: rint(x + 8.5) дало бы
-    # двойное округление и заметно большую ошибку.
     q = np.clip(np.floor(v * inv[:, None] + 8.5), 0, 15).astype(np.uint8)
     out = np.empty((nb, 18), dtype=np.uint8)
     out[:, 0:2] = d.astype(np.float16).view(np.uint8).reshape(nb, 2)
     out[:, 2:] = q[:, 0:16] | (q[:, 16:32] << 4)
     return out.reshape(-1)
-
 
 def ykm_nbytes(ttype, n):
     if ttype == YKM_F32:
@@ -290,9 +249,6 @@ def ykm_nbytes(ttype, n):
     if ttype == YKM_Q4_0:
         return n // 32 * 18
     raise AssertionError(ttype)
-
-
-# ======================= токенизатор =======================
 
 def build_tokenizer_blob(kv):
     """Готовим всё, что нужно ядру для BPE, в один блоб.
@@ -348,25 +304,16 @@ def build_tokenizer_blob(kv):
     blob += np.array(triples, dtype=np.uint32).tobytes()
     return bytes(blob), len(tokens), len(triples)
 
-
-# ======================= выбор квантования =======================
-
 def pick_type(name, mode):
     """Каким типом писать тензор с таким именем."""
-    # Нормы и мелочь всегда в f32: их доли процента по объёму, а точность
-    # RMSNorm заметно влияет на результат.
     if name.endswith("_norm.weight") or "rope_freqs" in name:
         return YKM_F32
     if mode == "q8_0":
         return YKM_Q8_0
     if mode == "q4_0":
         return YKM_Q4_0
-    # mixed: внимание точнее, а крупное (эмбеддинги, голова, FFN) экономнее.
     big = ("token_embd" in name or name.startswith("output.") or "ffn_" in name)
     return YKM_Q4_0 if big else YKM_Q8_0
-
-
-# ======================= главное =======================
 
 def main():
     ap = argparse.ArgumentParser(description="GGUF -> .ykm для ЫвакОС")
@@ -406,11 +353,7 @@ def main():
     tok_blob, n_tok, n_merges = build_tokenizer_blob(g.kv)
     print(f"  токенов {n_tok}, слияний {n_merges}, блоб {len(tok_blob)/1e6:.1f} МБ")
 
-    # ---- собираем список тензоров, которые реально нужны ядру ----
     wanted = ["token_embd.weight", "output_norm.weight", "output.weight"]
-    # Llama 3.x кладёт сюда делители частот RoPE (масштабирование длинного
-    # контекста). У этой модели они доходят до 32, так что без них позиционное
-    # кодирование будет считаться совсем не по тем частотам.
     if "rope_freqs.weight" in g.tensors:
         wanted.append("rope_freqs.weight")
     for i in range(n_layers):
@@ -421,7 +364,6 @@ def main():
     if missing:
         raise SystemExit(f"в модели нет тензоров: {missing[:5]}")
 
-    # Голова вывода может быть связана с эмбеддингами (тогда её нет отдельно).
     plan = []
     for name in wanted:
         dims, _, _ = g.tensors[name]
@@ -430,13 +372,10 @@ def main():
             n_elems *= d
         t = pick_type(name, args.quant)
         if t != YKM_F32 and n_elems % 32 != 0:
-            t = YKM_F32                      # блочные типы требуют кратности 32
+            t = YKM_F32
         plan.append((name, dims, n_elems, t))
 
-    # ---- считаем раскладку файла ----
     header_fmt = "<4sIII" + "IIIIIIII" + "ffII" + "QQ" + "I"
-    #             magic ver hdr quant | слои головы kvголовы dmodel dhead dffn vocab ctx
-    #             rms_eps rope_base bos eos | tok_off tok_size | n_tensors
     header_size = struct.calcsize(header_fmt)
     table_entry = struct.calcsize(f"<{YKM_NAME_CAP}sIIQQQQQQ")
     table_size = table_entry * len(plan)
@@ -454,7 +393,6 @@ def main():
     total = cursor
     print(f"итоговый размер: {total/1e9:.2f} ГБ (режим {args.quant})")
 
-    # ---- пишем ----
     with open(args.dst, "wb") as out:
         out.write(struct.pack(
             header_fmt, YKM_MAGIC, 1, header_size,
@@ -481,10 +419,9 @@ def main():
         for (name, dims, t, off, nbytes), (_, _, n_elems, _) in zip(entries, plan):
             pad_to(off)
             raw, rdims, rtype = g.raw(name)
-            # Крупные тензоры режем на куски, чтобы не держать гигабайт float32.
             rows = dims[-1] if len(dims) > 1 else 1
             row_elems = n_elems // rows
-            per_chunk = max(1, (1 << 24) // max(row_elems, 1))   # ~16M значений за раз
+            per_chunk = max(1, (1 << 24) // max(row_elems, 1))
             written = 0
             src_row_bytes = ggml_nbytes(rtype, row_elems)
             for start in range(0, rows, per_chunk):
@@ -504,7 +441,6 @@ def main():
                   f"{('f32','q8_0','q4_0')[t]:>4} {nbytes/1e6:8.1f} МБ")
 
     print(f"готово: {args.dst}")
-
 
 if __name__ == "__main__":
     sys.exit(main())

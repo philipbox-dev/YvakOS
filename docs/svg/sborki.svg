@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 600" width="880" height="600" font-family="Inter, 'Segoe UI', Arial, sans-serif">
+  <title>Сборки ЫвакОС</title>
+  <rect width="880" height="600" rx="14" fill="#F6F1E7"/>
+  <text x="32" y="44" font-size="22" font-weight="700" fill="#161B26">Одно ядро, девять сборок</text>
+  <text x="32" y="68" font-size="13" fill="#5A6070">Ядро собирается один раз. Профиль приходит строкой загрузчика и решает, что видно на экране</text>
+
+  <!-- make -->
+  <rect x="32" y="92" width="250" height="70" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+  <text x="46" y="118" font-size="13" font-weight="700" fill="#161B26">make PROFILE=text usb</text>
+  <text x="46" y="140" font-size="12" fill="#5A6070">своё limine-text.conf, ISO</text>
+  <text x="46" y="156" font-size="12" fill="#5A6070">и образ флешки</text>
+
+  <path d="M282 127 H330" stroke="#161B26" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="330" y="92" width="250" height="70" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+  <text x="344" y="118" font-size="13" font-weight="700" fill="#161B26">limine.conf</text>
+  <text x="344" y="140" font-size="12" font-family="monospace" fill="#D9442C">cmdline: profile=text</text>
+  <text x="344" y="156" font-size="12" fill="#5A6070">ydro.elf общий у всех</text>
+
+  <path d="M580 127 H628" stroke="#161B26" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="628" y="92" width="220" height="70" rx="10" fill="#161B26"/>
+  <text x="642" y="118" font-size="13" font-weight="700" fill="#FFFFFF">profile::init()</text>
+  <text x="642" y="140" font-size="12" fill="#C8CDD8">kernel/src/profile.cpp</text>
+  <text x="642" y="156" font-size="12" fill="#C8CDD8">таблица всех сборок</text>
+
+  <path d="M738 162 V196" stroke="#161B26" stroke-width="2" marker-end="url(#a)"/>
+
+  <!-- что решает профиль -->
+  <rect x="32" y="200" width="816" height="96" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+  <rect x="32" y="200" width="816" height="26" rx="10" fill="#D9442C"/>
+  <rect x="32" y="216" width="816" height="10" fill="#D9442C"/>
+  <text x="46" y="218" font-size="13" font-weight="700" fill="#FFFFFF">Что решает профиль  ·  desk/profile_desk.cpp</text>
+  <text x="46" y="248" font-size="12" fill="#161B26">Оболочка: рабочий стол, Табло, виджет Доски, Разум на весь экран, у Текста стола нет вовсе</text>
+  <text x="46" y="268" font-size="12" fill="#161B26">Программы: какие видны в Пуске и поиске (apps.cpp фильтрует реестр)   ·   Вход: с паролем или сразу</text>
+  <text x="46" y="288" font-size="12" fill="#161B26">Первый запуск: тема, обои, настройки (метка profile.applied)   ·   Темы и обои сборки</text>
+
+  <!-- сборки -->
+  <g font-size="12">
+    <rect x="32" y="316" width="196" height="120" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="46" y="340" font-weight="700" fill="#161B26">Рабочий стол</text>
+    <text x="46" y="362" fill="#161B26">full - ЫвакОС</text>
+    <text x="46" y="380" fill="#161B26">legkaya - Лёгкая</text>
+    <text x="46" y="398" fill="#161B26">yvak95 - Ывак-95</text>
+    <text x="46" y="416" fill="#161B26">kruzhok - Кружок</text>
+
+    <rect x="244" y="316" width="196" height="120" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="258" y="340" font-weight="700" fill="#161B26">Своя оболочка</text>
+    <text x="258" y="362" fill="#161B26">mostech - стол + виджет</text>
+    <text x="258" y="380" fill="#161B26">razum - только Разум</text>
+    <text x="258" y="398" fill="#161B26">tablo - часы и объявление</text>
+    <text x="258" y="416" fill="#5A6070">radio - стол без пароля</text>
+
+    <rect x="456" y="316" width="196" height="120" rx="10" fill="#0000AA"/>
+    <text x="470" y="340" font-weight="700" fill="#FFFF55" font-family="monospace">Текст</text>
+    <text x="470" y="362" fill="#55FFFF" font-family="monospace">Консоль</text>
+    <text x="470" y="380" fill="#55FFFF" font-family="monospace">Командир</text>
+    <text x="470" y="398" fill="#55FFFF" font-family="monospace">Python, Система</text>
+    <text x="470" y="416" fill="#AAAAAA" font-family="monospace">без WM, шрифт 8x16</text>
+
+    <rect x="668" y="316" width="180" height="120" rx="10" fill="#C4C0B4" stroke="#1A1810" stroke-width="2"/>
+    <rect x="676" y="324" width="164" height="22" fill="#7A1212"/>
+    <text x="684" y="340" font-weight="700" fill="#FFFFFF">Ключ темы bevel=1</text>
+    <text x="682" y="368" fill="#000000">объёмные кнопки,</text>
+    <text x="682" y="386" fill="#000000">поля, окна, панель</text>
+    <text x="682" y="404" fill="#000000">ui/bevel.hpp</text>
+  </g>
+
+  <rect x="32" y="456" width="816" height="112" rx="10" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+  <text x="46" y="482" font-size="13" font-weight="700" fill="#161B26">Как добавить сборку</text>
+  <text x="46" y="504" font-size="12" fill="#161B26">1. Строка в enum Id и в таблицу INFOS (profile.cpp): ключ, имя, оболочка, вход, тема, список программ</text>
+  <text x="46" y="524" font-size="12" fill="#161B26">2. Ключ в PROFILES в Makefile   ·   3. При желании тема в theme_presets.cpp и обои в wallpaper.cpp</text>
+  <text x="46" y="544" font-size="12" fill="#161B26">4. make test (test_profile проверяет таблицу) и make PROFILE=ключ iso</text>
+
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#161B26"/></marker></defs>
+</svg>

@@ -1,18 +1,17 @@
 // ЫвакОС - рисовалка (пиксель-арт). Палитра, рисование мышью, сохранение/загрузка.
-// Формат файла .ыкр: "YKR1" + ширина(u16) + высота(u16) + W*H байт индексов палитры.
+
 #include "yvakos.h"
 
-#define PW 128          // логическая ширина в "пикселях"
-#define PH 80           // логическая высота
-#define BLK 4           // размер "пикселя" на экране
-#define OX 64           // левый край холста
-#define OY 56           // верх холста
+#define PW 128
+#define PH 80
+#define BLK 4
+#define OX 64
+#define OY 56
 #define SW_Y 10
 #define SW_SZ 20
 #define SW_GAP 22
 #define FNAME "рисунок.ыкр"
 
-// Палитра из 16 цветов. ДОЛЖНА совпадать с PAL[] в kernel/src/gui/gui.cpp (просмотрщик).
 static const u32 PAL[16] = {
     0x101820, 0xF0EADB, 0x16202A, 0xBE3A2B, 0xE0853A, 0xE8B923, 0x49C24A, 0x2BB6A8,
     0x4A6FD6, 0x29384F, 0xB05BD6, 0xE57AB0, 0x8A5A2B, 0x9098A0, 0x86B6E0, 0xE7E0D0,
@@ -34,12 +33,12 @@ static void drawToolbar(int cur, const char* status) {
     yv_rect(0, 0, YV_CANVAS_W, 48, 0x202C3E);
     for (int i = 0; i < 16; ++i) {
         yv_rect(16 + i * SW_GAP, SW_Y, SW_SZ, SW_SZ, PAL[i]);
-        if (i == cur) {                       // белая рамка у выбранного цвета
+        if (i == cur) {
             yv_rect(16 + i * SW_GAP - 2, SW_Y - 2, SW_SZ + 4, 2, 0xFFFFFF);
             yv_rect(16 + i * SW_GAP - 2, SW_Y + SW_SZ, SW_SZ + 4, 2, 0xFFFFFF);
         }
     }
-    yv_rect(380, 6, 26, 26, PAL[cur]);        // текущий цвет
+    yv_rect(380, 6, 26, 26, PAL[cur]);
     yv_rect(416, 8, 96, 24, 0xBE3A2B); yv_text(424, 14, "Сохранить", 0xF0EADB);
     yv_rect(520, 8, 96, 24, 0x2C7A4A); yv_text(530, 14, "Загрузить", 0xF0EADB);
     yv_rect(0, 376, YV_CANVAS_W, 24, 0x202C3E);
@@ -64,11 +63,11 @@ static int loadImg(void) {
 
 __attribute__((section(".text.start"))) void _start(void) {
     clearBuf();
-    int cur = 3;                              // красный по умолчанию
+    int cur = 3;
     const char* status = "Рисуй мышью. Выбери цвет сверху.";
 
     yv_clear(0x394A63);
-    yv_rect(OX - 2, OY - 2, PW * BLK + 4, PH * BLK + 4, 0xBE3A2B);   // рамка холста
+    yv_rect(OX - 2, OY - 2, PW * BLK + 4, PH * BLK + 4, 0xBE3A2B);
     drawToolbar(cur, status);
     redrawCanvas();
     yv_flush();

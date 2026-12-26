@@ -3,10 +3,17 @@
 #include "../types.h"
 
 namespace yvak::pit {
-
-void init(yvak::u32 hz);     // запустить таймер на частоте hz
-void tick();                 // вызывается из обработчика IRQ0
-yvak::u64 ticks();           // число тиков с запуска
+void init(yvak::u32 hz);
+void tick();
+yvak::u64 ticks();
 yvak::u32 hz();
-
-} // namespace yvak::pit
+// Вызывается из прерывания таймера, поэтому ни памяти, ни плавающей точки там быть не должно.
+using Hook = void (*)(yvak::u64 now);
+void setHook(Hook hook);
+// Идут ли тики. На новых платах Intel 8254 бывает выключен ради экономии (8254 clock
+// gating), и тогда прерываний таймера нет вовсе. Ждёт не дольше maxMs по таймеру ACPI
+// или по частоте TSC из CPUID; сами тики для этого не нужны.
+bool alive(yvak::u32 maxMs);
+// Короткая пауза без тиков (для запуска до того, как появится таймер).
+void spinMs(yvak::u32 ms);
+}

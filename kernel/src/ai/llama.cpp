@@ -1,23 +1,17 @@
 // ЫвакОС - прямой проход Llama.
-//
-// Порядок действий один в один повторяет эталон tools/ykm_ref.py, с которым
-// эта реализация сверялась по логитам. Если что-то поедет, сравнивать надо
-// именно с ним, а не догадываться.
+
 #include "llama.hpp"
 #include "mathf.hpp"
 #include "../mem/pmm.hpp"
 
 namespace yvak::ai {
-
 namespace {
-
-// x = x / sqrt(mean(x^2) + eps) * w
 void rmsnorm(float* out, const float* x, const Tensor& w, u32 n, float eps) {
     float ss = 0.0f;
     for (u32 i = 0; i < n; ++i) ss += x[i] * x[i];
     ss = ss / static_cast<float>(n) + eps;
     const float inv = 1.0f / sqrtf_(ss);
-    const auto* g = reinterpret_cast<const float*>(w.data);   // нормы всегда f32
+    const auto* g = reinterpret_cast<const float*>(w.data);
     for (u32 i = 0; i < n; ++i) out[i] = x[i] * inv * g[i];
 }
 
@@ -29,8 +23,7 @@ void softmax(float* v, u32 n) {
     const float inv = 1.0f / sum;
     for (u32 i = 0; i < n; ++i) v[i] *= inv;
 }
-
-} // namespace
+}
 
 void* Llama::allocRaw(u64 bytes) {
     if (m_nChunks >= MAX_CHUNKS) return nullptr;
@@ -76,7 +69,6 @@ bool Llama::load(const u8* blob, u64 size, u32 ctx, Progress progress) {
     m_kvDim = h.nKvHeads * h.dHead;
     m_group = h.nHeads / h.nKvHeads;
 
-    // ---- веса ----
     m_embd = m_model.find("token_embd.weight");
     m_outNorm = m_model.find("output_norm.weight");
     m_outHead = m_model.find("output.weight");
@@ -105,7 +97,6 @@ bool Llama::load(const u8* blob, u64 size, u32 ctx, Progress progress) {
         }
     }
 
-    // ---- частоты RoPE ----
     const u32 half = h.dHead / 2;
     m_invFreq = alloc(half);
     if (!m_invFreq) { m_error = "нет памяти под частоты RoPE"; return false; }
@@ -113,8 +104,7 @@ bool Llama::load(const u8* blob, u64 size, u32 ctx, Progress progress) {
     for (u32 i = 0; i < half; ++i) {
         double f = 1.0 / powd(static_cast<double>(h.ropeBase),
                               static_cast<double>(2 * i) / static_cast<double>(h.dHead));
-        // Llama 3.x дополнительно делит частоты на коэффициенты растяжения
-        // контекста. Без этого модель отвечает мимо уже на первых токенах.
+
         if (rf && rf.rowLen >= half) {
             const auto* d = reinterpret_cast<const float*>(rf.data);
             if (d[i] != 0.0f) f /= static_cast<double>(d[i]);
@@ -122,7 +112,6 @@ bool Llama::load(const u8* blob, u64 size, u32 ctx, Progress progress) {
         m_invFreq[i] = static_cast<float>(f);
     }
 
-    // ---- кэш и буферы ----
     if (progress) progress(72, "кэш контекста");
     m_kCache = alloc(static_cast<u64>(h.nLayers) * m_ctx * m_kvDim);
     m_vCache = alloc(static_cast<u64>(h.nLayers) * m_ctx * m_kvDim);
@@ -196,7 +185,6 @@ const float* Llama::forward(u32 token, u32 pos) {
     for (u32 l = 0; l < h.nLayers; ++l) {
         const Layer& L = m_layers[l];
 
-        // ---- внимание ----
         rmsnorm(m_xb, m_x, L.attnNorm, dm, h.rmsEps);
 
         float* kDst = m_kCache + (static_cast<u64>(l) * m_ctx + pos) * m_kvDim;
@@ -205,7 +193,6 @@ const float* Llama::forward(u32 token, u32 pos) {
         matvec(L.wk, m_xb, kDst);
         matvec(L.wv, m_xb, vDst);
 
-        // RoPE: поворот пар (2i, 2i+1) внутри каждой головы на угол pos*freq.
         for (u32 i = 0; i < half; ++i) {
             float s, c;
             sincosf_(static_cast<float>(pos) * m_invFreq[i], s, c);
@@ -224,7 +211,7 @@ const float* Llama::forward(u32 token, u32 pos) {
         }
 
         for (u32 head = 0; head < h.nHeads; ++head) {
-            const u32 kv = head / m_group;                 // общая пара ключ-значение (GQA)
+            const u32 kv = head / m_group;
             const float* qh = m_q + head * dh;
             float* att = m_att + head * m_ctx;
 
@@ -248,13 +235,12 @@ const float* Llama::forward(u32 token, u32 pos) {
         matvec(L.wo, m_xb, m_xb2);
         for (u32 i = 0; i < dm; ++i) m_x[i] += m_xb2[i];
 
-        // ---- полносвязный блок (SwiGLU) ----
         rmsnorm(m_xb, m_x, L.ffnNorm, dm, h.rmsEps);
         matvec(L.wGate, m_xb, m_hb);
         matvec(L.wUp, m_xb, m_hb2);
         for (u32 i = 0; i < h.dFfn; ++i) {
             const float g = m_hb[i];
-            m_hb[i] = (g / (1.0f + expf_(-g))) * m_hb2[i];    // SiLU(g) * up
+            m_hb[i] = (g / (1.0f + expf_(-g))) * m_hb2[i];
         }
         matvec(L.wDown, m_hb, m_xb2);
         for (u32 i = 0; i < dm; ++i) m_x[i] += m_xb2[i];
@@ -276,13 +262,12 @@ u32 Llama::sample(const float* logits, float temp, u32& seed) const {
         return best;
     }
 
-    // Мягкий выбор: softmax по температуре и розыгрыш по накопленной сумме.
     float mx = logits[0];
     for (u32 i = 1; i < n; ++i) if (logits[i] > mx) mx = logits[i];
     float sum = 0.0f;
     for (u32 i = 0; i < n; ++i) sum += expf_((logits[i] - mx) / temp);
 
-    seed = seed * 1664525u + 1013904223u;                    // линейный конгруэнтный
+    seed = seed * 1664525u + 1013904223u;
     float r = static_cast<float>(seed >> 8) / 16777216.0f * sum;
     float acc = 0.0f;
     for (u32 i = 0; i < n; ++i) {
@@ -291,5 +276,4 @@ u32 Llama::sample(const float* logits, float temp, u32& seed) const {
     }
     return n - 1;
 }
-
-} // namespace yvak::ai
+}

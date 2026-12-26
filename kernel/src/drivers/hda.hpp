@@ -3,36 +3,44 @@
 #include "../types.h"
 
 namespace yvak::hda {
-
-// Найти контроллер, поднять его, пройти кодек и запустить выходной поток.
-// false - звуковой карты нет или путь до выхода не нашёлся.
 bool init();
 
 bool ready();
-const char* name();          // что нашли, для показа в интерфейсе
+const char* name();
 
-// Выбор звукового выхода: контроллеров класса 04:03 в машине обычно несколько.
-int deviceCount();                    // сколько нашли
-const char* deviceName(int i);        // имя i-го ("AMD HDA (1022:1487)")
-bool deviceIsGpu(int i);              // звук видеокарты: только HDMI/DP, аналога нет
-int currentDevice();                  // индекс активного (-1 - звука нет)
-bool select(int i);                   // переключиться; false - не завёлся
+int deviceCount();
+const char* deviceName(int i);
+bool deviceIsGpu(int i);
+int currentDevice();
+bool select(int i);
 
-// Тело потока звука: держит кольцевой DMA-буфер заполненным.
 [[noreturn]] void thread();
 
-// Один проход доливки кольца. Нужен панике ядра: прерываний и планировщика там
-// уже нет, а звук ошибки доиграть надо.
 void pump();
 
-// Диагностика для "О системе" и мастера первого запуска.
-yvak::u32 codecVendor();     // vendor/device id кодека (0 - не найден)
-int outputPin();             // nid пина, через который идёт звук (-1 - нет)
-int outputDac();             // nid ЦАПа (-1 - нет)
+// Задержка вывода: сколько миллисекунд звука лежит впереди того, что играет карта.
+// При недоливе драйвер сам прибавляет по 5 мс.
+void setLatencyMs(yvak::u32 ms);
+yvak::u32 latencyMs();
+yvak::u32 underruns();
+// Наушники в гнезде ноутбука: 1 вставлены, 0 нет, -1 датчика нет или ещё не смотрели.
+int headphones();
 
-// Снимок регистров контроллера для отладки (команда шелла "звук").
-// 0 GCTL, 1 STATESTS, 2 CORBCTL, 3 RIRBCTL, 4 CORBWP, 5 CORBRP, 6 RIRBWP,
-// 7 codec, 8 nwidgets, 9 LPIB, 10 SDCTL, 11 первый ответ RIRB
+yvak::u32 codecVendor();
+int outputPin();
+int outputDac();
+
 yvak::u32 dbg(int i);
 
-} // namespace yvak::hda
+// Запись с входа карты: 48 кГц, 16 бит, стерео. Читать надо чаще, чем раз в 2 с,
+// иначе старое выбрасывается (captureOverruns).
+bool captureAvailable();
+const char* captureInputName();
+bool captureStart();
+void captureStop();
+bool capturing();
+yvak::u32 captureRead(yvak::i16* out, yvak::u32 frames);
+yvak::u32 capturePeak();        // пик с прошлого вызова, 0..32767
+yvak::u32 captureOverruns();
+yvak::u32 captureDmaPos();
+}

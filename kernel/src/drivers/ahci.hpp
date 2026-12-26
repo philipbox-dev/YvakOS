@@ -1,12 +1,18 @@
-// ЫвакОС - драйвер диска AHCI/SATA (один диск, чтение/запись по секторам).
+// ЫвакОС - контроллер SATA AHCI: все подключённые диски.
 #pragma once
 #include "../types.h"
 
 namespace yvak::ahci {
+constexpr int MAX_DISKS = 8;
 
-bool init();                                       // найти HBA и SATA-диск
+bool init();
 bool present();
-bool readSector(yvak::u32 lba, void* buf);         // 512 байт
-bool writeSector(yvak::u32 lba, const void* buf);  // 512 байт
+int  diskCount();
+yvak::u64 diskSectors(int i);
+const char* diskModel(int i);
+bool diskRead(int i, yvak::u64 lba, void* buf, yvak::u32 count);
+bool diskWrite(int i, yvak::u64 lba, const void* buf, yvak::u32 count);
 
-} // namespace yvak::ahci
+bool readSector(yvak::u32 lba, void* buf);
+bool writeSector(yvak::u32 lba, const void* buf);
+}

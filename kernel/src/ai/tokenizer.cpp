@@ -3,12 +3,9 @@
 #include "../mem/pmm.hpp"
 
 namespace yvak::ai {
-
 namespace {
-
 constexpr u32 EMPTY = 0xFFFFFFFFu;
 
-// Смешивание для хеша пары номеров токенов.
 inline u32 mix(u32 l, u32 r) {
     u64 k = (static_cast<u64>(l) << 32) | r;
     k ^= k >> 33; k *= 0xFF51AFD7ED558CCDull;
@@ -17,13 +14,10 @@ inline u32 mix(u32 l, u32 r) {
     return static_cast<u32>(k);
 }
 
-// Байт печатный в смысле BPE уровня байтов? Такие байты отображаются сами в
-// себя, остальные уезжают в область 256+ (см. byte_encoder в ykm_ref.py).
 inline bool selfMapped(u32 b) {
     return (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
 }
 
-// Записать кодовую точку в UTF-8. Больше двух байт здесь не бывает: максимум 288.
 inline u32 putUtf8(u32 cp, u8* out) {
     if (cp < 0x80) { out[0] = static_cast<u8>(cp); return 1; }
     out[0] = static_cast<u8>(0xC0 | (cp >> 6));
@@ -31,16 +25,12 @@ inline u32 putUtf8(u32 cp, u8* out) {
     return 2;
 }
 
-// Буква ли это с точки зрения нарезки. Настоящая Llama-3 использует \p{L} с
-// таблицами Юникода; здесь то же упрощение, что и в эталоне на хосте: любой
-// байт со старшим битом считается буквой, чего достаточно для кириллицы.
 inline bool isLetter(u8 c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80;
 }
 inline bool isDigit(u8 c) { return c >= '0' && c <= '9'; }
 inline bool isSpace(u8 c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
-
-} // namespace
+}
 
 bool Tokenizer::init(const u8* blob, u64 size, Progress progress) {
     m_ready = false; m_error = "";
@@ -59,9 +49,6 @@ bool Tokenizer::init(const u8* blob, u64 size, Progress progress) {
     m_strings = blob + 16 + (m_nTokens + 1) * 4;
     m_merges = reinterpret_cast<const Merge*>(m_strings + strBytes);
 
-    // ---- хеш-таблица слияний ----
-    // Заполнение держим ниже половины: линейное пробирование при большей
-    // загрузке начинает собирать длинные кластеры.
     u32 bits = 1;
     while ((1u << bits) < m_nMerges * 2) ++bits;
     const u32 slots = 1u << bits;
@@ -78,10 +65,9 @@ bool Tokenizer::init(const u8* blob, u64 size, Progress progress) {
     for (u32 i = 0; i < m_nMerges; ++i) {
         u32 h = mix(m_merges[i].left, m_merges[i].right) & m_hashMask;
         while (m_hash[h] != EMPTY) h = (h + 1) & m_hashMask;
-        m_hash[h] = i;                          // индекс он же ранг слияния
+        m_hash[h] = i;
     }
 
-    // ---- таблицы байтов ----
     if (progress) progress(25, "таблица байтов");
     for (u32 i = 0; i < 512; ++i) m_uni2byte[i] = 0xFFFF;
     u32 extra = 0;
@@ -93,8 +79,7 @@ bool Tokenizer::init(const u8* blob, u64 size, Progress progress) {
         u8 want[4];
         u32 wantLen = putUtf8(cp, want);
         m_byteTok[b] = EMPTY;
-        // Односимвольные токены лежат в самом начале словаря, но полагаться на
-        // это нельзя, поэтому ищем честным перебором - один раз при старте.
+
         for (u32 t = 0; t < m_nTokens; ++t) {
             u32 len = m_offsets[t + 1] - m_offsets[t];
             if (len != wantLen) continue;
@@ -159,7 +144,6 @@ u32 Tokenizer::encode(const char* text, u32* out, u32 cap) const {
     u32 written = 0;
     u32 i = 0;
     while (s[i] && written < cap) {
-        // Ведущий пробел прилипает к следующему слову - как в оригинале.
         u32 start = i;
         if (s[i] == ' ' && s[i + 1] && s[i + 1] != ' ') ++i;
 
@@ -173,9 +157,8 @@ u32 Tokenizer::encode(const char* text, u32* out, u32 cap) const {
         } else {
             while (s[i] && !isSpace(s[i]) && !isLetter(s[i]) && !isDigit(s[i])) ++i;
         }
-        if (i == from) ++i;                       // на всякий случай, чтобы не зациклиться
+        if (i == from) ++i;
 
-        // Кусок в номера побайтовых токенов, затем слияния.
         constexpr u32 PIECE_CAP = 256;
         u32 part[PIECE_CAP];
         u32 n = 0;
@@ -195,8 +178,6 @@ u32 Tokenizer::decode(u32 token, char* out, u32 cap) const {
     u32 written = 0;
     u32 k = 0;
     while (k < len && written < cap) {
-        // Строка токена это UTF-8 от кодовых точек отображения байтов;
-        // разворачиваем обратно в исходные байты.
         u32 cp;
         if (s[k] < 0x80) { cp = s[k]; k += 1; }
         else if (k + 1 < len) { cp = ((s[k] & 0x1Fu) << 6) | (s[k + 1] & 0x3Fu); k += 2; }
@@ -208,5 +189,4 @@ u32 Tokenizer::decode(u32 token, char* out, u32 cap) const {
     }
     return written;
 }
-
-} // namespace yvak::ai
+}

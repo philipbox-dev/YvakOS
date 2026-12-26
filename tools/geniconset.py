@@ -1,25 +1,6 @@
 #!/usr/bin/env python3
 # ЫвакОС - генератор набора иконок (формат YKI1) из вендоренных SVG
 # (Bootstrap Icons, MIT - kernel/assets/icons-src/, лицензия там же).
-#
-# Идея та же, что и у tools/genfont.py: растеризатора SVG в ядре нет и не
-# будет (freestanding, без FPU), поэтому иконки растрируются один раз на
-# хосте через rsvg-convert и сохраняются как байт-на-пиксель альфа-покрытие
-# (0..255) в одном базовом размере; масштабирование под конкретное место
-# использования (14/18/40px и т.п.) делает kernel/src/icon.cpp - простым
-# nearest-neighbour уменьшением (чёткие плоские глифы, без билинейного
-# размытия - см. drawYkt() для фото, где билинейность оправдана, а здесь нет).
-#
-# Формат YKI1 (little-endian):
-#   'Y' 'K' 'I' '1'      (4 байта magic)
-#   size      (u16)      сторона квадрата-исходника в пикселях
-#   numIcons  (u32)
-#   reserved  (u16) = 0
-#   таблица: numIcons * size * size байт покрытия, порядок = порядок ICONS ниже
-#            (должен совпадать с enum yvak::icon::Id в kernel/src/icon.hpp)
-#
-# Использование:
-#   python3 tools/geniconset.py [--size 48] [--out kernel/assets/icons_48.yki]
 import argparse
 import struct
 import subprocess
@@ -30,7 +11,6 @@ from PIL import Image
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "kernel/assets/icons-src"
 
-# Порядок ДОЛЖЕН совпадать с enum yvak::icon::Id в kernel/src/icon.hpp.
 ICONS = [
     "terminal-fill", "usb-symbol", "folder-fill", "cpu-fill",
     "question-circle-fill", "info-circle-fill", "clock-fill", "image-fill",
@@ -39,7 +19,6 @@ ICONS = [
     "dash-lg", "fullscreen", "fullscreen-exit", "x-lg",
 ]
 
-
 def rasterize(svg_path: Path, size: int) -> bytes:
     with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
         subprocess.run(
@@ -47,8 +26,7 @@ def rasterize(svg_path: Path, size: int) -> bytes:
             check=True,
         )
         img = Image.open(tmp.name).convert("RGBA")
-        return img.tobytes()[3::4]  # только альфа-канал, по байту на пиксель
-
+        return img.tobytes()[3::4]
 
 def main():
     ap = argparse.ArgumentParser()
@@ -72,7 +50,6 @@ def main():
 
     print(f"создан {args.out}: {args.size}x{args.size}, {len(ICONS)} иконок")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

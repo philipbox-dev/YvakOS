@@ -1,9 +1,5 @@
 // Тест отсечения графических примитивов. Собирает НАСТОЯЩИЙ kernel/src/framebuffer.cpp
-// под хост и проверяет, что ни один примитив не пишет за пределы буфера - ни при
-// отрицательных координатах (окно уехало за левый край), ни при вылете за правый.
-//
-// Именно этот класс ошибок давал "обрезанный край окна появляется с другой
-// стороны экрана": запись за конец строки просто продолжалась со следующей.
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,7 +11,7 @@ static int g_fail = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("  ПРОВАЛ: "); printf(__VA_ARGS__); printf("\n"); ++g_fail; } } while (0)
 
 constexpr u64 W = 100, H = 50, PITCH = W * 4;
-constexpr u64 GUARD = 8192;                 // защитные поля до и после буфера
+constexpr u64 GUARD = 8192;
 static u8* g_mem = nullptr;
 static u8* g_fbmem = nullptr;
 
@@ -28,7 +24,7 @@ static bool guardsIntact() {
         if (g_mem[i] != 0xAA || g_fbmem[PITCH * H + i] != 0xAA) return false;
     return true;
 }
-// Сколько пикселей внутри буфера изменилось.
+
 static u64 touched() {
     u64 n = 0;
     auto* p = reinterpret_cast<u32*>(g_fbmem);
@@ -53,7 +49,7 @@ int main() {
     resetBuf(); fb::fillRect((u64)(i64)-30, 0, 50, 10, C);
     CHECK(guardsIntact(), "запись вышла за буфер");
     CHECK(touched() == 20 * 10, "нарисовано %llu, ожидалось 200", (unsigned long long)touched());
-    {   // ключевая проверка: НИЧЕГО не должно оказаться у правого края
+    {
         auto* row = reinterpret_cast<u32*>(g_fbmem);
         CHECK(row[W - 1] == 0, "пиксель заехал на противоположный край строки");
     }
@@ -106,14 +102,13 @@ int main() {
     fb::fillRoundedRect(80, 40, 60, 60, 8, C);
     CHECK(guardsIntact(), "запись вышла за буфер");
 
-    // ---- Холст программы: тот самый случай с "краем на другой стороне" ----
     const int SW = 40, SH = 20;
     static u32 canvas[SW * SH];
     for (int i = 0; i < SW * SH; ++i) canvas[i] = 0x11223344;
 
     printf("9. Холст окна, уехавшего за правый край\n");
     resetBuf();
-    fb::blitScaled(80, 5, 60, 30, canvas, SW, SH);     // 20 столбцов торчат наружу
+    fb::blitScaled(80, 5, 60, 30, canvas, SW, SH);
     CHECK(guardsIntact(), "запись вышла за буфер");
     {
         auto* rows = reinterpret_cast<u32*>(g_fbmem);
@@ -138,7 +133,7 @@ int main() {
     resetBuf();
     fb::blitScaled(-500, -500, 60, 30, canvas, SW, SH);
     fb::blitScaled(500, 500, 60, 30, canvas, SW, SH);
-    fb::blitScaled(-10, -10, 400, 400, canvas, SW, SH);   // сильно больше экрана
+    fb::blitScaled(-10, -10, 400, 400, canvas, SW, SH);
     CHECK(guardsIntact(), "запись вышла за буфер");
 
     if (g_fail == 0) printf("\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ\n");

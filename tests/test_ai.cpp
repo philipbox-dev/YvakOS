@@ -1,13 +1,5 @@
 // Тест ядерного кода языковой модели, собранный под хост.
-//
-// Смысл в том, чтобы ловить ошибки до загрузки системы. Здесь собираются
-// НАСТОЯЩИЕ kernel/src/ai/ykm.cpp и tokenizer.cpp, читают настоящий
-// models/model.ykm и сверяются с числами, посчитанными эталоном на Python
-// (tools/ykm_ref.py). Расхождение здесь означает, что и в ядре будет мусор,
-// только там его нечем разглядывать.
-//
-// Если models/model.ykm нет, тест молча пропускается: файл в репозиторий не
-// кладётся, он весит около гигабайта.
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,7 +24,6 @@ static void checkNear(const char* what, double got, double want, double tol) {
     }
 }
 
-// Тот же детерминированный вектор, что и в эталоне.
 static void makeX(float* x, u32 n) {
     for (u32 i = 0; i < n; ++i)
         x[i] = static_cast<float>((i * 2654435761u) % 1000u) / 1000.0f - 0.5f;
@@ -46,7 +37,6 @@ static void testMath() {
     checkNear("expf_(11.25)", expf_(11.25f), 76879.9199, 1.0);
     checkNear("sqrtf_(2)", sqrtf_(2.0f), 1.41421356, 1e-6);
 
-    // RoPE доходит до сотен радиан - тут и вылезает плохое приведение аргумента.
     for (double a : {0.0, 0.5, 3.14159, 12.75, 137.25, 511.5}) {
         float s, c;
         sincosf_(static_cast<float>(a), s, c);
@@ -100,7 +90,6 @@ int main() {
     CHECK(h.nHeads == 32 && h.nKvHeads == 8, "головы %u/%u", h.nHeads, h.nKvHeads);
     CHECK(h.dHead == 64, "d_head %u", h.dHead);
 
-    // ---- деквантование и скалярное произведение ----
     printf("тензоры (числа из tools/ykm_ref.py):\n");
     const RowCase cases[] = {
         {"blk.0.attn_q.weight",    T_Q8_0,
@@ -137,7 +126,6 @@ int main() {
                c.name, t.type, t.nRows, t.rowLen);
     }
 
-    // Норма читается как f32 напрямую - проверим, что не съехало смещение.
     Tensor on = m.find("output_norm.weight");
     if (on) {
         const auto* g = reinterpret_cast<const float*>(on.data);
@@ -145,11 +133,9 @@ int main() {
         checkNear("output_norm[3]", g[3], 1.9453125, 1e-6);
     } else { printf("  ПРОВАЛ: нет output_norm.weight\n"); ++g_fail; }
 
-    // findLayer собирает имя без snprintf - проверим двузначный слой.
     CHECK(static_cast<bool>(m.findLayer(15, "ffn_down")), "findLayer(15, ffn_down) не нашёл");
     CHECK(static_cast<bool>(m.findLayer(0, "attn_q")), "findLayer(0, attn_q) не нашёл");
 
-    // ---- токенизатор ----
     printf("токенизатор:\n");
     Tokenizer tok;
     if (!tok.init(m.tokBlob(), m.tokSize())) {
@@ -180,7 +166,6 @@ int main() {
             printf("  \"%s\" -> %u токенов, сходится\n", c.text, n);
         }
 
-        // И обратно: склейка должна дать исходный текст.
         char back[256];
         u32 o = 0;
         for (u32 i = 0; i < n; ++i) o += tok.decode(out[i], back + o, sizeof(back) - 1 - o);
@@ -188,10 +173,6 @@ int main() {
         CHECK(strcmp(back, c.text) == 0, "обратно получилось \"%s\"", back);
     }
 
-    // ---- полный прямой проход ----
-    // Это главная проверка: считаем тот же промпт, что и эталон на Python, и
-    // сверяем логиты. Совпало - значит внимание, RoPE, GQA, RMSNorm и SwiGLU
-    // в ядре собраны правильно, и в QEMU можно идти уже без сюрпризов.
     printf("прямой проход:\n");
     static Llama llama;
     if (!llama.load(blob, static_cast<u64>(size), 64)) {
@@ -199,8 +180,7 @@ int main() {
         ++g_fail;
     } else {
         const char* prompt = "The capital of France is";
-        // Llama ждёт в начале служебный токен BOS. Без него модель отвечает
-        // правильно, но логиты заметно другие - это и разошлось с эталоном.
+
         u32 ids[32];
         ids[0] = h.bos;
         u32 n = 1 + tok.encode(prompt, ids + 1, 31);
@@ -215,8 +195,7 @@ int main() {
             piece[pl] = 0;
             printf("  \"%s\" -> токен %u (\"%s\"), логит %.4f\n", prompt, best, piece, logits[best]);
             CHECK(best == 12366, "argmax %u, ожидался 12366 (ĠParis)", best);
-            // Эталон на Python даёт 18.512634. Расхождение в пределах пары
-            // сотых - это разный порядок суммирования, а не ошибка.
+
             checkNear("логит ĠParis", logits[12366], 18.512634, 0.05);
             checkNear("логит Ġnot",   logits[539],   14.682599, 0.05);
             checkNear("логит ĠBerlin", logits[20437], 14.538782, 0.05);

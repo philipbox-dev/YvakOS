@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Терминал - ЫвакОС</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="logo">Ы</span><span class="name">Терминал</span><span class="ver">версия 1.7</span></header>
+<nav class="top">
+  <a href="index.html">Начало</a>
+  <a href="rabota.html">Работа в системе</a>
+  <a href="terminal.html" class="here">Терминал</a>
+  <a href="yscript.html">YScript</a>
+  <a href="yvakcc.html">ЫвакСС</a>
+  <a href="yvakjs.html">Приложения на JS</a>
+  <a href="primery.html">Примеры</a>
+</nav>
+<main>
+
+<h1>Терминал</h1>
+<p class="lead">Оболочка ЫвакОС: файлы, программы, сеть, диск. Открывается через
+<code>Ctrl+Alt+T</code> или значок на панели.</p>
+
+<h2>Файлы и папки</h2>
+<table>
+  <tr><th>Команда</th><th>Что делает</th></tr>
+  <tr><td><code>ls [путь]</code></td><td>Содержимое папки</td></tr>
+  <tr><td><code>cd &lt;путь&gt;</code></td><td>Перейти в папку</td></tr>
+  <tr><td><code>pwd</code></td><td>Где я сейчас</td></tr>
+  <tr><td><code>cat &lt;файл&gt;</code></td><td>Показать файл</td></tr>
+  <tr><td><code>head</code>, <code>tail</code>, <code>wc</code></td><td>Начало, конец, счёт строк</td></tr>
+  <tr><td><code>mkdir &lt;имя&gt;</code></td><td>Создать папку</td></tr>
+  <tr><td><code>touch &lt;имя&gt;</code></td><td>Создать пустой файл</td></tr>
+  <tr><td><code>write &lt;файл&gt; &lt;текст&gt;</code></td><td>Записать текст в файл</td></tr>
+  <tr><td><code>append &lt;файл&gt; &lt;текст&gt;</code></td><td>Дописать в конец</td></tr>
+  <tr><td><code>cp</code>, <code>mv</code>, <code>rm</code></td><td>Копировать, перенести, удалить</td></tr>
+  <tr><td><code>tree [путь]</code></td><td>Дерево папок</td></tr>
+  <tr><td><code>find &lt;образец&gt;</code></td><td>Найти файл по имени</td></tr>
+  <tr><td><code>grep &lt;что&gt; &lt;файл&gt;</code></td><td>Найти строки в файле</td></tr>
+  <tr><td><code>du [путь]</code></td><td>Сколько занимает</td></tr>
+</table>
+
+<h2>Программы</h2>
+<table>
+  <tr><th>Команда</th><th>Что делает</th></tr>
+  <tr><td><code>run &lt;файл.ys&gt;</code></td><td>Запустить программу на YScript</td></tr>
+  <tr><td><code>check &lt;файл.ys&gt;</code></td><td>Проверить синтаксис, ничего не запуская</td></tr>
+  <tr><td><code>build &lt;файл.ys&gt;</code></td><td>Собрать в байткод и показать размер</td></tr>
+  <tr><td><code>cc &lt;файл.c&gt;</code></td><td>Собрать и запустить программу на ЫвакСС</td></tr>
+  <tr><td><code>ide [файл]</code></td><td>Открыть редактор ЫвакIDE</td></tr>
+  <tr><td><code>open &lt;файл&gt;</code></td><td>Открыть файл тем приложением, которое умеет</td></tr>
+  <tr><td><code>launch [имя]</code></td><td>Запустить встроенную программу</td></tr>
+  <tr><td><code>progs</code></td><td>Список встроенных программ</td></tr>
+  <tr><td><code>ps</code>, <code>top</code></td><td>Потоки и доля процессора</td></tr>
+</table>
+
+<h2>Система</h2>
+<table>
+  <tr><th>Команда</th><th>Что делает</th></tr>
+  <tr><td><code>mem</code>, <code>free</code></td><td>Память: ОЗУ и куча</td></tr>
+  <tr><td><code>df</code></td><td>Сколько занято: дерево, снимок, раздел</td></tr>
+  <tr><td><code>disk</code></td><td>Состояние диска</td></tr>
+  <tr><td><code>usb</code></td><td>Найденные USB-устройства</td></tr>
+  <tr><td><code>save</code>, <code>load</code></td><td>Сохранить файлы на флешку, прочитать обратно</td></tr>
+  <tr><td><code>uptime</code>, <code>date</code>, <code>cal</code></td><td>Время работы, дата, календарь</td></tr>
+  <tr><td><code>whoami</code>, <code>passwd</code>, <code>su</code></td><td>Пользователь и пароль</td></tr>
+  <tr><td><code>ver</code>, <code>about</code></td><td>Версия системы</td></tr>
+  <tr><td><code>звук [0..8]</code></td><td>Состояние звука или проиграть системный звук</td></tr>
+  <tr><td><code>bench [N]</code></td><td>Замер скорости отрисовки</td></tr>
+</table>
+
+<h2>Сеть</h2>
+<table>
+  <tr><th>Команда</th><th>Что делает</th></tr>
+  <tr><td><code>wifi</code></td><td>Состояние беспроводной сети</td></tr>
+  <tr><td><code>ping &lt;узел&gt;</code></td><td>Проверить связь</td></tr>
+  <tr><td><code>host</code>, <code>nslookup</code></td><td>Узнать адрес по имени</td></tr>
+  <tr><td><code>curl</code>, <code>wget</code></td><td>Скачать страницу или файл</td></tr>
+</table>
+
+<div class="note">Команды понимают и русские имена: <code>файлы</code>,
+<code>настройки</code>, <code>диспетчер</code>, <code>разум</code>,
+<code>звук</code>, <code>выключение</code>.</div>
+
+<h2>Мелочи, которые помогают</h2>
+<ul>
+  <li><code>Tab</code> дополняет имена файлов, стрелки вверх и вниз листают историю.</li>
+  <li><code>Ctrl+E</code> открывает Пуск с клавиатуры.</li>
+  <li><code>help</code> печатает весь список команд.</li>
+  <li>Файлы сохраняются на флешку сами, но <code>save</code> делает это сразу.</li>
+</ul>
+
+</main>
+<footer>ЫвакОС, версия 1.7.</footer>
+</body>
+</html>

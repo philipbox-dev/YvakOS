@@ -1,6 +1,8 @@
 // Заглушки ядерных зависимостей, чтобы framebuffer.cpp собрался под хост.
-// Двойная буферизация в тестах не включается, поэтому pmm тут не вызывается.
+
 #include "../kernel/src/mem/pmm.hpp"
+#include "../kernel/src/cpu/pit.hpp"
+namespace yvak::pit { u64 ticks() { return 0; } }
 namespace yvak::pmm {
 u64 alloc() { return 0; }
 u64 allocContiguous(u64) { return 0; }

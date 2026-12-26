@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 # ЫвакОС - генератор логотипа по умолчанию (красная звезда в советском стиле)
-# на ПРОЗРАЧНОМ фоне. Создаёт images/logo.png. Пользователь может заменить этот
-# файл своим лого (тоже PNG с прозрачностью) - сборка подхватит его автоматически.
 import math, os
 from PIL import Image, ImageDraw
 
@@ -22,11 +20,8 @@ def main():
     os.makedirs("images", exist_ok=True)
     img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    # золотая окантовка
     d.polygon(star_points(CX, CY, R_OUT + 8, R_IN + 8), fill=(232, 185, 35, 255))
-    # красная звезда
     d.polygon(star_points(CX, CY, R_OUT, R_IN), fill=(190, 58, 43, 255))
-    # лёгкий блик слева сверху
     d.polygon(star_points(CX - 6, CY - 6, R_OUT * 0.6, R_IN * 0.6), fill=(212, 96, 80, 200))
     img.save("images/logo.png")
     print(f"создан images/logo.png ({SIZE}x{SIZE}, прозрачный фон)")

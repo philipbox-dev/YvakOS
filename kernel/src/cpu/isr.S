@@ -1271,6 +1271,7 @@ isr_stub_255:
     pushq $255
     jmp isr_common
 
+.global isr_common
 isr_common:
     pushq %r15
     pushq %r14
@@ -1290,6 +1291,7 @@ isr_common:
     mov %rsp, %rdi
     call isr_dispatch
     mov %rax, %rsp
+    call sched_after_switch
     popq %rax
     popq %rbx
     popq %rcx

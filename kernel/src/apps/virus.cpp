@@ -1,5 +1,5 @@
 // ЫвакОС - "вирус": реальная порча живого фреймбуфера, черепа, кровь, звук, зависание.
-// Деструктивный эффект для виртуальной машины; перезагрузка всё восстанавливает.
+
 #include "virus.hpp"
 #include "../framebuffer.hpp"
 #include "../font.hpp"
@@ -7,11 +7,9 @@
 #include "../drivers/speaker.hpp"
 
 namespace yvak::virus {
-
 using namespace yvak;
 
 namespace {
-
 u32 g_seed = 0x1badb002;
 inline u32 rnd() { g_seed = g_seed * 1103515245u + 12345u; return g_seed >> 8; }
 
@@ -42,7 +40,7 @@ void text(const fb::Framebuffer& f, u64 x, u64 y, const char* s, u32 color, int 
     while (*s) {
         u32 cp = 0; s += font::decodeUtf8(s, cp);
         font::blitGlyph(cp, x, y, [&](u64 dx, u64 dy, u8 cov) {
-            if (cov <= 128) return;   // грубый порог - шутке идёт блочность, не сглаживание
+            if (cov <= 128) return;
             u64 rx = dx - x, ry = dy - y;
             block(f, x + rx * scale, y + ry * scale, scale, scale, color);
         });
@@ -50,7 +48,6 @@ void text(const fb::Framebuffer& f, u64 x, u64 y, const char* s, u32 color, int 
     }
 }
 
-// ---- Череп (блочный рисунок) ----
 const char* kSkull[] = {
     "                 uuuuuuu",
     "             uu$$$$$$$$$$$uu",
@@ -83,7 +80,7 @@ void skull(const fb::Framebuffer& f, u64 x, u64 y, int s, u32 bone) {
     int rows = (int)(sizeof(kSkull) / sizeof(kSkull[0]));
     for (int r = 0; r < rows; ++r)
         for (int c = 0; kSkull[r][c]; ++c)
-            if (kSkull[r][c] != ' ')                       // силуэт по ASCII-арту
+            if (kSkull[r][c] != ' ')
                 block(f, x + c * s, y + r * s, s, s, bone);
 }
 
@@ -114,7 +111,6 @@ void corrupt(const fb::Framebuffer& f) {
             px(f, x, y, getpx(f, x, y) ^ mask);
 }
 
-// ---- Капающая кровь ----
 struct Drip { u64 x; u64 len; u64 speed; };
 Drip g_drip[40];
 int  g_ndrip = 0;
@@ -128,11 +124,10 @@ void bloodFrame(const fb::Framebuffer& f) {
         d.len += d.speed;
         if (d.len > f.height) { d.len = 0; d.x = rnd() % f.width; d.speed = 3 + rnd() % 9; }
         for (u64 y = 0; y < d.len && y < f.height; ++y) { px(f, d.x, y, 0x600000); px(f, d.x + 1, y, 0x700000); }
-        block(f, d.x - 1, d.len, 4, 7, 0xCC0000);   // капля
+        block(f, d.x - 1, d.len, 4, 7, 0xCC0000);
     }
 }
 
-// ---- "Матрица": столбцы glitch-символов ----
 void matrix(const fb::Framebuffer& f) {
     const char* hex = "0123456789ABCDEF#@%$";
     for (int i = 0; i < 60; ++i) {
@@ -146,14 +141,12 @@ void jitter(const fb::Framebuffer& f, const char* s, int scale, u32 c) {
     u64 y = (f.height / 2) - 50 + (rnd() % 36) - 18;
     text(f, x, y, s, c, scale);
 }
-
-} // namespace
+}
 
 [[noreturn]] void unleash() {
     const fb::Framebuffer& f = fb::get();
     g_seed ^= pit::ticks() | 1;
 
-    // Фаза 1 - заражение крадётся (≈2 с): глитчи + "матрица".
     for (int frame = 0; frame < 50; ++frame) {
         glitchBlocks(f, 2 + frame / 6);
         matrix(f);
@@ -163,43 +156,39 @@ void jitter(const fb::Framebuffer& f, const char* s, int scale, u32 c) {
         delayMs(20);
     }
 
-    // Фаза 2 - система плавится + кровь (≈2.5 с).
     bloodInit(f);
     for (int frame = 0; frame < 60; ++frame) {
         melt(f, 3); noiseBands(f, 2); corrupt(f); glitchBlocks(f, 8);
         bloodFrame(f);
-        skull(f, f.width / 2 - 80, 120, 12, 0xD8D0C0);     // череп сверху
+        skull(f, f.width / 2 - 80, 120, 12, 0xD8D0C0);
         if (frame % 4 == 0) jitter(f, "СИСТЕМА ВЗЛОМАНА", 3, 0xFF2020);
-        speaker::tone((frame & 1) ? 220 : 90);             // вой (две частоты)
+        speaker::tone((frame & 1) ? 220 : 90);
         fb::markDirtyAll(); fb::present();
         delayMs(20);
     }
 
-    // Фаза 3 - уничтожение (≈2 с): шум, строб, черепа, убывающая сирена.
     for (int frame = 0; frame < 50; ++frame) {
         noiseBands(f, 10); melt(f, 6); bloodFrame(f);
-        if (frame % 3 == 0) fb::clear(rnd());              // строб
+        if (frame % 3 == 0) fb::clear(rnd());
         skull(f, f.width / 2 - 130, f.height / 2 - 120, 18, 0xFFFFFF);
         skull(f, 80, 80, 8, 0xFF4040);
         skull(f, f.width - 200, 80, 8, 0xFF4040);
         jitter(f, "ВИРУС ЫВАК-666", 4, rnd() | 0x808080);
-        speaker::tone(900 - frame * 16);                   // сирена вниз
+        speaker::tone(900 - frame * 16);
         fb::markDirtyAll(); fb::present();
         delayMs(10);
     }
 
-    // Финал - экран смерти + череп + вечный гул, ядро намертво.
     fb::clear(0x000000);
     u64 cx = f.width / 2, cy = f.height / 2;
     skull(f, cx - 90, cy - 240, 14, 0x990000);
     text(f, cx - 200, cy - 40, "СИСТЕМА МЕРТВА", 0xBE0000, 4);
     text(f, cx - 230, cy + 40, "Ядро уничтожено вирусом ЫВАК-666.", 0x880000, 2);
     text(f, cx - 240, cy + 70, "Перезагрузите машину (reset).", 0x550000, 2);
-    speaker::tone(55);   // низкий гул смерти - не выключаем (до reset)
+    speaker::tone(55);
     fb::markDirtyAll(); fb::present();
 
     asm volatile("cli");
     for (;;) asm volatile("hlt");
 }
-
-} // namespace yvak::virus
+}

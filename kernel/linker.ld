@@ -26,13 +26,25 @@ SECTIONS
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .text : {
+        __text_start = .;
         *(.text .text.*)
+        __text_end = .;
     } :text
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .rodata : {
+        __rodata_start = .;
         *(.rodata .rodata.*)
+        __rodata_end = .;
+    } :rodata
+
+    /* Конструкторы глобальных объектов C++ - их вызывает kmain. */
+    .init_array : {
+        __init_array_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array .ctors))
+        __init_array_end = .;
     } :rodata
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));

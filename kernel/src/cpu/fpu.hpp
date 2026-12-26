@@ -1,26 +1,23 @@
 // ЫвакОС - блок с плавающей точкой и SSE.
-//
-// Всё остальное ядро собрано с -mgeneral-regs-only и обходится целыми числами.
-// Ради инференса языковой модели этого мало: там миллиарды умножений float, и
-// на скалярной целочисленной арифметике один токен считался бы секундами.
-//
-// Поэтому SSE включается здесь один раз при старте, а пользуется им ровно один
-// модуль - kernel/src/ai (он единственный собирается с -msse2). Планировщик
-// сохраняет состояние FPU/SSE при переключении потоков, так что счёт модели
-// спокойно прерывается таймером и не портит регистры соседям.
+
 #pragma once
 #include "../types.h"
 
 namespace yvak::fpu {
+// Место под состояние потока: XSAVE с x87, SSE и AVX занимает до ~1 КБ, берём с запасом.
+constexpr yvak::u64 STATE_SIZE = 4096;
+constexpr yvak::u64 STATE_ALIGN = 64;
 
-constexpr yvak::u64 STATE_SIZE = 512;   // размер образа FXSAVE
-constexpr yvak::u64 STATE_ALIGN = 16;   // FXSAVE требует выравнивания на 16
+void init();
+void initCpu();
+bool available();
+bool avx();                    // AVX включён (XCR0), программы могут им пользоваться
+// Для кадров сигналов Linux: XSAVE есть и включён, какие части (XCR0) и сколько байт.
+bool usesXsave();
+yvak::u64 xsaveMask();
+yvak::u32 xsaveSize();
 
-void init();                    // проверить CPUID, взвести CR0/CR4, снять эталон
-bool available();               // удалось ли включить (без SSE2 модель не запустится)
-
-void initState(void* area);     // положить в область стартовое состояние FPU
-void save(void* area);          // FXSAVE
-void restore(const void* area); // FXRSTOR
-
-} // namespace yvak::fpu
+void initState(void* area);
+void save(void* area);
+void restore(const void* area);
+}

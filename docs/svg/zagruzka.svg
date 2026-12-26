@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" width="880" height="470" font-family="Inter, 'Segoe UI', Arial, sans-serif">
+  <title>Загрузка ЫвакОС</title>
+  <rect width="880" height="470" rx="14" fill="#F6F1E7"/>
+  <text x="32" y="44" font-size="22" font-weight="700" fill="#161B26">Загрузка: от кнопки питания до экрана входа</text>
+  <text x="32" y="68" font-size="13" fill="#5A6070">Порядок шагов в kmain (kernel/src/boot.cpp)</text>
+
+  <line x1="60" y1="108" x2="60" y2="416" stroke="#161B26" stroke-width="3"/>
+
+  <g font-size="13" fill="#161B26">
+    <circle cx="60" cy="108" r="9" fill="#D9442C" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="113" font-weight="700">UEFI и Limine</text>
+    <text x="300" y="113" fill="#5A6070">ядро ELF в верхней половине, модули: программы, звуки, модель</text>
+
+    <circle cx="60" cy="152" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="157" font-weight="700">Экран и шрифт</text>
+    <text x="300" y="157" fill="#5A6070">fb::init, font, icon: с этого момента видна заставка</text>
+
+    <circle cx="60" cy="196" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="201" font-weight="700">Процессор</text>
+    <text x="300" y="201" fill="#5A6070">fpu (FXSAVE), GDT с TSS, IDT на 256 векторов</text>
+
+    <circle cx="60" cy="240" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="245" font-weight="700">Память</text>
+    <text x="300" y="245" fill="#5A6070">PMM по карте Limine, куча ядра, VMM; ACPI для питания</text>
+
+    <circle cx="60" cy="284" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="289" font-weight="700">Таймер, файлы, USB</text>
+    <text x="300" y="289" fill="#5A6070">PIT 1000 Гц, ramfs, поиск дисков, xHCI ждёт флешку до 5 с</text>
+
+    <circle cx="60" cy="328" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="333" font-weight="700">Звук, сеть, ввод</text>
+    <text x="300" y="333" fill="#5A6070">HDA, сетевые карты, PS/2 клавиатура и мышь</text>
+
+    <circle cx="60" cy="372" r="9" fill="#FFFFFF" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="377" font-weight="700">Потоки и ядра</text>
+    <text x="300" y="377" fill="#5A6070">поток интерфейса, USB, Сеть, звук; запуск остальных ядер</text>
+
+    <circle cx="60" cy="416" r="9" fill="#E8B923" stroke="#161B26" stroke-width="2"/>
+    <text x="84" y="421" font-weight="700">Рабочий стол</text>
+    <text x="300" y="421" fill="#5A6070">GSP на карте NVIDIA (если есть), шестерня встаёт, экран входа</text>
+  </g>
+</svg>

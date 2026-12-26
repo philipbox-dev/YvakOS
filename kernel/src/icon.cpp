@@ -6,28 +6,20 @@ extern "C" const yvak::u8 yvak_icons_start[];
 extern "C" const yvak::u8 yvak_icons_end[];
 
 namespace yvak::icon {
-
 namespace {
-
-// packed: без этого компилятор вставил бы 2 байта паддинга перед numIcons
-// (u32 после u16 не 4-байт-выровнен), что рассинхронило бы структуру с байтовым
-// layout файла, который пишет tools/geniconset.py плотно, без выравнивания.
 struct __attribute__((packed)) Yki1Header {
-    u8  magic[4];   // 'Y' 'K' 'I' '1'
+    u8  magic[4];
     u16 size;
     u32 numIcons;
     u16 reserved;
 };
 
 const Yki1Header* g_hdr = nullptr;
-const u8* g_table = nullptr;   // numIcons * size * size байт покрытия
+const u8* g_table = nullptr;
 bool g_ready = false;
-
-} // namespace
+}
 
 bool init() {
-    // В облегчённой сборке блоб пуст: проверяем длину прежде, чем читать
-    // заголовок, иначе разбор уедет в чужую память.
     if ((yvak::u64)(yvak_icons_end - yvak_icons_start) < sizeof(Yki1Header)) {
         g_ready = false;
         return false;
@@ -44,13 +36,9 @@ bool init() {
 
 u32 baseSize() { return g_ready ? g_hdr->size : 0; }
 
-// Запасная отрисовка примитивами: нужна облегчённой сборке, где набора иконок
-// в образе нет вовсе. Рисуем не "похоже на иконку", а понятный знак - крестик,
-// квадрат, черту: в управлении окном важно, чтобы кнопка читалась, а не была
-// красивой. Всё остальное получает точку-заглушку.
 void blitFallback(Id id, u64 x, u64 y, u32 size, u32 c) {
     if (size < 4) return;
-    u32 t = size / 8 + 1;                 // толщина линии
+    u32 t = size / 8 + 1;
     auto hline = [&](u32 yy, u32 x0, u32 x1) {
         for (u32 i = 0; i < t; ++i)
             for (u32 xx = x0; xx < x1; ++xx) fb::blendPixel(x + xx, y + yy + i, c, 255);
@@ -62,7 +50,7 @@ void blitFallback(Id id, u64 x, u64 y, u32 size, u32 c) {
     u32 m = size - 1, pad = size / 5;
 
     switch (id) {
-        case CLOSE:                        // косой крест
+        case CLOSE:
             for (u32 i = pad; i < size - pad; ++i) {
                 for (u32 k = 0; k < t; ++k) {
                     fb::blendPixel(x + i + k, y + i, c, 255);
@@ -71,28 +59,28 @@ void blitFallback(Id id, u64 x, u64 y, u32 size, u32 c) {
             }
             return;
         case MINIMIZE: hline(size - size / 3, pad, size - pad); return;
-        case MAXIMIZE:                     // рамка
+        case MAXIMIZE:
             hline(pad, pad, size - pad); hline(size - pad - t, pad, size - pad);
             vline(pad, pad, size - pad);   vline(size - pad - t, pad, size - pad);
             return;
-        case RESTORE:                      // две смещённые рамки
+        case RESTORE:
             hline(pad, pad, size - pad * 2); vline(pad, pad, size - pad * 2);
             hline(size - pad * 2, pad * 2, size - pad); vline(size - pad - t, pad * 2, size - pad);
             return;
-        case POWER:                        // черта вверх в дуге
+        case POWER:
             vline(size / 2, pad, size / 2);
             hline(size - pad - t, pad, size - pad);
             return;
-        case REBOOT: case CLOCK:           // круг из четырёх штрихов
+        case REBOOT: case CLOCK:
             hline(pad, pad + t, size - pad - t); hline(size - pad - t, pad + t, size - pad - t);
             vline(pad, pad + t, size - pad - t); vline(size - pad - t, pad + t, size - pad - t);
             return;
-        case FOLDER:                       // прямоугольник с "язычком"
+        case FOLDER:
             hline(pad, pad, pad + size / 3);
             hline(pad + t, pad, size - pad); hline(size - pad - t, pad, size - pad);
             vline(pad, pad, size - pad);    vline(size - pad - t, pad + t, size - pad);
             return;
-        default:                           // всё прочее - аккуратная точка
+        default:
             for (u32 yy = size / 2 - t; yy <= size / 2 + t; ++yy)
                 for (u32 xx = size / 2 - t; xx <= size / 2 + t; ++xx)
                     fb::blendPixel(x + xx, y + yy, c, 255);
@@ -114,5 +102,4 @@ void blit(Id id, u64 x, u64 y, u32 size, u32 colorPacked) {
         }
     }
 }
-
-} // namespace yvak::icon
+}

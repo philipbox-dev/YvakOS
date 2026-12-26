@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
 # ЫвакОС - эталонная реализация инференса .ykm на хосте.
-#
-# Зачем она нужна. Тот же самый прямой проход написан в ядре, на C++ и с SSE,
-# где нет ни отладчика, ни print. Поэтому сначала всё проверяется здесь: если
-# эта программа выдаёт связный текст, значит формат .ykm разобран правильно,
-# токенизатор совпадает, а математика верна, и ядро остаётся сверить с ней
-# число в число.
-#
-# Скорость тут никого не волнует: тензоры деквантуются кусками прямо в цикле,
-# ничего не кешируется, чтобы влезать в пару гигабайт памяти.
-#
-#   python3 tools/ykm_ref.py models/model.ykm --prompt "Привет" --tokens 40
-#   python3 tools/ykm_ref.py models/model.ykm --dump-logits 5   # для сверки с ядром
 
 import argparse
 import struct
@@ -21,9 +9,6 @@ import numpy as np
 
 YKM_F32, YKM_Q8_0, YKM_Q4_0 = 0, 1, 2
 NAME_CAP = 48
-
-
-# ======================= чтение .ykm =======================
 
 class Ykm:
     HEADER_FMT = "<4sIII" + "IIIIIIII" + "ffII" + "QQ" + "I"
@@ -104,7 +89,6 @@ class Ykm:
             out[start:stop] = w @ x
         return out
 
-
 def dequant(raw, ttype, n):
     if ttype == YKM_F32:
         return np.frombuffer(raw, dtype=np.float32, count=n)
@@ -124,9 +108,6 @@ def dequant(raw, ttype, n):
         return (np.concatenate([lo, hi], axis=1) * d).reshape(-1)
     raise AssertionError(ttype)
 
-
-# ======================= токенизатор =======================
-
 def byte_encoder():
     """Отображение байт -> символы, как в BPE уровня байтов у GPT-2/Llama-3."""
     bs = list(range(ord("!"), ord("~") + 1)) + \
@@ -140,7 +121,6 @@ def byte_encoder():
             cs.append(256 + n)
             n += 1
     return {b: chr(c) for b, c in zip(bs, cs)}
-
 
 class Tokenizer:
     def __init__(self, blob):
@@ -157,17 +137,10 @@ class Tokenizer:
         self.tokens = [strings[offsets[i]:offsets[i + 1]].decode("utf-8", "replace")
                        for i in range(n_tokens)]
         self.index = {t: i for i, t in enumerate(self.tokens)}
-        # (левый, правый) -> (ранг, результат)
         self.merges = {(int(l), int(r)): (rank, int(res))
                        for rank, (l, r, res) in enumerate(merges)}
         self.b2u = byte_encoder()
 
-    # Предварительная нарезка. Настоящая Llama-3 использует довольно злой
-    # регэксп с классами \p{L}/\p{N}; в ядре такого не написать без таблиц
-    # Юникода, поэтому здесь ровно то же упрощение, что и в ядре:
-    #   - буква это ASCII-буква или любой байт >= 0x80 (кириллица в UTF-8);
-    #   - цифры режем группами до трёх;
-    #   - знаки и пробелы собираются в свои куски, ведущий пробел липнет к слову.
     @staticmethod
     def _is_letter(ch):
         return ch.isalpha() or ord(ch) >= 0x80
@@ -220,7 +193,6 @@ class Tokenizer:
             mapped = "".join(self.b2u[b] for b in piece.encode("utf-8"))
             part = [self.index[c] for c in mapped if c in self.index]
             if len(part) != len(mapped):
-                # какой-то символ не нашёлся в словаре - пропускаем молча
                 part = [self.index[c] for c in mapped if c in self.index]
             ids.extend(self._bpe(part))
         return ids
@@ -244,20 +216,14 @@ class Tokenizer:
         raw = bytes(u2b[c] for c in s if c in u2b)
         return raw
 
-
 BOS_OVERRIDE = None
-
-
-# ======================= прямой проход =======================
 
 def rmsnorm(x, w, eps):
     ss = float(np.dot(x, x)) / x.size + eps
     return x * (1.0 / np.sqrt(ss)) * w
 
-
 def silu(x):
     return x / (1.0 + np.exp(-x))
-
 
 class Runner:
     def __init__(self, m: Ykm, ctx):
@@ -266,7 +232,6 @@ class Runner:
         kv_dim = m.n_kv_heads * m.d_head
         self.k_cache = np.zeros((m.n_layers, ctx, kv_dim), dtype=np.float32)
         self.v_cache = np.zeros((m.n_layers, ctx, kv_dim), dtype=np.float32)
-        # Частоты RoPE. Llama 3.x делит их на коэффициенты из rope_freqs.
         half = m.d_head // 2
         inv = 1.0 / (m.rope_base ** (np.arange(half, dtype=np.float64) * 2.0 / m.d_head))
         if m.has("rope_freqs.weight"):
@@ -326,7 +291,6 @@ class Runner:
         x = rmsnorm(x, m.f32("output_norm.weight"), m.rms_eps)
         return m.matvec("output.weight", x)
 
-
 def main():
     ap = argparse.ArgumentParser(description="эталонный инференс .ykm")
     ap.add_argument("model")
@@ -382,7 +346,6 @@ def main():
         logits = run.forward(nxt, pos)
         pos += 1
     print()
-
 
 if __name__ == "__main__":
     sys.exit(main())

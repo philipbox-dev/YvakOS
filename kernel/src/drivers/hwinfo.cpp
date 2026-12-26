@@ -1,21 +1,15 @@
 // ЫвакОС - реализация опроса железа.
-//
-// Осторожность здесь важнее полноты: rdmsr по несуществующему регистру - это
-// #GP и паника ядра. Поэтому НИ ОДИН MSR не читается без разрешения от CPUID,
-// а под гипервизором вся эта часть отключается целиком: QEMU про биты
-// возможностей врёт охотнее, чем железо.
+
 #include "hwinfo.hpp"
 #include "pci.hpp"
 #include "../cpu/pit.hpp"
+#include "../sched/sched.hpp"
 #include "../lib/string.h"
 
 namespace yvak::hw {
-
 using namespace yvak;
 
 namespace {
-
-// Своё сравнение строк: strcmp в ядре нет, а нужен он тут ровно дважды.
 bool sameStr(const char* a, const char* b) {
     int i = 0;
     for (; a[i] && b[i]; ++i) if (a[i] != b[i]) return false;
@@ -27,7 +21,6 @@ Live g_live{};
 Gpu  g_gpu{};
 bool g_ready = false;
 
-// Предыдущий срез счётчиков - живые значения считаются как приросты.
 u64 g_pAperf = 0, g_pMperf = 0, g_pTsc = 0;
 u64 g_pCyc = 0, g_pIns = 0, g_pBr = 0, g_pMiss = 0;
 
@@ -44,7 +37,6 @@ u64 rdtsc() {
     return ((u64)hi << 32) | lo;
 }
 
-// Вызывать ТОЛЬКО после проверки соответствующего бита CPUID.
 u64 rdmsr(u32 msr) {
     u32 lo, hi;
     asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
@@ -54,44 +46,36 @@ void wrmsr(u32 msr, u64 v) {
     asm volatile("wrmsr" :: "c"(msr), "a"((u32)v), "d"((u32)(v >> 32)));
 }
 
-// ---- MSR, которые нам нужны ----
 constexpr u32 MSR_MPERF = 0xE7, MSR_APERF = 0xE8;
-// Счётчики производительности ядра AMD (Family 15h+): по паре регистров на счётчик.
+
 constexpr u32 MSR_AMD_PERF_CTL = 0xC0010200;
 constexpr u32 MSR_AMD_PERF_CTR = 0xC0010201;
 
-// Событие для PerfEvtSel: младшие 8 бит номера, маска единиц, USR|OS|EN.
 u64 amdEvent(u32 event, u32 umask) {
     return (u64)(event & 0xFF) | ((u64)umask << 8)
-         | (1ull << 16) | (1ull << 17) | (1ull << 22)      // USR, OS, EN
-         | ((u64)((event >> 8) & 0xF) << 32);              // старшие биты номера события
+         | (1ull << 16) | (1ull << 17) | (1ull << 22)
+         | ((u64)((event >> 8) & 0xF) << 32);
 }
 
-// ---- Температура AMD Zen ----
-// Читается не MSR, а регистром SMN через окно в конфигурации PCI 0:0.0:
-// в 0x60 кладём адрес, из 0x64 забираем данные. Регистр 0x00059800 -
-// SMU::THM::THM_TCON_CUR_TMP, там сырое значение Tctl.
 constexpr u32 SMN_THM_TCON_CUR_TMP = 0x00059800;
 bool zenTemp(int& outC) {
     pci::write32(0, 0, 0, 0x60, SMN_THM_TCON_CUR_TMP);
     u32 v = pci::read32(0, 0, 0, 0x64);
     if (v == 0 || v == 0xFFFFFFFF) return false;
-    u32 raw = (v >> 21) & 0x7FF;                 // CurTmp: 11 бит, шаг 0,125 градуса
+    u32 raw = (v >> 21) & 0x7FF;
     int t = (int)(raw * 125) / 1000;
-    if (v & (1u << 19)) t -= 49;                 // выбран расширенный диапазон
-    if (t < -50 || t > 150) return false;        // явная чушь - лучше промолчать
+    if (v & (1u << 19)) t -= 49;
+    if (t < -50 || t > 150) return false;
     outC = t;
     return true;
 }
 
-// ---- Частота TSC ----
-// Меряем по PIT: он тикает от кварца и о частоте процессора ничего не знает.
 u64 measureTsc() {
     u64 hz = pit::hz() ? pit::hz() : 100;
-    u64 want = hz / 20;                          // окно ~50 мс
+    u64 want = hz / 20;
     if (!want) want = 1;
     u64 t0 = pit::ticks();
-    while (pit::ticks() == t0) asm volatile("pause");   // дождаться границы тика
+    while (pit::ticks() == t0) asm volatile("pause");
     u64 start = rdtsc(), s0 = pit::ticks();
     while (pit::ticks() - s0 < want) asm volatile("pause");
     u64 dt = rdtsc() - start;
@@ -111,7 +95,7 @@ void copyBrand() {
 void readCaches() {
     Regs e = cpuid(0x80000000);
     if (e.a >= 0x80000006) {
-        Regs c5 = cpuid(0x80000005);             // L1: размеры в КиБ прямо в старшем байте
+        Regs c5 = cpuid(0x80000005);
         g_cpu.l1d = (c5.c >> 24) & 0xFF;
         g_cpu.l1i = (c5.d >> 24) & 0xFF;
         Regs c6 = cpuid(0x80000006);
@@ -123,7 +107,7 @@ void readCaches() {
 void readTopology() {
     g_cpu.threads = (int)((cpuid(1).b >> 16) & 0xFF);
     g_cpu.cores = g_cpu.threads;
-    // Число физических ядер: у AMD - CPUID 0x80000008, у Intel - лист 4.
+
     if (sameStr(g_cpu.vendor, "AuthenticAMD") && cpuid(0x80000000).a >= 0x80000008)
         g_cpu.cores = (int)((cpuid(0x80000008).c & 0xFF) + 1);
     else if (cpuid(0).a >= 4)
@@ -134,18 +118,17 @@ void readTopology() {
 
 void setupPmu() {
     if (!g_cpu.havePmu) return;
-    // Четыре счётчика: такты, инструкции, переходы, промахи предсказания.
-    // Номера событий - из документации AMD на Family 17h/19h.
-    wrmsr(MSR_AMD_PERF_CTL + 0, amdEvent(0x76, 0x00));   // такты вне остановки
-    wrmsr(MSR_AMD_PERF_CTL + 2, amdEvent(0xC0, 0x00));   // выполненные инструкции
-    wrmsr(MSR_AMD_PERF_CTL + 4, amdEvent(0xC2, 0x00));   // выполненные переходы
-    wrmsr(MSR_AMD_PERF_CTL + 6, amdEvent(0xC3, 0x00));   // переходы, предсказанные неверно
+
+    wrmsr(MSR_AMD_PERF_CTL + 0, amdEvent(0x76, 0x00));
+    wrmsr(MSR_AMD_PERF_CTL + 2, amdEvent(0xC0, 0x00));
+    wrmsr(MSR_AMD_PERF_CTL + 4, amdEvent(0xC2, 0x00));
+    wrmsr(MSR_AMD_PERF_CTL + 6, amdEvent(0xC3, 0x00));
 }
 
 const char* pciVendorName(u16 v) {
     switch (v) {
     case 0x10DE: return "NVIDIA";
-    case 0x1002: return "AMD / ATI";
+    case 0x1002: return "AMD / ATI - уважуха";
     case 0x8086: return "Intel";
     case 0x1234: return "QEMU (эмуляция)";
     case 0x15AD: return "VMware";
@@ -155,33 +138,31 @@ const char* pciVendorName(u16 v) {
 }
 
 void probeGpu() {
-    pci::Device d = pci::find(0x03, 0x00);              // VGA-совместимый контроллер
-    if (!d.valid) d = pci::find(0x03, 0x02);            // 3D-контроллер без VGA
+    pci::Device d = pci::find(0x03, 0x00);
+    if (!d.valid) d = pci::find(0x03, 0x02);
     if (!d.valid) { g_gpu.found = false; return; }
     g_gpu.found = true;
     g_gpu.vendor = d.vendor;
     g_gpu.device = d.device;
     g_gpu.vendorName = pciVendorName(d.vendor);
-    // Размер апертуры: самый большой BAR. Определяем записью всех единиц и
-    // чтением обратно - младшие нули показывают выравнивание, то есть размер.
+
     u64 best = 0;
     for (int i = 0; i < 6; ++i) {
         u8 off = (u8)(0x10 + i * 4);
         u32 orig = pci::read32(d.bus, d.slot, d.func, off);
-        if (orig & 1) continue;                          // это порт ввода-вывода
+        if (orig & 1) continue;
         pci::write32(d.bus, d.slot, d.func, off, 0xFFFFFFFFu);
         u32 mask = pci::read32(d.bus, d.slot, d.func, off);
-        pci::write32(d.bus, d.slot, d.func, off, orig);  // вернуть как было - обязательно
+        pci::write32(d.bus, d.slot, d.func, off, orig);
         if (!mask || mask == 0xFFFFFFFFu) continue;
         u64 size = (u64)(~(mask & ~0xFu)) + 1;
         bool is64 = ((orig >> 1) & 3) == 2;
-        if (is64) ++i;                                   // старшая половина - не отдельный BAR
+        if (is64) ++i;
         if (size > best && size < (16ull << 30)) best = size;
     }
     g_gpu.vramBytes = best;
 }
-
-} // namespace
+}
 
 void init() {
     Regs r0 = cpuid(0);
@@ -211,7 +192,7 @@ void init() {
         g_cpu.sha    = r7.b & (1u << 29);
     }
 
-    if (g_cpu.hypervisor) {                       // кто именно нас крутит
+    if (g_cpu.hypervisor) {
         Regs h = cpuid(0x40000000);
         u32* hv = reinterpret_cast<u32*>(g_cpu.hvVendor);
         hv[0] = h.b; hv[1] = h.c; hv[2] = h.d;
@@ -225,13 +206,11 @@ void init() {
     readCaches();
     readTopology();
 
-    // Разрешения на MSR. Под гипервизором не лезем вовсе: биты возможностей там
-    // выставляются как попало, а расплата за ошибку - #GP и паника.
     bool amd = sameStr(g_cpu.vendor, "AuthenticAMD");
     if (!g_cpu.hypervisor) {
-        g_cpu.haveAperf = (r0.a >= 6) && (cpuid(6).c & 1u);            // интерфейс эффективной частоты
+        g_cpu.haveAperf = (r0.a >= 6) && (cpuid(6).c & 1u);
         g_cpu.havePmu   = amd && (ext.a >= 0x80000001)
-                              && (cpuid(0x80000001).c & (1u << 23));   // PerfCtrExtCore
+                              && (cpuid(0x80000001).c & (1u << 23));
         g_cpu.haveTemp  = amd && (g_cpu.family == 0x17 || g_cpu.family == 0x19);
     }
 
@@ -262,7 +241,7 @@ void sample() {
         u64 a = rdmsr(MSR_APERF), m = rdmsr(MSR_MPERF);
         u64 da = a - g_pAperf, dm = m - g_pMperf;
         g_pAperf = a; g_pMperf = m;
-        // MPERF идёт в темпе TSC, APERF - в темпе реальных тактов ядра.
+
         if (dm) {
             g_live.effHz = g_cpu.tscHz / 1000 * da / dm * 1000;
             g_live.loadPct = (u32)(dm * 100 / dTsc);
@@ -281,7 +260,7 @@ void sample() {
         g_live.dMiss   = m - g_pMiss; g_pMiss = m;
         g_live.ipcX100 = g_live.dCycles ? (u32)(g_live.dInstr * 100 / g_live.dCycles) : 0;
         g_live.missPer1000 = g_live.dBranch ? (u32)(g_live.dMiss * 1000 / g_live.dBranch) : 0;
-        // Такты вне остановки к общему времени - это и есть занятость ядра.
+
         if (!g_cpu.haveAperf) {
             g_live.loadPct = (u32)(g_live.dCycles * 100 / dTsc);
             if (g_live.loadPct > 100) g_live.loadPct = 100;
@@ -294,8 +273,21 @@ void sample() {
     }
 }
 
+int loadNow() {
+    static u64 lastTick = 0;
+    static int last = 0;
+    static sched::LoadProbe probe;
+    u64 now = pit::ticks();
+    if (lastTick && now - lastTick < pit::hz() / 2) return last;
+    lastTick = now;
+    sample();
+    int byTicks = sched::loadPct(probe);
+    // Счётчики процессора точнее тиков, но в QEMU без KVM их нет вовсе.
+    last = (g_cpu.haveAperf || g_cpu.havePmu) ? (int)g_live.loadPct : byTicks;
+    return last;
+}
+
 const Cpu&  cpu()  { return g_cpu; }
 const Live& live() { return g_live; }
 const Gpu&  gpu()  { return g_gpu; }
-
-} // namespace yvak::hw
+}

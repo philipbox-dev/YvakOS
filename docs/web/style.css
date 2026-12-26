@@ -1,0 +1,174 @@
+/* Оформление документации ЫвакОС: те же бумага, чернила и жёсткие тени,
+   что и в самой системе. */
+:root {
+  --paper: #EFE6D3;
+  --card: #FBF7EE;
+  --ink: #161B26;
+  --dim: #4F5766;
+  --faint: #8C8F98;
+  --red: #E04A33;
+  --gold: #F2B229;
+  --blue: #3D6FE0;
+  --teal: #22AFC4;
+  --navy: #24334D;
+  --line: #161B26;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+header {
+  background: var(--navy);
+  color: var(--card);
+  border-bottom: 4px solid var(--ink);
+  padding: 14px 28px;
+}
+
+header .logo {
+  display: inline-block;
+  background: var(--gold);
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  padding: 2px 12px;
+  font-weight: 800;
+  font-size: 22px;
+  margin-right: 14px;
+}
+
+header .name { font-size: 18px; font-weight: 700; }
+header .ver { float: right; font-size: 14px; opacity: 0.75; padding-top: 8px; }
+
+nav.top {
+  background: var(--card);
+  border-bottom: 3px solid var(--ink);
+  padding: 10px 28px;
+}
+
+nav.top a {
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 600;
+  margin-right: 20px;
+  border-bottom: 2px solid transparent;
+}
+
+nav.top a:hover { border-bottom: 2px solid var(--red); }
+nav.top a.here { color: var(--red); border-bottom: 2px solid var(--red); }
+
+main { max-width: 980px; margin: 0 auto; padding: 28px 24px 80px; }
+
+h1 { font-size: 34px; margin: 10px 0 6px; }
+h2 {
+  font-size: 24px;
+  margin: 34px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 3px solid var(--ink);
+}
+h3 { font-size: 18px; margin: 22px 0 8px; }
+
+p.lead { font-size: 18px; color: var(--dim); margin-top: 0; }
+
+.card {
+  background: var(--card);
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: 7px 7px 0 var(--ink);
+  padding: 18px 22px;
+  margin: 20px 0 28px;
+}
+
+.cards { display: flex; flex-wrap: wrap; gap: 20px; }
+.cards .card { flex: 1 1 280px; margin: 0; }
+.cards .card h3 { margin-top: 0; }
+.cards .card a { color: var(--red); font-weight: 700; text-decoration: none; }
+
+.tag {
+  display: inline-block;
+  background: var(--gold);
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  margin-right: 6px;
+}
+
+.tag.blue { background: var(--blue); color: var(--card); }
+.tag.teal { background: var(--teal); }
+.tag.red { background: var(--red); color: var(--card); }
+
+pre {
+  background: var(--navy);
+  color: #E9DFC9;
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+code {
+  background: #E6DCC6;
+  border: 1px solid #C9BFA8;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  font-size: 14px;
+}
+
+pre code { background: none; border: none; padding: 0; color: inherit; font-size: 14px; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  background: var(--card);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+}
+
+th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #C9BFA8; }
+th { background: var(--gold); font-weight: 700; border-bottom: 3px solid var(--ink); }
+tr:last-child td { border-bottom: none; }
+
+ul, ol { padding-left: 24px; }
+li { margin: 5px 0; }
+
+.note {
+  background: #FDF3D7;
+  border: 3px solid var(--ink);
+  border-left: 10px solid var(--gold);
+  border-radius: 10px;
+  padding: 12px 18px;
+  margin: 18px 0;
+}
+
+.warn { border-left-color: var(--red); background: #FBE4DF; }
+
+footer {
+  border-top: 3px solid var(--ink);
+  background: var(--card);
+  padding: 18px 28px;
+  color: var(--dim);
+  font-size: 14px;
+}
+
+a { color: var(--red); }
+
+@media print {
+  header, nav.top, footer { background: none; color: var(--ink); }
+  .card { box-shadow: none; page-break-inside: avoid; }
+  pre { background: #EEE9DC; color: var(--ink); }
+  main { max-width: none; }
+}

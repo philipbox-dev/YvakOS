@@ -1,15 +1,9 @@
 // ЫвакОС - чтение .ykm и горячие циклы скалярного произведения.
-//
-// Здесь живёт почти всё время работы модели: на каждый токен приходится около
-// полутора миллиардов умножений, и все они проходят через dotRow(). Поэтому
-// векторизация написана руками, через расширения компилятора (не intrinsics -
-// в freestanding-сборке заголовков SSE может просто не оказаться).
+
 #include "ykm.hpp"
 
 namespace yvak::ai {
-
 namespace {
-
 typedef float v4f __attribute__((vector_size(16)));
 typedef signed char v16i8 __attribute__((vector_size(16)));
 typedef unsigned char v16u8 __attribute__((vector_size(16)));
@@ -17,10 +11,6 @@ typedef int v4i32 __attribute__((vector_size(16)));
 
 inline v4f loadu(const float* p) { v4f r; __builtin_memcpy(&r, p, sizeof(r)); return r; }
 
-// Четыре байта из вектора -> четыре float. Ключевая мелочь всего инференса:
-// если писать это поэлементно, компилятор ставит по одной cvtsi2ss на значение,
-// и скалярное произведение упирается в преобразования, а не в память. Через
-// расширение векторов получается распаковка целиком в регистрах.
 template <int A, int B, int C, int D>
 inline v4f cvt4(v16i8 q) {
     return __builtin_convertvector(
@@ -32,7 +22,6 @@ inline float hsum(v4f v) { return v[0] + v[1] + v[2] + v[3]; }
 inline v4f zero4() { return v4f{0.0f, 0.0f, 0.0f, 0.0f}; }
 inline v4f splat(float x) { return v4f{x, x, x, x}; }
 
-// half -> float. Аппаратный F16C есть не везде, поэтому битами.
 inline float f16(u16 h) {
     union { u32 u; float f; } v;
     u32 sign = static_cast<u32>(h >> 15) << 31;
@@ -40,7 +29,7 @@ inline float f16(u16 h) {
     u32 man = h & 0x3FF;
     if (exp == 0) {
         if (man == 0) { v.u = sign; return v.f; }
-        int e = -1;                       // денормализованное: нормализуем вручную
+        int e = -1;
         u32 m = man;
         do { m <<= 1; ++e; } while (!(m & 0x400));
         v.u = sign | (static_cast<u32>(127 - 15 - e) << 23) | ((m & 0x3FF) << 13);
@@ -70,8 +59,7 @@ u64 rowBytes(u32 type, u32 rowLen) {
         default:     return static_cast<u64>(rowLen) * 4;
     }
 }
-
-} // namespace
+}
 
 bool Model::open(const u8* blob, u64 size) {
     m_base = blob; m_size = size; m_hdr = nullptr; m_error = "";
@@ -97,7 +85,7 @@ Tensor Model::find(const char* name) const {
     for (u32 i = 0; i < m_hdr->nTensors; ++i) {
         const Entry& e = m_table[i];
         if (!nameEq(e.name, name)) continue;
-        if (e.offset + e.size > m_size) return t;         // битая запись - как будто нет
+        if (e.offset + e.size > m_size) return t;
         t.data = m_base + e.offset;
         t.type = e.type;
         t.rowLen = static_cast<u32>(e.dims[0]);
@@ -138,7 +126,7 @@ void dequantRow(const Tensor& t, u32 row, float* out) {
         }
         return;
     }
-    for (u32 b = 0; b < n / 32; ++b, p += 18) {            // T_Q4_0
+    for (u32 b = 0; b < n / 32; ++b, p += 18) {
         const float d = f16(rd16(p));
         const u8* q = p + 2;
         for (int j = 0; j < 16; ++j) {
@@ -148,11 +136,6 @@ void dequantRow(const Tensor& t, u32 row, float* out) {
     }
 }
 
-// Скалярное произведение одной строки тензора на плотный вектор.
-//
-// Строка разбита на блоки по 32 значения, у каждого своя шкала. Внутри блока
-// сначала копится целочисленно-вещественная сумма, и только один раз на блок
-// умножается на шкалу - так на 32 умножения приходится одно лишнее.
 float dotRow(const Tensor& t, u32 row, const float* x) {
     const u8* p = t.data + rowBytes(t.type, t.rowLen) * row;
     const u32 nb = t.rowLen / 32;
@@ -176,7 +159,7 @@ float dotRow(const Tensor& t, u32 row, const float* x) {
             const float d = f16(rd16(p));
             const float* xb = x + b * 32;
             v4f acc = zero4();
-            for (int half = 0; half < 2; ++half) {           // блок из 32 - это 2 по 16
+            for (int half = 0; half < 2; ++half) {
                 const v16i8 q = load16(p + 2 + half * 16);
                 const float* xh = xb + half * 16;
                 acc += cvt4< 0,  1,  2,  3>(q) * loadu(xh + 0);
@@ -189,7 +172,6 @@ float dotRow(const Tensor& t, u32 row, const float* x) {
         return hsum(total);
     }
 
-    // T_Q4_0: младшие тетрады это первые 16 значений блока, старшие - вторые 16.
     v4f total = zero4();
     const v16u8 mask = v16u8{} + static_cast<unsigned char>(0x0F);
     const v16i8 bias = v16i8{} + static_cast<signed char>(8);
@@ -199,8 +181,7 @@ float dotRow(const Tensor& t, u32 row, const float* x) {
 
         v16u8 packed;
         __builtin_memcpy(&packed, p + 2, sizeof(packed));
-        // Тетрады дают значения 0..15, поэтому переход к знаковым байтам
-        // поэлементным преобразованием точен и в код ничего не добавляет.
+
         const v16i8 lo = __builtin_convertvector(packed & mask, v16i8) - bias;
         const v16i8 hi = __builtin_convertvector(packed >> 4, v16i8) - bias;
 
@@ -221,5 +202,4 @@ float dotRow(const Tensor& t, u32 row, const float* x) {
 void matvec(const Tensor& t, const float* x, float* y) {
     for (u32 r = 0; r < t.nRows; ++r) y[r] = dotRow(t, r, x);
 }
-
-} // namespace yvak::ai
+}

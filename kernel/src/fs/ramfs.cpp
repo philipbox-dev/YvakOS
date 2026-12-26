@@ -1,16 +1,35 @@
-// ЫвакОС - реализация RAMFS.
+// ЫвакОС - реализация файловой системы (дерево в ОЗУ + снимки на диске).
+#include "../version.hpp"
 #include "ramfs.hpp"
+#include "filename.hpp"
+#include "../drivers/rtc.hpp"
 #include "../mem/heap.hpp"
 #include "../drivers/blk.hpp"
+#include "../drivers/rtc.hpp"
+#include "../cpu/pit.hpp"
 #include "../lib/string.h"
+#include "../lib/klog.hpp"
+#include "../sched/sched.hpp"
+#include "procfs.hpp"
+#include "writeback.hpp"
 
 namespace yvak::fs {
-
+Mutex g_treeLock;
+Mutex& treeLock() { return g_treeLock; }
 using yvak::u64;
 
 namespace {
-
 Node* g_root = nullptr;
+u64 g_seq = 1;
+bool g_quiet = false;
+u64 g_savedSeq = 0;
+u64 g_lastChangeMs = 0;
+u64 g_lastSaveMs = 0;
+bool g_lastSaveOk = true;
+bool g_loading = false;
+int g_creator = -1;
+
+u64 msNow() { u64 hz = pit::hz() ? pit::hz() : 1000; return pit::ticks() * 1000 / hz; }
 
 int strcmpz(const char* a, const char* b) {
     while (*a && (*a == *b)) { ++a; ++b; }
@@ -23,38 +42,167 @@ void strcpyz(char* dst, const char* src, u64 max) {
     dst[i] = 0;
 }
 
+void bump() {
+    if (g_loading) return;
+    if (g_quiet) return;
+    ++g_seq;
+    g_lastChangeMs = msNow();
+}
+
 Node* newNode(const char* name, bool isDir, Node* parent) {
     auto* n = static_cast<Node*>(heap::kmalloc(sizeof(Node)));
     if (!n) return nullptr;
     strcpyz(n->name, name, NAME_MAX + 1);
     n->isDir = isDir;
+    n->flags = 0;
     n->parent = parent;
     n->firstChild = nullptr;
     n->nextSibling = nullptr;
     n->data = nullptr;
     n->size = 0;
     n->cap = 0;
-    if (parent) {                       // добавить в список потомков
-        n->nextSibling = parent->firstChild;
-        parent->firstChild = n;
+    n->mtime = n->ctime = nowStamp();
+    n->ext = nullptr;
+    n->mode = isDir ? 0755 : 0644;
+    n->uid = n->gid = UID_ROOT;
+    if (parent) {
+        n->uid = parent->uid; n->gid = parent->gid;
+        if (parent->mode & M_STICKY) n->uid = n->gid = UID_USER;
     }
+    if (g_creator >= 0) n->uid = n->gid = (u16)g_creator;
+    if (parent) {
+        if (!parent->firstChild) parent->firstChild = n;
+        else {
+            Node* c = parent->firstChild;
+            while (c->nextSibling) c = c->nextSibling;
+            c->nextSibling = n;
+        }
+        parent->mtime = n->mtime;
+    }
+    if (!parent || !(parent->flags & NF_VOLATILE)) bump();
     return n;
 }
 
-} // namespace
+void unlink(Node* node) {
+    Node* p = node->parent;
+    if (!p) return;
+    if (p->firstChild == node) p->firstChild = node->nextSibling;
+    else for (Node* s = p->firstChild; s; s = s->nextSibling)
+             if (s->nextSibling == node) { s->nextSibling = node->nextSibling; break; }
+    node->nextSibling = nullptr;
+    node->parent = nullptr;
+}
+
+void link(Node* node, Node* parent) {
+    node->parent = parent;
+    node->nextSibling = nullptr;
+    if (!parent->firstChild) parent->firstChild = node;
+    else {
+        Node* c = parent->firstChild;
+        while (c->nextSibling) c = c->nextSibling;
+        c->nextSibling = node;
+    }
+}
+}
+
+u32 nowStamp() { return (u32)rtc::epoch(); }
+
+Node* attachNode(Node* parent, const char* name, bool isDir) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    bool l = g_loading; g_loading = true;
+    Node* n = newNode(name, isDir, parent);
+    g_loading = l;
+    return n;
+}
+void detachNode(Node* n) { unlink(n); bump(); }
+u64 changeSeq() { return g_seq; }
+void setQuiet(bool on) { g_quiet = on; }
+// Тома и /tmp в снимок не входят: их запись снимок не будит. Иначе журнал пишет строку на
+// флешку, снимок сохраняется, пишет строку "снимок: запись" - и так каждые 3 с, весь день.
+void touch(Node* n) {
+    if (!n) { bump(); return; }
+    n->mtime = nowStamp();
+    if (!(n->flags & NF_VOLATILE)) bump();
+}
 
 Node* root() { return g_root; }
 
-void installSystemFiles();   // определена ниже (идемпотентно дописывает системные файлы)
+void installSystemFiles();
+
+void setCreator(int uid) { g_creator = uid; }
+int creator() { return g_creator; }
+
+namespace {
+bool inGroup(u16 uid, u16 gid) {
+    if (uid == gid) return true;
+    return uid == UID_USER && (gid == 27 || gid == 29 || gid == 44 || gid == 100);
+}
+}
+
+bool permits(Node* n, u16 uid, int bits) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!n) return false;
+    u16 m = n->mode;
+    if (uid == UID_ROOT) return !(bits & M_X) || n->isDir || (m & 0111);
+    int sh = uid == n->uid ? 6 : inGroup(uid, n->gid) ? 3 : 0;
+    return ((m >> sh) & bits) == bits;
+}
+
+bool canCreateIn(Node* dir, u16 uid) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    return dir && dir->isDir && !readOnly(dir) && !(dir->flags & NF_VIRTUAL) && permits(dir, uid, M_W | M_X);
+}
+
+bool canChange(Node* n, u16 uid) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!n || n == g_root || !n->parent || readOnly(n) || (n->flags & NF_VIRTUAL)) return false;
+    Node* p = n->parent;
+    if (!permits(p, uid, M_W | M_X)) return false;
+    return !(p->mode & M_STICKY) || uid == UID_ROOT || uid == n->uid || uid == p->uid;
+}
+
+bool canWrite(Node* f, u16 uid) { return f && !readOnly(f) && permits(f, uid, M_W); }
+
+void modeString(Node* n, char o[11]) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    u16 m = n->mode;
+    o[0] = n->isDir ? 'd' : (m & M_TYPE) == M_CHR ? 'c' : (m & M_TYPE) == M_BLK ? 'b' : '-';
+    const char* rwx = "rwxrwxrwx";
+    for (int i = 0; i < 9; ++i) o[1 + i] = (m >> (8 - i)) & 1 ? rwx[i] : '-';
+    if (m & M_STICKY) o[9] = (m & 1) ? 't' : 'T';
+    if (m & 04000) o[3] = (m & 0100) ? 's' : 'S';
+    if (m & 02000) o[6] = (m & 010) ? 's' : 'S';
+    o[10] = 0;
+}
+
+void chownTree(Node* n, u16 uid, u16 gid) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!n) return;
+    n->uid = uid; n->gid = gid;
+    for (Node* c = n->firstChild; c; c = c->nextSibling) chownTree(c, uid, gid);
+    bump();
+}
 
 Node* find(Node* dir, const char* name) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (!dir || !dir->isDir) return nullptr;
+    if (dir->flags & NF_VIRTUAL) procfs::lookup(dir, name);
+    if (dir->ext) list(dir);
     for (Node* c = dir->firstChild; c; c = c->nextSibling)
         if (strcmpz(c->name, name) == 0) return c;
     return nullptr;
 }
 
 Node* resolve(const char* path, Node* cwd) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    Node* n = lookup(path, cwd);
+    if (n && n->ext && !n->isDir && !n->data && sizeOf(n) <= (16ull << 20)) load(n);
+    return n;
+}
+
+Node* lookup(const char* path, Node* cwd) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!path) return nullptr;
     Node* cur = (path[0] == '/') ? g_root : (cwd ? cwd : g_root);
     char token[NAME_MAX + 1];
     u64 ti = 0;
@@ -78,61 +226,264 @@ Node* resolve(const char* path, Node* cwd) {
     return cur;
 }
 
+bool validName(const char* name) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!name || !name[0]) return false;
+    if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) return false;
+    int n = 0;
+    for (const char* p = name; *p; ++p, ++n) if (*p == '/' || (u8)*p < 32) return false;
+    return n <= NAME_MAX;
+}
+
 Node* mkdir(Node* dir, const char* name) {
-    if (!dir || !dir->isDir || find(dir, name)) return nullptr;
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!dir || !dir->isDir || readOnly(dir) || (dir->flags & NF_VIRTUAL) || !validName(name) || find(dir, name)) return nullptr;
+    if (dir->flags & NF_EXTERNAL) return extCreate(dir, name, true);
     return newNode(name, true, dir);
 }
 
+Node* mkdirs(const char* path) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    Node* cur = g_root;
+    char token[NAME_MAX + 1];
+    int ti = 0;
+    for (const char* p = path;; ++p) {
+        if (*p == '/' || *p == 0) {
+            if (ti) {
+                token[ti] = 0; ti = 0;
+                Node* nx = find(cur, token);
+                if (!nx) nx = mkdir(cur, token);
+                if (!nx || !nx->isDir) return nullptr;
+                cur = nx;
+            }
+            if (*p == 0) break;
+        } else if (ti < NAME_MAX) token[ti++] = *p;
+    }
+    return cur;
+}
+
 Node* createFile(Node* dir, const char* name) {
-    if (!dir || !dir->isDir) return nullptr;
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!dir || !dir->isDir || readOnly(dir) || !validName(name)) return nullptr;
     Node* ex = find(dir, name);
     if (ex) return ex->isDir ? nullptr : ex;
+    if (dir->flags & NF_VIRTUAL) return nullptr;
+    if (dir->flags & NF_EXTERNAL) return extCreate(dir, name, false);
     return newNode(name, false, dir);
 }
 
 bool write(Node* file, const char* data, u64 len, bool append) {
-    if (!file || file->isDir) return false;
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!file || file->isDir || readOnly(file)) return false;
+    if (file->flags & NF_VIRTUAL) return procfs::write(file, data, len);
+    if (file->flags & NF_EXTERNAL) return extWrite(file, data, len, append);
     u64 newSize = append ? file->size + len : len;
-    if (newSize > file->cap) {
-        u64 cap = newSize + 64;
+    if (newSize > file->cap || (!append && file->cap > 4096 && newSize < file->cap / 4)) {
+        u64 cap = newSize + newSize / 8 + 64;
         char* buf = static_cast<char*>(heap::kmalloc(cap));
         if (!buf) return false;
         if (append && file->data) memcpy(buf, file->data, file->size);
-        if (file->data) heap::kfree(file->data);
+        if (file->data && !(file->flags & NF_BORROWED)) heap::kfree(file->data);
+        file->flags &= (u8)~NF_BORROWED;
         file->data = buf;
         file->cap = cap;
     }
     u64 off = append ? file->size : 0;
-    memcpy(file->data + off, data, len);
+    if (len) memcpy(file->data + off, data, len);
     file->size = newSize;
+    file->mtime = nowStamp();
+    bump();
     return true;
+}
+
+bool borrow(Node* file, const char* data, u64 len) {
+    MutexGuard fsLock_(treeLock());
+    if (!file || file->isDir || (file->flags & (NF_VIRTUAL | NF_EXTERNAL))) return false;
+    if (file->data && !(file->flags & NF_BORROWED)) heap::kfree(file->data);
+    file->data = const_cast<char*>(data);
+    file->size = len;
+    file->cap = 0;          // ноль: любая запись пойдёт через новую копию
+    file->flags |= NF_BORROWED;
+    file->mtime = nowStamp();
+    bump();
+    return true;
+}
+
+Node* writePath(const char* path, const char* data, u64 len) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    int n = (int)strlen(path), slash = -1;
+    for (int i = 0; i < n; ++i) if (path[i] == '/') slash = i;
+    Node* dir = g_root;
+    if (slash > 0) {
+        char d[256];
+        int k = slash < 255 ? slash : 255;
+        memcpy(d, path, (u64)k); d[k] = 0;
+        dir = mkdirs(d);
+    }
+    if (!dir) return nullptr;
+    Node* f = createFile(dir, path + slash + 1);
+    if (!f) return nullptr;
+    return write(f, data, len, false) ? f : nullptr;
+}
+
+void freeTree(Node* n) {
+    Node* c = n->firstChild;
+    while (c) { Node* nx = c->nextSibling; freeTree(c); c = nx; }
+    if (n->data && !(n->flags & NF_BORROWED)) heap::kfree(n->data);
+    if (n->ext) { forgetWrites(n); heap::kfree(n->ext); }
+    heap::kfree(n);
 }
 
 bool remove(Node* node) {
-    if (!node || node == g_root) return false;
-    // Рекурсивно удалить потомков.
-    Node* c = node->firstChild;
-    while (c) { Node* nx = c->nextSibling; remove(c); c = nx; }
-    // Отцепить от родителя.
-    Node* p = node->parent;
-    if (p) {
-        if (p->firstChild == node) p->firstChild = node->nextSibling;
-        else for (Node* s = p->firstChild; s; s = s->nextSibling)
-                 if (s->nextSibling == node) { s->nextSibling = node->nextSibling; break; }
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!node || node == g_root || readOnly(node) || (node->flags & NF_VIRTUAL)) return false;
+    if (node->flags & NF_EXTERNAL) {
+        if ((node->flags & NF_MOUNT) || !extRemove(node)) return false;
+        if (node->parent) { node->parent->mtime = nowStamp(); unlink(node); }
+        freeTree(node);
+        bump();
+        return true;
     }
-    if (node->data) heap::kfree(node->data);
+    Node* c = node->firstChild;
+    while (c) { Node* nx = c->nextSibling; c->parent = nullptr; remove(c); c = nx; }
+    if (node->parent) { node->parent->mtime = nowStamp(); unlink(node); }
+    if (node->data && !(node->flags & NF_BORROWED)) heap::kfree(node->data);
     heap::kfree(node);
+    bump();
     return true;
 }
 
-void pathOf(Node* node, char* buf, u64 bufSize) {
-    if (!node || node == g_root) { strcpyz(buf, "/", bufSize); return; }
-    // Собрать путь, проходя к корню (через стек имён).
-    const char* parts[32];
+bool rename(Node* node, const char* newName) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!node || node == g_root || readOnly(node) || (node->flags & NF_VIRTUAL) || !validName(newName)) return false;
+    Node* ex = find(node->parent, newName);
+    if (ex && ex != node) return false;
+    if ((node->flags & NF_EXTERNAL) && !extRename(node, newName)) return false;
+    strcpyz(node->name, newName, NAME_MAX + 1);
+    node->mtime = nowStamp();
+    bump();
+    return true;
+}
+
+bool isAncestor(Node* a, Node* n) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    for (Node* p = n; p; p = p->parent) if (p == a) return true;
+    return false;
+}
+
+bool move(Node* node, Node* np) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!node || !np || !np->isDir || node == g_root || readOnly(node) || readOnly(np)) return false;
+    if ((node->flags | np->flags) & NF_VIRTUAL) return false;
+    if (node->parent == np) return true;
+    if (isAncestor(node, np)) return false;
+    if (find(np, node->name)) return false;
+    if (node->flags & NF_MOUNT) return false;
+    if (!sameStore(node, np)) {
+        Node* c = copy(node, np, nullptr);
+        if (!c) return false;
+        return remove(node);
+    }
+    if ((node->flags & NF_EXTERNAL) && !extMove(node, np)) return false;
+    unlink(node);
+    link(node, np);
+    np->mtime = nowStamp();
+    bump();
+    return true;
+}
+
+Node* copy(Node* node, Node* dst, const char* newName) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!node || !dst || !dst->isDir) return nullptr;
+    if (node->isDir && isAncestor(node, dst)) return nullptr;
+    const char* nm = newName ? newName : node->name;
+    if (find(dst, nm)) return nullptr;
+    Node* c = node->isDir ? mkdir(dst, nm) : createFile(dst, nm);
+    if (!c) return nullptr;
+    c->flags = (c->flags & (NF_VOLATILE | NF_EXTERNAL)) | (node->flags & ~(NF_VOLATILE | NF_EXTERNAL | NF_MOUNT | NF_GONE | NF_VIRTUAL | NF_BORROWED));
+    if (!(c->flags & NF_EXTERNAL)) c->mode = (u16)((c->mode & ~0777) | (node->mode & 0777));
+    bool toDisk = c->flags & NF_EXTERNAL;
+    if (!node->isDir) {
+        if (node->ext && !node->data) {
+            u64 sz = sizeOf(node);
+            if (toDisk && sz > (1u << 20)) {
+                if (!extWriteFrom(c, node, sz)) { remove(c); return nullptr; }
+                return c;
+            }
+            char* buf = sz ? static_cast<char*>(heap::kmalloc(sz)) : nullptr;
+            if (sz && (!buf || readAt(node, 0, buf, sz) != (i64)sz)) { if (buf) heap::kfree(buf); remove(c); return nullptr; }
+            if (toDisk) {
+                bool ok = write(c, buf ? buf : "", sz, false);
+                if (buf) heap::kfree(buf);
+                if (!ok) { remove(c); return nullptr; }
+                return c;
+            }
+            if (buf) { c->data = buf; c->size = c->cap = sz; }
+            c->mtime = node->mtime;
+            bump();
+            return c;
+        }
+        if (!write(c, node->data ? node->data : "", node->size, false) && toDisk) { remove(c); return nullptr; }
+        return c;
+    }
+    if (node->ext) list(node);
+    for (Node* ch = node->firstChild; ch; ch = ch->nextSibling)
+        if (!copy(ch, c, nullptr)) { remove(c); return nullptr; }   // неполная копия хуже отказа: move() стёр бы исходник
+    return c;
+}
+
+void uniqueName(Node* dir, const char* base, const char* ext, char* out, int cap) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    // Без отдельного расширения номер вставал в самый конец: "video.mp4 (2)" уже не видео.
+    int stem = ext ? nameLength(base) : extensionAt(base);
+    if (!ext) ext = base + stem;
+    auto build = [&](int n) {
+        int k = 0;
+        for (int i = 0; i < stem && k < cap - 16; ++i) out[k++] = base[i];
+        if (n > 1) {
+            out[k++] = ' '; out[k++] = '(';
+            char t[8]; int tk = 0; int v = n;
+            while (v) { t[tk++] = (char)('0' + v % 10); v /= 10; }
+            while (tk) out[k++] = t[--tk];
+            out[k++] = ')';
+        }
+        if (ext) for (const char* p = ext; *p && k < cap - 1; ++p) out[k++] = *p;
+        out[k] = 0;
+    };
+    for (int n = 1; n < 1000; ++n) {
+        build(n);
+        if (!find(dir, out)) return;
+    }
+}
+
+void downloadName(Node* dir, const char* name, char* out, int cap) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    char first[NAME_MAX + 1];
+    if (wantsDateInName(name)) {
+        const rtc::DateTime t = rtc::local();
+        stampedName(first, sizeof first, name, t.year, t.month, t.day, t.hour, t.minute);
+    } else {
+        fitName(first, sizeof first, name);
+    }
+    fitName(out, cap, first);
+    for (int n = 1; n < 1000 && find(dir, out); ++n) numberedName(out, cap, first, n);
+}
+
+int childCount(Node* dir) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     int n = 0;
-    for (Node* c = node; c && c != g_root && n < 32; c = c->parent) parts[n++] = c->name;
+    if (dir) list(dir);
+    if (dir) for (Node* c = dir->firstChild; c; c = c->nextSibling) ++n;
+    return n;
+}
+
+void pathOf(Node* node, char* buf, u64 bufSize) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!node || node == g_root) { strcpyz(buf, "/", bufSize); return; }
+    const char* parts[48];
+    int n = 0;
+    for (Node* c = node; c && c != g_root && n < 48; c = c->parent) parts[n++] = c->name;
     u64 pos = 0;
-    if (n == 0) { strcpyz(buf, "/", bufSize); return; }
     for (int i = n - 1; i >= 0; --i) {
         if (pos < bufSize - 1) buf[pos++] = '/';
         for (const char* s = parts[i]; *s && pos < bufSize - 1; ++s) buf[pos++] = *s;
@@ -140,25 +491,24 @@ void pathOf(Node* node, char* buf, u64 bufSize) {
     buf[pos] = 0;
 }
 
-// ---- Постоянное хранилище ----
 namespace {
-
-constexpr u64 MAX_DATA = 1024 * 1024;    // 1 МиБ образа ФС (буфер в ОЗУ)
-
 u8* g_buf = nullptr;
 u64 g_pos = 0, g_cap = 0;
 bool g_fail = false;
 
-// Границы примонтированного раздела YVAK (LBA). Суперблок - в g_baseLba,
-// данные - начиная с g_baseLba+1. Пока не смонтировано - работаем от 0.
 u64  g_baseLba = 0;
-u64  g_partSectors = 0;   // сколько секторов доступно в разделе (0 = не ограничено)
+u64  g_partSectors = 0;
 bool g_mounted = false;
+int  g_curSlot = -1;
+u64  g_curGen = 0;
 
 void putB(u8 v)   { if (g_pos < g_cap) g_buf[g_pos] = v; else g_fail = true; ++g_pos; }
 u8   getB()       { return (g_pos < g_cap) ? g_buf[g_pos++] : (g_fail = true, (u8)0); }
 void putU32(u32 v){ putB(v); putB(v >> 8); putB(v >> 16); putB(v >> 24); }
 u32  getU32()     { u32 v = getB(); v |= (u32)getB() << 8; v |= (u32)getB() << 16; v |= (u32)getB() << 24; return v; }
+void putU16(u16 v){ putB((u8)v); putB((u8)(v >> 8)); }
+u16  getU16()     { u16 v = getB(); return (u16)(v | (u16)getB() << 8); }
+void putMeta(Node* c) { putB(c->flags); putU16(c->mode); putU16(c->uid); putU16(c->gid); putU32(c->mtime); putU32(c->ctime); }
 
 void putName(const char* n) {
     u8 l = 0; while (n[l]) ++l;
@@ -168,19 +518,21 @@ void putName(const char* n) {
 
 void serDir(Node* dir) {
     for (Node* c = dir->firstChild; c; c = c->nextSibling) {
-        if (c->isDir) { putB(2); putName(c->name); serDir(c); }
-        else if (c->size > 100000) {
-            // Крупные файлы (картинки/фото/обои) НЕ сохраняем - они грузятся
-            // модулями Limine при каждой загрузке (иначе переполнят образ ФС).
+        if (c->flags & NF_VOLATILE) continue;
+        if (c->isDir) {
+            putB(2); putName(c->name); putMeta(c);
+            serDir(c);
         } else {
-            putB(1); putName(c->name); putU32((u32)c->size);
-            for (u64 i = 0; i < c->size; ++i) putB((u8)c->data[i]);
+            putB(1); putName(c->name); putMeta(c);
+            putU32((u32)c->size);
+            if (g_pos + c->size <= g_cap) { memcpy(g_buf + g_pos, c->data, c->size); g_pos += c->size; }
+            else { g_fail = true; g_pos += c->size; }
         }
     }
-    putB(0);   // конец списка потомков
+    putB(0);
 }
 
-void deserDir(Node* parent) {
+void deserDir(Node* parent, int version) {
     for (;;) {
         u8 t = getB();
         if (g_fail || t == 0) return;
@@ -189,132 +541,533 @@ void deserDir(Node* parent) {
         if (l > NAME_MAX) l = NAME_MAX;
         for (u8 i = 0; i < l; ++i) name[i] = (char)getB();
         name[l] = 0;
+        u8 flags = 0; u32 mt = 0, ct = 0;
+        u16 mode = 0, uid = 0, gid = 0;
+        if (version >= 2) flags = getB();
+        if (version >= 3) { mode = getU16(); uid = getU16(); gid = getU16(); }
+        if (version >= 2) { mt = getU32(); ct = getU32(); }
+        auto meta = [&](Node* n) { if (version >= 3) { n->mode = mode; n->uid = uid; n->gid = gid; } };
         if (t == 2) {
-            Node* d = mkdir(parent, name);
-            if (d) deserDir(d); else return;
+            Node* d = find(parent, name);
+            if (!d) d = mkdir(parent, name);
+            if (!d || !d->isDir) return;
+            d->flags = flags;
+            meta(d);
+            deserDir(d, version);
+            if (version >= 2) { d->mtime = mt; d->ctime = ct; }
         } else if (t == 1) {
             u32 sz = getU32();
             Node* f = createFile(parent, name);
             if (g_pos + sz <= g_cap && f) write(f, reinterpret_cast<char*>(g_buf + g_pos), sz, false);
             g_pos += sz;
+            if (f) { f->flags = flags; meta(f); if (version >= 2) { f->mtime = mt; f->ctime = ct; } }
         } else return;
     }
 }
 
-} // namespace
-
-bool diskPresent() { return blk::present(); }
-
-bool saveToDisk() {
-    if (!blk::present()) return false;
-    if (!g_mounted) return false;   // без раздела YVAK писать некуда (не трогаем LBA 0)
-    // Пишем только внутрь собственного раздела YVAK (g_baseLba), поэтому старой
-    // защиты "чужого диска" больше не нужно - за границы ESP/загрузчика не лезем.
-
-    u8* buf = static_cast<u8*>(heap::kmalloc(MAX_DATA + 512));
-    if (!buf) return false;
-    g_buf = buf; g_pos = 0; g_cap = MAX_DATA; g_fail = false;
-    serDir(g_root);
-    if (g_fail) { heap::kfree(buf); return false; }   // не влезло
-    u64 len = g_pos;
-
-    u64 sectors = (len + 511) / 512;
-    // Не выходим за пределы раздела (суперблок + данные).
-    if (g_partSectors && (1 + sectors) > g_partSectors) { heap::kfree(buf); return false; }
-
-    u8 sb[512];
-    for (int i = 0; i < 512; ++i) sb[i] = 0;
-    sb[0] = 'Y'; sb[1] = 'V'; sb[2] = 'K'; sb[3] = 'F';
-    sb[8] = len & 0xFF; sb[9] = (len >> 8) & 0xFF; sb[10] = (len >> 16) & 0xFF; sb[11] = (len >> 24) & 0xFF;
-    if (!blk::write((u32)g_baseLba, sb)) { heap::kfree(buf); return false; }
-
-    for (u64 j = len; j < sectors * 512; ++j) buf[j] = 0;   // добить хвост последнего сектора
-    bool ok = blk::writeMulti((u32)(g_baseLba + 1), buf, (u32)sectors);
-    heap::kfree(buf);
-    return ok;
+u32 checksum(const u8* d, u64 n) {
+    u32 h = 2166136261u;
+    for (u64 i = 0; i < n; ++i) { h ^= d[i]; h *= 16777619u; }
+    return h;
 }
 
-bool loadFromDisk() {
-    if (!blk::present()) return false;
+bool isSystemTop(const char* n) {
+    static const char* const S[] = { "bin", "boot", "dev", "etc", "home", "lib", "media", "mnt", "opt", "proc",
+                                     "root", "run", "sbin", "srv", "sys", "tmp", "usr", "var" };
+    for (const char* x : S) if (!strcmpz(x, n)) return true;
+    return false;
+}
+
+void fixOwners() {
+    for (Node* c = g_root->firstChild; c; c = c->nextSibling) {
+        if (!strcmpz(c->name, "home")) { for (Node* h = c->firstChild; h; h = h->nextSibling) chownTree(h, UID_USER, UID_USER); }
+        else if (!isSystemTop(c->name)) chownTree(c, UID_USER, UID_USER);
+    }
+}
+
+u64 slotLba(int slot) { return g_baseLba + (u64)slot * (g_partSectors / 2); }
+u64 slotSectors() { return g_partSectors / 2; }
+
+struct Hdr { bool ok; u64 gen; u64 len; u32 sum; int ver; };
+
+Hdr readHdr(int slot) {
+    Hdr h{ false, 0, 0, 0, 2 };
+    u8 sb[512];
+    if (!blk::read((u32)slotLba(slot), sb)) return h;
+    if (sb[0] != 'Y' || sb[1] != 'V' || sb[2] != 'K' || (sb[3] != '2' && sb[3] != '3')) return h;
+    h.ver = sb[3] - '0';
+    u64 gen = 0, len = 0;
+    for (int i = 0; i < 8; ++i) { gen |= (u64)sb[8 + i] << (8 * i); len |= (u64)sb[16 + i] << (8 * i); }
+    u32 sum = sb[24] | ((u32)sb[25] << 8) | ((u32)sb[26] << 16) | ((u32)sb[27] << 24);
+    if (len == 0 || (len + 511) / 512 + 1 > slotSectors()) return h;
+    h.ok = true; h.gen = gen; h.len = len; h.sum = sum;
+    return h;
+}
+
+void clearTree() {
+    Node* c = g_root->firstChild;
+    while (c) {
+        Node* nx = c->nextSibling;
+        if ((c->flags & NF_VOLATILE) && c->isDir) { c = nx; continue; }
+
+        if (!(c->flags & NF_VOLATILE) && !c->isDir) remove(c);
+        else if (c->isDir) {
+            Node* k = c->firstChild;
+            bool keep = false;
+            while (k) { Node* kn = k->nextSibling; if (k->flags & NF_VOLATILE) keep = true; else remove(k); k = kn; }
+            if (!keep) remove(c);
+        }
+        c = nx;
+    }
+}
+
+bool loadSlot(int slot, const Hdr& h) {
+    u64 sectors = (h.len + 511) / 512;
+    u8* buf = static_cast<u8*>(heap::kmalloc(sectors * 512));
+    if (!buf) { klog::f("снимок: слот %d, не хватило памяти на %llu байт\n", slot, h.len); return false; }
+    bool ok = true;
+    u64 failAt = 0;
+    for (u64 s = 0; s < sectors && ok; s += 64) {
+        u32 n = (u32)((sectors - s) < 64 ? (sectors - s) : 64);
+        ok = blk::readMulti((u32)(slotLba(slot) + 1 + s), buf + s * 512, n);
+        if (!ok) failAt = slotLba(slot) + 1 + s;
+    }
+    if (!ok) { klog::f("снимок: слот %d, диск не отдал секторы с %llu\n", slot, failAt); heap::kfree(buf); return false; }
+    u32 sum = checksum(buf, h.len);
+    if (sum != h.sum) {
+        klog::f("снимок: слот %d, сумма %08x, а в заголовке %08x\n", slot, sum, h.sum);
+        heap::kfree(buf); return false;
+    }
+    g_loading = true;
+    clearTree();
+    g_buf = buf; g_pos = 0; g_cap = h.len; g_fail = false;
+    deserDir(g_root, h.ver);
+    if (h.ver < 3) fixOwners();
+    g_loading = false;
+    heap::kfree(buf);
+    g_curSlot = slot; g_curGen = h.gen;
+    return true;
+}
+
+bool loadLegacy() {
     u8 sb[512];
     if (!blk::read((u32)g_baseLba, sb)) return false;
     if (sb[0] != 'Y' || sb[1] != 'V' || sb[2] != 'K' || sb[3] != 'F') return false;
     u32 len = sb[8] | ((u32)sb[9] << 8) | ((u32)sb[10] << 16) | ((u32)sb[11] << 24);
-    if (len == 0 || len > MAX_DATA) return false;
-
-    u8* buf = static_cast<u8*>(heap::kmalloc(MAX_DATA + 512));
-    if (!buf) return false;
+    if (len == 0 || len > 64u * 1024 * 1024) return false;
     u64 sectors = (len + 511) / 512;
+    u8* buf = static_cast<u8*>(heap::kmalloc(sectors * 512));
+    if (!buf) return false;
     blk::readMulti((u32)(g_baseLba + 1), buf, (u32)sectors);
-
-    // Очистить текущее дерево.
-    Node* c = g_root->firstChild;
-    while (c) { Node* nx = c->nextSibling; remove(c); c = nx; }
-
+    g_loading = true;
+    clearTree();
     g_buf = buf; g_pos = 0; g_cap = len; g_fail = false;
-    deserDir(g_root);
+    deserDir(g_root, 1);
+    fixOwners();
+    g_loading = false;
     heap::kfree(buf);
-    installSystemFiles();   // обновление ОС приносит новые системные файлы
+    g_curSlot = 0; g_curGen = 0;
+    return true;
+}
+}
+
+bool diskPresent() { return blk::present(); }
+
+namespace {
+// Снимок целиком переписывается при любом изменении, а домашняя папка живёт в нём же.
+// В журнале с настоящей флешки это было 13 МБ на 12 МБ/с: секунда застывшего
+// интерфейса на каждый скачанный файл. Поэтому собираем снимок здесь, это быстро
+// и данные не поплывут, а на диск его пишет отдельный поток.
+struct SaveJob { u8* buf; u64 len, sectors, seq; };
+SaveJob g_job;
+volatile bool g_saving = false;
+bool g_saverUp = false, g_saverFailed = false;
+
+bool buildSnapshot(SaveJob& j) {
+    if (!blk::present() || !g_mounted || g_partSectors < 16) return false;
+    Stats st;
+    stats(&st);
+    u64 cap = st.persistBytes + 4096;
+    if (cap > st.persistCap) {
+        klog::f("снимок: не влезает, нужно %llu байт, в слоте %llu\n", cap, st.persistCap);
+        g_lastSaveOk = false; return false;
+    }
+    u64 sectorsCap = (cap + 511) / 512;
+    u8* buf = static_cast<u8*>(heap::kmalloc(sectorsCap * 512));
+    if (!buf) { klog::f("снимок: не хватило памяти на %llu байт\n", sectorsCap * 512); g_lastSaveOk = false; return false; }
+    j.seq = g_seq;
+    g_buf = buf; g_pos = 0; g_cap = cap; g_fail = false;
+    serDir(g_root);
+    if (g_fail) { heap::kfree(buf); g_lastSaveOk = false; return false; }
+    j.buf = buf;
+    j.len = g_pos;
+    j.sectors = (j.len + 511) / 512;
+    for (u64 k = j.len; k < j.sectors * 512; ++k) buf[k] = 0;
+    return true;
+}
+
+bool writeSnapshot(SaveJob& j) {
+    u8* buf = j.buf;
+    u64 len = j.len, sectors = j.sectors;
+    int slot = g_curSlot == 0 ? 1 : 0;
+    bool ok = true;
+    for (u64 s = 0; s < sectors && ok; s += 64) {
+        u32 n = (u32)((sectors - s) < 64 ? (sectors - s) : 64);
+        ok = blk::writeMulti((u32)(slotLba(slot) + 1 + s), buf + s * 512, n);
+    }
+    if (ok) {
+        u8 sb[512];
+        for (int i = 0; i < 512; ++i) sb[i] = 0;
+        sb[0] = 'Y'; sb[1] = 'V'; sb[2] = 'K'; sb[3] = '3';
+        u64 gen = g_curGen + 1;
+        u32 sum = checksum(buf, len);
+        for (int i = 0; i < 8; ++i) { sb[8 + i] = (u8)(gen >> (8 * i)); sb[16 + i] = (u8)(len >> (8 * i)); }
+        sb[24] = (u8)sum; sb[25] = (u8)(sum >> 8); sb[26] = (u8)(sum >> 16); sb[27] = (u8)(sum >> 24);
+        ok = blk::write((u32)slotLba(slot), sb);
+        if (ok) {
+            g_curSlot = slot; g_curGen = gen;
+
+            if (slot == 1) {
+                u8 z[512]; blk::read((u32)g_baseLba, z);
+                if (z[0] == 'Y' && z[3] == 'F') { for (int i = 0; i < 4; ++i) z[i] = 0; blk::write((u32)g_baseLba, z); }
+            }
+        }
+    }
+    heap::kfree(buf);
+    g_lastSaveOk = ok;
+    klog::f("снимок: запись в слот %d, %llu байт - %s\n", slot, len, ok ? "ок" : "не вышла");
+    if (ok) { g_savedSeq = j.seq; g_lastSaveMs = msNow(); }
+    return ok;
+}
+
+[[noreturn]] void saverThread() {
+    for (;;) {
+        if (g_saving) { writeSnapshot(g_job); g_saving = false; }
+        else sched::nap(20);
+    }
+}
+
+bool saveInBackground() {
+    if (!g_saverUp && !g_saverFailed) {
+        int id = sched::create(saverThread, 32 * 1024);
+        if (id < 0) g_saverFailed = true;
+        else { sched::setName(id, "Снимок на диск"); sched::setAnyCpu(id); g_saverUp = true; }
+    }
+    SaveJob j;
+    if (!buildSnapshot(j)) return false;
+    if (g_saverFailed) return writeSnapshot(j);
+    g_job = j;
+    g_saving = true;
+    return true;
+}
+}
+
+bool saveToDisk() {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    // Выключение и явное сохранение ждут диск: после них данные обязаны быть там.
+    while (g_saving) sched::nap(5);
+    SaveJob j;
+    return buildSnapshot(j) && writeSnapshot(j);
+}
+
+bool loadFromDisk() {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!blk::present() || !g_mounted) { klog::f("снимок: диска нет\n"); return false; }
+    Hdr a = readHdr(0), b = readHdr(1);
+    klog::f("снимок: раздел с %llu, %llu секторов, слот под снимок %llu секторов\n",
+            g_baseLba, g_partSectors, slotSectors());
+    klog::f("снимок: слот 0 %s, поколение %llu, %llu байт; слот 1 %s, поколение %llu, %llu байт\n",
+            a.ok ? "годен" : "пуст", a.gen, a.len, b.ok ? "годен" : "пуст", b.gen, b.len);
+
+    int first = (b.ok && (!a.ok || b.gen > a.gen)) ? 1 : 0;
+    bool loaded = false;
+    for (int k = 0; k < 2 && !loaded; ++k) {
+        int s = k == 0 ? first : 1 - first;
+        Hdr& h = s == 0 ? a : b;
+        if (h.ok) loaded = loadSlot(s, h);
+    }
+    if (!loaded) loaded = loadLegacy();
+    if (!loaded) { klog::f("снимок: ни один слот не прочитался\n"); return false; }
+    klog::f("снимок: прочитан слот %d, поколение %llu\n", g_curSlot, g_curGen);
+    installSystemFiles();
+    g_savedSeq = g_seq;
     return true;
 }
 
 bool mounted() { return g_mounted; }
 
+namespace {
+// Содержимое /tmp и томов в снимок не входит целиком, как в serDir: флаг стоит только на
+// самой папке, а не на файлах внутри. Раньше кэш браузера в /tmp считался в снимок, и
+// снимок переставал записываться ("не влезает").
+void accDir(Node* dir, Stats& s, bool persistDir = true) {
+    for (Node* c = dir->firstChild; c; c = c->nextSibling) {
+        u8 l = 0; while (c->name[l]) ++l;
+        bool persist = persistDir && !(c->flags & NF_VOLATILE);
+        if (c->isDir) {
+            s.dirs++;
+            if (persist) s.persistBytes += 2u + l + 15u;
+            accDir(c, s, persist);
+        } else {
+            s.files++;
+            s.bytes += c->size;
+            if (persist) s.persistBytes += 2u + l + 15u + 4u + c->size;
+        }
+    }
+    s.persistBytes += 1;
+}
+}
+
+namespace {
+void statsLocked(Stats* out) {
+    out->files = 0; out->dirs = 0; out->bytes = 0; out->persistBytes = 0;
+    out->partBytes = g_mounted ? g_partSectors * 512 : 0;
+    out->persistCap = g_mounted ? (slotSectors() - 1) * 512 : 0;
+    if (g_root) accDir(g_root, *out);
+}
+}  // namespace
+
+void stats(Stats* out) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (out) statsLocked(out);
+}
+
+bool tryStats(Stats* out) {
+    MutexTry fsLock_(treeLock());
+    if (!fsLock_.ok || !out) return false;
+    statsLocked(out);
+    return true;
+}
+
+u64 subtreeBytes(Node* n) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!n) return 0;
+    if (!n->isDir) return sizeOf(n);
+    if (n->ext) list(n);
+    u64 t = 0;
+    for (Node* c = n->firstChild; c; c = c->nextSibling) t += subtreeBytes(c);
+    return t;
+}
+
 bool mount(u64 firstLba, u64 lastLba) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (lastLba < firstLba) return false;
     g_baseLba = firstLba;
     g_partSectors = (lastLba - firstLba) + 1;
     g_mounted = true;
-    return loadFromDisk();     // false - на разделе ещё нет YVKF (нужен format)
+    return loadFromDisk();
 }
 
 bool format(u64 firstLba, u64 lastLba) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (lastLba < firstLba) return false;
     g_baseLba = firstLba;
     g_partSectors = (lastLba - firstLba) + 1;
     g_mounted = true;
-    return saveToDisk();       // записать текущее (дефолтное) дерево на раздел
+    g_curSlot = 1; g_curGen = 0;
+    return saveToDisk();
 }
 
-bool sync() { return g_mounted ? saveToDisk() : false; }
+bool sync() { flushWrites(); return g_mounted ? saveToDisk() : false; }
+
+bool unsaved() { return g_mounted && g_seq != g_savedSeq; }
+u64 lastSaveMs() { return g_lastSaveMs; }
+bool lastSaveOk() { return g_lastSaveOk; }
+
+bool autosave(u64 now, u64 quietMs) {
+    // Зовётся из цикла интерфейса: занят замок (программа пишет на флешку) - сохраним в
+    // следующий раз, а не стоим. На настоящей флешке это были секунды без кадров.
+    MutexTry fsLock_(treeLock());
+    if (!fsLock_.ok) return false;
+    if (!unsaved()) return false;
+    if (now - g_lastChangeMs < quietMs) return false;
+
+    if (!g_lastSaveOk && now - g_lastSaveMs < 30000) return false;
+    if (g_saving) return false;
+    bool ok = saveInBackground();
+    if (!ok) g_lastSaveMs = now;
+    return ok;
+}
 
 void init() {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     g_root = newNode("", true, nullptr);
-
-    mkdir(g_root, "bin");
-    Node* etc = mkdir(g_root, "etc");
-    mkdir(g_root, "home");
-    mkdir(etc, ".ы");     // скрытый служебный каталог (для "взвода" скрытого скрипта)
-
-    Node* ver = createFile(etc, "version");
-    const char* v = "ЫвакОС 0.4\nЫвак Inc.\n";
-    write(ver, v, strlen(v), false);
-
     installSystemFiles();
 }
 
-// Дописать системные файлы (readme, демо, руководство), если их ещё нет.
-// Вызывается и при первом старте, и после загрузки ФС с диска - чтобы обновление
-// загрузчика приносило новые системные файлы, не затирая пользовательские данные.
+namespace {
+Node* dirAt(const char* path, u16 mode, u8 flags = 0) {
+    Node* d = lookup(path, nullptr);
+    if (d) { d->flags |= flags; return d->isDir ? d : nullptr; }
+    d = mkdirs(path);
+    if (d) { d->mode = mode; d->flags |= flags; }
+    return d;
+}
+
+void fileAt(Node* dir, const char* name, const char* text, bool always = false, u16 mode = 0644) {
+    if (!dir) return;
+    Node* f = find(dir, name);
+    if (f && !always) return;
+    u64 n = strlen(text);
+    if (f && f->data && f->size == n && !memcmp(f->data, text, n)) return;
+    if (!f) { f = createFile(dir, name); if (f) f->mode = mode; }
+    if (f) write(f, text, strlen(text), false);
+}
+
+void ensureLayout() {
+    static const struct { const char* p; u16 mode; } D[] = {
+        { "/bin", 0755 }, { "/boot", 0755 }, { "/etc", 0755 }, { "/home", 0755 }, { "/media", 0755 },
+        { "/mnt", 0755 }, { "/opt", 0755 }, { "/root", 0700 }, { "/srv", 0755 },
+        { "/usr", 0755 }, { "/usr/bin", 0755 }, { "/usr/lib", 0755 }, { "/usr/local/bin", 0755 },
+        { "/usr/share/doc/yvakos/examples", 0755 }, { "/usr/share/backgrounds", 0755 },
+        { "/usr/share/pixmaps/faces", 0755 }, { "/usr/share/sounds/yvak", 0755 }, { "/usr/share/yvakos/pictures", 0755 },
+        { "/var/log", 0755 }, { "/var/cache", 0755 }, { "/var/lib", 0755 }, { "/var/tmp", 01777 },
+    };
+    for (auto& d : D) dirAt(d.p, d.mode);
+    dirAt("/tmp", 01777, NF_VOLATILE);
+    dirAt("/run", 0755, NF_VOLATILE);
+    dirAt("/proc", 0555, NF_VOLATILE | NF_VIRTUAL);
+    dirAt("/dev", 0755, NF_VOLATILE | NF_VIRTUAL);
+    Node* hid = dirAt("/etc/.ы", 0755);
+    if (hid) hid->flags |= NF_HIDDEN;
+
+    Node* etc = find(g_root, "etc");
+    fileAt(etc, "version", "ЫвакОС " YVAK_VERSION "\nЫвак Inc.\n", true);
+    fileAt(etc, "os-release",
+        "NAME=\"YvakOS\"\n"
+        "PRETTY_NAME=\"ЫвакОС " YVAK_VERSION "\"\n"
+        "ID=yvakos\n"
+        "VERSION=\"" YVAK_VERSION " (" YVAK_CODENAME ")\"\n"
+        "VERSION_ID=\"" YVAK_VERSION "\"\n"
+        "VERSION_CODENAME=sreda\n", true);
+    fileAt(etc, "hostname", "yvakos\n");
+    fileAt(etc, "hosts", "127.0.0.1\tlocalhost\n127.0.1.1\tyvakos\n::1\tlocalhost\n");
+    fileAt(etc, "issue", "ЫвакОС " YVAK_VERSION " \\n \\l\n\n");
+    fileAt(etc, "motd", "Добро пожаловать в ЫвакОС. Список команд: help\n");
+    fileAt(etc, "shells", "/bin/ysh\n");
+    fileAt(etc, "group",
+        "root:x:0:\n"
+        "sudo:x:27:\n"
+        "audio:x:29:\n"
+        "video:x:44:\n"
+        "users:x:100:\n");
+    fileAt(etc, "fstab",
+        "# <устройство>  <точка>  <тип>  <параметры>\n"
+        "LABEL=YVAK      /        yvakfs defaults  0 1\n"
+        "proc            /proc    proc   defaults  0 0\n"
+        "devtmpfs        /dev     devtmpfs defaults 0 0\n"
+        "tmpfs           /tmp     tmpfs  defaults  0 0\n");
+}
+}
+
+namespace {
+void mergeInto(Node* src, Node* dst) {
+    for (Node* c = src->firstChild; c;) {
+        Node* nx = c->nextSibling;
+        if (!(c->flags & NF_VOLATILE)) {
+            Node* ex = find(dst, c->name);
+            if (ex && ex->isDir && c->isDir) mergeInto(c, ex);
+            else {
+                if (ex) { char nm[NAME_MAX + 1]; uniqueName(dst, c->name, nullptr, nm, sizeof(nm)); rename(c, nm); }
+                move(c, dst);
+            }
+        }
+        c = nx;
+    }
+    if (!src->firstChild) remove(src);
+}
+
+Node* subdir(Node* d, const char* name) {
+    Node* n = find(d, name);
+    if (!n) n = mkdir(d, name);
+    return n && n->isDir ? n : nullptr;
+}
+}
+
+bool sameBytes(Node* a, Node* b) {
+    if (!a || !b || a->isDir || b->isDir) return false;
+    if (!load(a) || !load(b) || !a->data || !b->data) return false;
+    if (a->size != b->size) return false;
+    for (u64 i = 0; i < a->size; ++i) if (a->data[i] != b->data[i]) return false;
+    return true;
+}
+
+void migrateLegacy(Node* home) {
+    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    if (!home || !home->isDir) return;
+    int was = g_creator; g_creator = home->uid;
+    static const char* const DOCS[] = { "readme.txt", "GUIDE.txt", "docs-yvakcc.txt" };
+    static const char* const EX[] = { "hello.ys", "graphics.ys", "structs.ys", "animate.ys", "ask.ys", "files.ys",
+                                      "snake.ys", "catch.ys", "hello.c", "calc.c" };
+    for (const char* d : DOCS) if (Node* f = find(g_root, d)) if (!f->isDir) remove(f);
+    Node* ex = find(home, "Примеры");
+    bool fresh = !ex;
+    if (!ex) ex = mkdir(home, "Примеры");
+    if (ex) {
+        for (const char* e : EX) {
+            Node* f = find(g_root, e);
+            if (!f || f->isDir) continue;
+            if (find(ex, e)) remove(f); else move(f, ex);
+        }
+        Node* sys = lookup("/usr/share/doc/yvakos/examples", nullptr);
+        if (sys) for (Node* c = sys->firstChild; c; c = c->nextSibling) if (!find(ex, c->name)) copy(c, ex);
+        (void)fresh;
+    }
+    // Готовые приложения на JavaScript едут в ~/Приложения, чтобы попасть в Пуск.
+    if (Node* sysApps = lookup("/usr/share/yvakos/apps", nullptr)) {
+        Node* mine = find(home, "Приложения");
+        if (!mine) mine = mkdir(home, "Приложения");
+        if (mine) for (Node* c = sysApps->firstChild; c; c = c->nextSibling) {
+            Node* old = find(mine, c->name);
+            // Обновляем только когда сменился app.ini: правки в main.js остаются.
+            if (old && sameBytes(find(old, "app.ini"), find(c, "app.ini"))) continue;
+            if (old) remove(old);
+            copy(c, mine);
+        }
+    }
+    struct { const char* from; const char* to; } M[] = {
+        { "Картинки", "Картинки" }, { "Обои", "Картинки/Обои" }, { "Звуки", "Музыка/Звуки" },
+    };
+    for (auto& m : M) {
+        Node* src = find(g_root, m.from);
+        if (!src || !src->isDir) continue;
+        Node* dst = home;
+        char part[64]; int k = 0;
+        for (const char* p = m.to;; ++p) {
+            if (*p == '/' || !*p) { part[k] = 0; k = 0; dst = dst ? subdir(dst, part) : nullptr; if (!*p) break; }
+            else if (k < 63) part[k++] = *p;
+        }
+        if (dst) mergeInto(src, dst);
+    }
+    if (Node* t = find(g_root, "~")) if (t->isDir) mergeInto(t, home);
+    if (Node* av = find(g_root, "Аватары")) if (av->isDir) {
+        g_creator = UID_ROOT;
+        if (Node* faces = mkdirs("/usr/share/pixmaps/faces")) mergeInto(av, faces);
+    }
+    g_creator = was;
+}
+
 void installSystemFiles() {
-    if (!find(g_root, "readme.txt")) {
-    Node* readme = createFile(g_root, "readme.txt");
+    ensureLayout();
+    Node* doc = lookup("/usr/share/doc/yvakos", nullptr);
+    Node* ex = doc ? find(doc, "examples") : nullptr;
+    if (!doc || !ex) return;
+    if (!find(doc, "README")) {
+    Node* readme = createFile(doc, "README");
     const char* r =
-        "Добро пожаловать в ЫвакОС!\n"
+        "ЫвакОС\n"
         "Файлы хранятся на разделе YVAK флешки (сохранение: save).\n"
         "Команды: help, ls, cd, cat, mkdir, touch, write, rm, echo.\n"
-        "Язык YScript: check/build/run <file.ys>. Пример: run /hello.ys\n"
+        "Язык YScript: check/build/run <file.ys>. Пример: run ~/Примеры/hello.ys\n"
         "Язык ЫвакCC (подмножество Си): открой .c-файл в ЫвакIDE (иде <file.c>).\n"
-        "Справочник по языку: cat /GUIDE.txt, cat /docs-yvakcc.txt\n"
-        "Слава труду!\n";
+        "Справочник: less /usr/share/doc/yvakos/GUIDE.txt и docs-yvakcc.txt рядом\n";
     write(readme, r, strlen(r), false);
     }
 
-    // Демонстрационная программа на языке YScript (Python-подобный).
-    if (!find(g_root, "hello.ys")) {
-    Node* demo = createFile(g_root, "hello.ys");
+    if (!find(ex, "hello.ys")) {
+    Node* demo = createFile(ex, "hello.ys");
     const char* d =
-        "# First program in YScript (run:  run /hello.ys)\n"
+        "# First program in YScript (run:  run ~/Примеры/hello.ys)\n"
         "\n"
         "def factorial(n):\n"
         "    if n <= 1:\n"
@@ -342,11 +1095,10 @@ void installSystemFiles() {
     write(demo, d, strlen(d), false);
     }
 
-    // Графическое демо: открывает окно и рисует.
-    if (!find(g_root, "graphics.ys")) {
-    Node* gfx = createFile(g_root, "graphics.ys");
+    if (!find(ex, "graphics.ys")) {
+    Node* gfx = createFile(ex, "graphics.ys");
     const char* g =
-        "# Graphics demo (run:  run /graphics.ys)\n"
+        "# Graphics demo (run:  run ~/Примеры/graphics.ys)\n"
         "window(\"YScript Graphics\", 400, 300)\n"
         "gfx_clear(0x101828)\n"
         "\n"
@@ -370,9 +1122,8 @@ void installSystemFiles() {
     write(gfx, g, strlen(g), false);
     }
 
-    // Демо структур.
-    if (!find(g_root, "structs.ys")) {
-    Node* st = createFile(g_root, "structs.ys");
+    if (!find(ex, "structs.ys")) {
+    Node* st = createFile(ex, "structs.ys");
     const char* s =
         "# Structs demo\n"
         "struct Point:\n"
@@ -399,11 +1150,10 @@ void installSystemFiles() {
     write(st, s, strlen(s), false);
     }
 
-    // Анимация: движущийся квадрат (окно живёт, sleep не морозит UI).
-    if (!find(g_root, "animate.ys")) {
-    Node* an = createFile(g_root, "animate.ys");
+    if (!find(ex, "animate.ys")) {
+    Node* an = createFile(ex, "animate.ys");
     const char* a =
-        "# Animation demo - press Esc to stop (run:  run /animate.ys)\n"
+        "# Animation demo - press Esc to stop (run:  run ~/Примеры/animate.ys)\n"
         "window(\"Bouncing box\", 400, 300)\n"
         "x = 0\n"
         "dx = 4\n"
@@ -421,35 +1171,32 @@ void installSystemFiles() {
     write(an, a, strlen(a), false);
     }
 
-    // Интерактивный ввод.
-    if (!find(g_root, "ask.ys")) {
-    Node* ak = createFile(g_root, "ask.ys");
+    if (!find(ex, "ask.ys")) {
+    Node* ak = createFile(ex, "ask.ys");
     const char* a =
-        "# Interactive input demo (run from terminal:  run /ask.ys)\n"
+        "# Interactive input demo (run from terminal:  run ~/Примеры/ask.ys)\n"
         "name = input(\"What is your name? \")\n"
         "print(\"Hello,\", name)\n"
         "print(\"Your name has\", len(name), \"characters.\")\n";
     write(ak, a, strlen(a), false);
     }
 
-    // Файловое демо: пишет и читает файл.
-    if (!find(g_root, "files.ys")) {
-    Node* fl = createFile(g_root, "files.ys");
+    if (!find(ex, "files.ys")) {
+    Node* fl = createFile(ex, "files.ys");
     const char* fdemo =
         "# File I/O demo\n"
-        "write_file(\"/tmp_note.txt\", \"saved by YScript\\n\")\n"
-        "text = read_file(\"/tmp_note.txt\")\n"
+        "write_file(\"/tmp/note.txt\", \"saved by YScript\\n\")\n"
+        "text = read_file(\"/tmp/note.txt\")\n"
         "print(\"file says:\", text)\n"
         "print(\"uptime seconds:\", uptime())\n";
     write(fl, fdemo, strlen(fdemo), false);
     }
 
-    // Игра 1: Змейка (интерактивная, WASD/стрелки).
-    if (!find(g_root, "snake.ys")) {
-    Node* sn = createFile(g_root, "snake.ys");
+    if (!find(ex, "snake.ys")) {
+    Node* sn = createFile(ex, "snake.ys");
     const char* s =
         "# Snake game - WASD or arrows, eat yellow food, avoid walls and yourself.\n"
-        "# Run:  run /snake.ys   (Esc to quit)\n"
+        "# Run:  run ~/Примеры/snake.ys   (Esc to quit)\n"
         "window(\"Snake\", 400, 300)\n"
         "W = 20\n"
         "H = 15\n"
@@ -528,12 +1275,11 @@ void installSystemFiles() {
     write(sn, s, strlen(s), false);
     }
 
-    // Игра 2: Лови падающие предметы (A/D - двигать корзину).
-    if (!find(g_root, "catch.ys")) {
-    Node* ct = createFile(g_root, "catch.ys");
+    if (!find(ex, "catch.ys")) {
+    Node* ct = createFile(ex, "catch.ys");
     const char* s =
         "# Catch game - A/D or arrows move the basket, catch yellow items.\n"
-        "# Run:  run /catch.ys   (Esc to quit)\n"
+        "# Run:  run ~/Примеры/catch.ys   (Esc to quit)\n"
         "window(\"Catch\", 400, 300)\n"
         "px = 170\n"
         "score = 0\n"
@@ -575,9 +1321,8 @@ void installSystemFiles() {
     write(ct, s, strlen(s), false);
     }
 
-    // ЫвакCC demo: window graphics with a C-subset compiler (open in ЫвакIDE, Проверить/Запустить).
-    if (!find(g_root, "hello.c")) {
-    Node* hc = createFile(g_root, "hello.c");
+    if (!find(ex, "hello.c")) {
+    Node* hc = createFile(ex, "hello.c");
     const char* hcSrc =
         "// First program in ЫвакCC (open in ЫвакIDE, toggle language to Си, press Запустить)\n"
         "func main() {\n"
@@ -605,9 +1350,8 @@ void installSystemFiles() {
     write(hc, hcSrc, strlen(hcSrc), false);
     }
 
-    // ЫвакCC demo: user functions + recursion, drawn as a bar chart.
-    if (!find(g_root, "calc.c")) {
-    Node* clc = createFile(g_root, "calc.c");
+    if (!find(ex, "calc.c")) {
+    Node* clc = createFile(ex, "calc.c");
     const char* ccSrc =
         "// Functions and recursion in YvakCC (open in ЫвакIDE, toggle language to Си)\n"
         "func factorial(int n) {\n"
@@ -653,9 +1397,8 @@ void installSystemFiles() {
     write(clc, ccSrc, strlen(ccSrc), false);
     }
 
-    // YScript language guide (English, Python-like).
-    if (!find(g_root, "GUIDE.txt")) {
-    Node* man = createFile(g_root, "GUIDE.txt");
+    if (!find(doc, "GUIDE.txt")) {
+    Node* man = createFile(doc, "GUIDE.txt");
     const char* m =
         "==============================================\n"
         "  YScript - language guide for YvakOS\n"
@@ -684,7 +1427,7 @@ void installSystemFiles() {
         "      y\n"
         "  p = Point(10, 20)\n"
         "  print(p.x, p.y); p.x = 99\n"
-        "  # fields can hold any value, incl. other structs (see /structs.ys)\n"
+        "  # fields can hold any value, incl. other structs (see ~/Примеры/structs.ys)\n"
         "\n"
         "-- Control flow --\n"
         "  if x > 0:\n"
@@ -750,10 +1493,10 @@ void installSystemFiles() {
         "  name = input(\"prompt \")  # read a line from the terminal\n"
         "  ev = poll_event()        # None, or [type, a, b]; type 1=key (a=char)\n"
         "  press Esc to stop a running program\n"
-        "  demos:  run /animate.ys   run /ask.ys\n"
+        "  demos:  run ~/Примеры/animate.ys   run ~/Примеры/ask.ys\n"
         "Raw:\n"
         "  syscall(n, a, b, c, d)   # 1=ticks 2=uptime 3=sleep 4=alloc 5=free\n"
-        "See demos:  run /graphics.ys   run /files.ys\n"
+        "See demos:  run ~/Примеры/graphics.ys   run ~/Примеры/files.ys\n"
         "\n"
         "==============================================\n"
         "  YvakCC - a C-subset compiler for YvakOS\n"
@@ -787,8 +1530,8 @@ void installSystemFiles() {
         "  text(x,y,\"s\",color)  flush()\n"
         "  colors are 0xRRGGBB; window canvas is 640x400\n"
         "\n"
-        "See demos:  /hello.c (graphics)   /calc.c (functions + recursion)\n"
-        "Full reference: cat /docs-yvakcc.txt\n"
+        "See demos:  ~/Примеры/hello.c (graphics)   ~/Примеры/calc.c (functions + recursion)\n"
+        "Full reference: less /usr/share/doc/yvakos/docs-yvakcc.txt\n"
         "\n"
         "-- Coming next (later phases) --\n"
         "  Window events + threads + interactive input; structs and\n"
@@ -798,9 +1541,8 @@ void installSystemFiles() {
     write(man, m, strlen(m), false);
     }
 
-    // YvakCC (C-subset compiler) full reference.
-    if (!find(g_root, "docs-yvakcc.txt")) {
-    Node* ccdoc = createFile(g_root, "docs-yvakcc.txt");
+    if (!find(doc, "docs-yvakcc.txt")) {
+    Node* ccdoc = createFile(doc, "docs-yvakcc.txt");
     const char* cd =
         "==============================================\n"
         "  YvakCC - a C-subset compiler for YvakOS\n"
@@ -899,7 +1641,7 @@ void installSystemFiles() {
         "Colors are 0xRRGGBB. The program window canvas is 640x400 - draw\n"
         "calls outside that area are simply clipped.\n"
         "A program that opens a window should call flush() after drawing\n"
-        "and then wait() in a loop to stay on screen (see /hello.c) - if it\n"
+        "and then wait() in a loop to stay on screen (see ~/Примеры/hello.c) - if it\n"
         "returns from main() right away the window closes immediately.\n"
         "\n"
         "-- What's not there yet --\n"
@@ -909,12 +1651,11 @@ void installSystemFiles() {
         "for compiled binaries. Treat it as an early, hand-written backend -\n"
         "useful for small self-contained demos, not as a full C compiler.\n"
         "\n"
-        "See demos:  ide /hello.c   ide /calc.c\n"
-        "YScript reference (the other language on this OS): cat /GUIDE.txt\n"
+        "See demos:  ide ~/Примеры/hello.c   ide ~/Примеры/calc.c\n"
+        "YScript reference (the other language on this OS): less /usr/share/doc/yvakos/GUIDE.txt\n"
         "\n"
         "Happy hacking!\n";
     write(ccdoc, cd, strlen(cd), false);
     }
 }
-
-} // namespace yvak::fs
+}
