@@ -31,6 +31,7 @@ const AppInfo APPS[] = {
     { "browser",  "Ындекс-WK",       "app-browser",  "Браузер на WebKit: сайты, видео, почта", "ындекс wk webkit браузер интернет сайт веб web browser поиск www http youtube", CAT_WORK, launchBrowser, false, true },
     { "classic",  "Ындекс классический", "app-browser", "Свой лёгкий браузер, без корня Linux", "ындекс классический лёгкий старый браузер интернет", CAT_WORK, launchClassicBrowser, false, false },
     { "terminal", "Терминал",        "app-terminal", "ЫвакШелл, командная строка",           "терминал ывакшелл консоль shell cmd командная",      CAT_SYSTEM, launchTerminal, true,  true },
+    { "lxstore",  "Программы Linux", "app-lxstore", "Игры, редакторы и инструменты из Debian",      "линукс linux магазин установить программы debian gimp firefox libreoffice doom слой", CAT_SYSTEM, launchLxStore, true, false },
     { "lxterm",   "Терминал Linux",  "app-terminal", "bash и программы из корня Linux",      "терминал linux bash консоль xterm git vim nano", CAT_DEV, launchLxTerm, false, false },
     { "claude",   "Claude Code",     "app-terminal", "Помощник для кода в терминале",        "claude код ии ai помощник агент anthropic", CAT_DEV, launchClaude, false, false },
     { "widgetmaker", "Конструктор виджетов", "app-paint", "Свои виджеты для рабочего стола", "виджет конструктор дизайнер редактор designer widget форма", CAT_CREATE, launchWidgetMaker, false, false },
@@ -250,6 +251,7 @@ bool openFile(fs::Node* f) {
     addRecent(path);
     if (doc::knownName(f->name)) return launch("docs", path) != nullptr;
     if (hasExt(f->name, ".iso") || hasExt(f->name, ".img")) return openDiskImage(path);
+    if (hasExt(f->name, ".ylx") || (hasExt(f->name, ".zip") && !strncmp(f->name, "yvakos-linux", 12))) return launch("lxstore", path) != nullptr;
     if (isArchiveName(f->name)) return unpackHere(f);
     const char* n = f->name;
     if (f->data && f->size >= 4 && ((f->data[0] == 'q' && f->data[1] == 'o' && f->data[2] == 'i' && f->data[3] == 'f') ||

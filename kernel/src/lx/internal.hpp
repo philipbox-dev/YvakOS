@@ -128,6 +128,7 @@ struct Proc {
     // домашняя папка человека, /tmp - в памяти. Наследуются детьми.
     char mountAt[MAX_MOUNTS][32] = {};
     char mountTo[MAX_MOUNTS][PATH_CAP] = {};
+    u32 layers = 0;                  // слои программ поверх корня, биты linuxpack::layerRoot
     // execve в многопоточной программе: остальные задачи уходят, пока эта меняет память.
     struct Task* volatile execBy = nullptr;
     volatile bool exiting = false;   // exit_group или смерть от сигнала: задачи уходят
@@ -235,6 +236,9 @@ i64  fdWrite(Proc* p, Fd* f, const char* data, u64 n);
 i64  fdRead(Proc* p, Fd* f, char* data, u64 n);
 // Путь программы в узел нашей ФС: ссылки "!<symlink>" разворачиваются.
 void* lookupLinux(Proc* p, const char* lpath, bool followLast, char* resolved = nullptr);
+// Папка со всеми её слоями: дети корня и установленных программ. Сколько узлов в out,
+// главный (тот же, что даёт lookupLinux) последний.
+int  mergedDirs(Proc* p, const char* lpath, void** out, int cap);
 int  linuxPathOf(Proc* p, int dirfd, const char* upath, char* out);
 void ttyOut(Tty* t, const char* s, u64 n);
 i64  ttyWrite(Task* t, Tty* y, const char* s, u64 n);   // запись программы: у псевдотерминала с ожиданием места

@@ -256,6 +256,25 @@ void ptyResize(int pid, int cols, int rows) {
     lxKick();
 }
 
+int programs() {
+    int n = 0;
+    forEachProc([](Proc* q, void* v) { if (q->state == PS_LIVE) ++*static_cast<int*>(v); }, &n);
+    return n;
+}
+
+bool layerBusy(u32 layers) {
+    struct Look { u32 mask; bool busy; } look{ layers, false };
+    forEachProc([](Proc* q, void* v) {
+        Look& l = *static_cast<Look*>(v);
+        if (q->state == PS_LIVE && (q->layers & l.mask)) l.busy = true;
+    }, &look);
+    return look.busy;
+}
+
+void killAll() {
+    forEachProc([](Proc* q, void*) { if (q->state == PS_LIVE) sendSignal(q, nullptr, SIGKILL); }, nullptr);
+}
+
 void kill(int pid) {
     // Ctrl+C: всей группе процессов, которую начала программа.
     Proc* top = topByPid(pid);

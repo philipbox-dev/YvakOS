@@ -253,6 +253,8 @@ public:
         place("Документы", "file-text", userDir("Документы"));
         place("Загрузки", "download", userDir("Загрузки"));
         place("Картинки", "image", userDir("Картинки"));
+        fs::Node* media = fs::resolve("/media", nullptr);
+        if (media && media->isDir) place("Носители", "usb", media);
         place("Корень", "hard-drive", fs::root());
         places->selected = -1;
         FileDlg* self = this;

@@ -2,6 +2,7 @@
 // запись через нашу ФС (fs::), stat и statx, каталоги (getdents64), ссылки, /dev и самое
 // нужное из /proc. Пути разбирает path.cpp, каналы и eventfd - ipc.cpp.
 #include "internal.hpp"
+#include "../fs/linuxpack.hpp"
 #include "../desk/applist.hpp"
 #include "path.hpp"
 #include "../fs/ramfs.hpp"
@@ -284,8 +285,24 @@ i64 getdents(Proc* p, int fd, u64 buf, u64 cap) {
     {
     MutexGuard g(fs::treeLock());
     // 0 - ".", 1 - "..", дальше дети по порядку.
-    fs::Node* c = d->firstChild;
-    for (u64 skip = f->off > 2 ? f->off - 2 : 0; c && skip; --skip) c = c->nextSibling;
+    // Папка из нескольких слоёв (программа поверх корня): сначала дети главного узла,
+    // потом то, чего в нём нет.
+    void* dirs[linuxpack::MAX_LAYERS + 1] = { d };
+    int nd = mergedDirs(p, f->path, dirs, linuxpack::MAX_LAYERS + 1);
+    if (nd < 1 || dirs[nd - 1] != d) { nd = 1; dirs[0] = d; }
+    int at = nd - 1;
+    auto dirAt = [&dirs](int i) { return static_cast<fs::Node*>(dirs[i]); };
+    auto settle = [&](fs::Node* k) {                  // пропустить повторы и пустые слои
+        for (;;) {
+            if (!k) { if (at <= 0) return k; k = dirAt(--at)->firstChild; continue; }
+            bool seen = false;
+            for (int i = at + 1; i < nd && !seen; ++i) seen = fs::find(dirAt(i), k->name) != nullptr;
+            if (!seen) return k;
+            k = k->nextSibling;
+        }
+    };
+    fs::Node* c = settle(d->firstChild);
+    for (u64 skip = f->off > 2 ? f->off - 2 : 0; c && skip; --skip) c = settle(c->nextSibling);
     for (;;) {
         const char* name; u8 type; u64 ino;
         char t[PATH_CAP];
@@ -301,7 +318,7 @@ i64 getdents(Proc* p, int fd, u64 buf, u64 cap) {
         memcpy(tmp + n, &ino, 8); memcpy(tmp + n + 8, &next, 8); memcpy(tmp + n + 16, &rl, 2);
         tmp[n + 18] = type; memcpy(tmp + n + 19, name, nl);
         n += rec;
-        if (f->off >= 2 && c) c = c->nextSibling;
+        if (f->off >= 2 && c) c = settle(c->nextSibling);
         ++f->off;
     }
     more = c || f->off < 2;

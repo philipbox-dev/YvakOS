@@ -49,6 +49,7 @@
 #include "apps/process.hpp"
 #include "ai/service.hpp"
 #include "profile.hpp"
+#include "fs/linuxpack.hpp"
 
 __attribute__((used, section(".limine_requests")))
 static volatile LIMINE_BASE_REVISION(3);
@@ -203,9 +204,9 @@ void unpackPack(const yvak::u8* d, yvak::u64 n) {
 }
 
 // Подключить корень Linux в фоне и уснуть: потоки у нас не завершаются. Кто
-// попросит корень раньше (браузер, VPN), подождёт тот же замок в mountLinuxPack.
+// попросит корень раньше (браузер, VPN), подождёт тот же замок в linuxpack::mountAll.
 [[noreturn]] void linuxPackThread() {
-    yvak::mount::mountLinuxPack();
+    yvak::linuxpack::mountAll();
     for (;;) yvak::sched::nap(3600 * 1000);
 }
 
@@ -355,10 +356,11 @@ extern "C" [[noreturn]] void kmain() {
     // GUID диска, с которого Limine загрузил ядро. С ним системным станет именно он,
     // а не первый диск с YVAK: после установки на SSD флешка и SSD устроены одинаково.
     u8 bootGuid[16] = {};
-    bool haveBootGuid = false;
+    bool haveBootGuid = false, fromDisc = false;
     if (exefile_request.response && exefile_request.response->kernel_file) {
         const limine_uuid& g = exefile_request.response->kernel_file->gpt_disk_uuid;
         memcpy(bootGuid, &g, 16);
+        fromDisc = exefile_request.response->kernel_file->media_type == LIMINE_MEDIA_TYPE_OPTICAL;
         for (u8 b : bootGuid) haveBootGuid = haveBootGuid || b;
     }
     auto isBootDisk = [&](int d) {
@@ -403,7 +405,9 @@ extern "C" [[noreturn]] void kmain() {
 
     // Флешка на живом железе отвечает не сразу, иногда очень не сразу.
     // Пока ни одного диска не видно, ждём долго: без своего раздела система забудет всё.
-    for (int waited = 500; !sysMounted && waited <= 20000; waited += 500) {
+    // С диска или ISO в виртуальной машине своего раздела обычно и нет: там 20 с ждать нечего.
+    const int patience = fromDisc ? 4000 : 20000;
+    for (int waited = 500; !sysMounted && waited <= patience; waited += 500) {
         if (waited > 6000 && devsSeen && !xhci::pending()) break;
         ui::splash::show("Ищу системный раздел", 35 + waited / 1000);
         // Без xHCI его rescanFor сразу выходит: тогда ждём на USB 2.0, иначе 20 с пролетали мгновенно.

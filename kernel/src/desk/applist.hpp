@@ -82,6 +82,10 @@ Window* launchLinuxTerminal(const char* path, int argc, const char* const* argv,
 Window* launchClaudeCode(int argc, const char* const* argv);
 Window* launchClaude(const char* arg);
 Window* launchLxTerm(const char* arg);
+// Программа, поставленная из окна "Программы Linux" (lx/store.hpp).
+bool launchLayerApp(const char* id);
+// arg - архив yvakos-linux.zip: предложить поставить слой из него.
+Window* launchLxStore(const char* arg);
 // Видео через FFmpeg из корня (yplay): всё, что не умеет встроенный проигрыватель.
 bool launchLinuxPlayer(const char* path);
 // Ындекс на WebKit (app_browser.cpp): страницы самого браузера для yvak://, история,

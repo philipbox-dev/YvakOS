@@ -59,12 +59,11 @@ const char* EX_ANIM =
     "dx = 4\n"
     "while True:\n"
     "    gfx_clear(0xEFE6D3)\n"
-    "    gfx_rect(x + 8, 128, 64, 64, 0x161B26)\n"
     "    gfx_rect(x, 120, 64, 64, 0xE04A33)\n"
     "    gfx_text(16, 16, \"YScript\", 0x161B26)\n"
     "    gfx_flush()\n"
     "    x = x + dx\n"
-    "    if x > 400 or x < 0:\n"
+    "    if x >= 416 or x <= 0:\n"
     "        dx = 0 - dx\n"
     "    sleep(16)\n";
 
@@ -431,7 +430,7 @@ public:
         if (hits) freeBytes(hits);
         if (syms) freeBytes(syms);
         setProgramOutput(nullptr);
-        if (lang::active() && scriptSink() == 2) lang::stop();
+        if (lang::active() && scriptSink() == 2) { lang::stop(); if (Window* w = scriptWindow()) w->close(); }
         if (python::active()) python::stop();
     }
 
@@ -1026,7 +1025,11 @@ public:
 
                 alive = r || (!cStarted && wm::nowMs() - cLaunchMs < 5000);
             } else alive = lang::active() && scriptSink() == 2;
-            if (!alive) finish("[программа завершилась]");
+            if (!alive) {
+                bool fell = lang == L_C && process::slotCrashed(cSlot);
+                finish(fell ? "[программа упала с ошибкой]" : "[программа завершилась]");
+                if (fell) setStatus("Программа упала, подробности в dmesg", 2);
+            }
         }
         bool wantInput = running && ((lang == L_YS && lang::waitingInput()) || (pyRun && python::waitingInput()));
         if (symsAt && wm::nowMs() >= symsAt) updateSymbols();

@@ -404,39 +404,47 @@ u8* loadBootEsp(const char* path, u64& size) {
 // Таблицы корня читаются долго на медленном диске (IDE на старых ноутбуках: 11 с),
 // поэтому читаем без замка дерева: ФС в это время живёт. Под замком дерева только
 // привешиваем готовый узел. Свой замок - чтобы два потока не читали одно и то же.
-bool mountLinuxPack() {
-    static Mutex packLock;
-    MutexGuard once(packLock);
-    static bool tried = false, mounted = false;
-    if (tried) return mounted;
-    tried = true;
+vol::Volume* openPack(bool onHomePart, const char* path) {
+    vol::Dir dir; vol::Entry e;
+    if (onHomePart) {
+        // Свой экземпляр тома: сжатый образ читается без общего замка ФС.
+        if (!g_homeVol) return nullptr;
+        vol::Volume* v = vol::open(g_homeVol->dev, g_homeVol->first, g_homeVol->count);
+        if (!v) return nullptr;
+        if (!walk(v, path, dir, e)) { delete v; return nullptr; }
+        return packvol::open(v, e.loc, e.size);          // v теперь его, удалит сам
+    }
     int d = blk::systemDev();
-    if (d < 0) return false;
+    if (d < 0) return nullptr;
     part::Part ps[part::MAX_PARTS];
     int np = part::scan(d, ps, part::MAX_PARTS);
-    vol::Volume* pack = nullptr;
-    for (int i = 0; i < np && !pack; ++i) {
+    for (int i = 0; i < np; ++i) {
         if (!ps[i].esp) continue;
         vol::Volume* v = vol::open(d, ps[i].first, ps[i].count);
         if (!v) continue;
-        vol::Dir dir; vol::Entry e;
-        if (!walk(v, "linux/root.ylx", dir, e)) { delete v; continue; }
-        pack = packvol::open(v, e.loc, e.size);   // v теперь его, удалит сам
+        if (walk(v, path, dir, e)) return packvol::open(v, e.loc, e.size);
+        delete v;
     }
-    if (!pack) return false;
+    return nullptr;
+}
+
+Node* attachVolume(Node* parent, const char* name, vol::Volume* v) {
     MutexGuard fsLock_(fs::treeLock());
-    Node* top = fs::find(fs::root(), "linux");
-    if (!top) top = fs::attachNode(fs::root(), "linux", true);
-    if (!top || fs::find(top, "debian")) { delete pack; return false; }
-    top->flags |= fs::NF_VOLATILE;
-    Node* n = fs::attachNode(top, "debian", true);
-    if (!n) { delete pack; return false; }
+    if (!parent || !v || fs::find(parent, name)) return nullptr;
+    Node* n = fs::attachNode(parent, name, true);
+    if (!n) return nullptr;
     n->mode = 0755;
     n->flags = fs::NF_VOLATILE | fs::NF_EXTERNAL | fs::NF_MOUNT;
-    n->ext = newExt(pack, pack->rootLoc(), 0);
-    if (!n->ext) { fs::detachNode(n); delete pack; return false; }
-    mounted = true;
-    return true;
+    n->ext = newExt(v, v->rootLoc(), 0);
+    if (!n->ext) { fs::detachNode(n); return nullptr; }
+    return n;
+}
+
+void detachVolume(Node* n) {
+    MutexGuard fsLock_(fs::treeLock());
+    if (!n) return;
+    killSubtree(n);
+    fs::detachNode(n);
 }
 
 bool rewriteBootEsp(const char* path, const char* data, u64 len) {

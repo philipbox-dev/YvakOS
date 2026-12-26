@@ -37,7 +37,8 @@ public:
     bool sideRight = false;  // разделы справа, список слева
     search::Engine eng;
     static constexpr int WALK_TICK_MS = 15, WALK_BUDGET_MS = 6;
-    js::InstalledApp mine[16];
+    static constexpr int MAX_ROWS = 160;
+    js::InstalledApp mine[48];
     int nmine = 0;
     int hover = -1, sel = 0;
     int scroll = 0;
@@ -47,7 +48,7 @@ public:
     StartMenu() : Form("Пуск", W, H, WF_POPUP | WF_TOPMOST | WF_TRANSIENT | WF_NOTASKBAR) {
         frame = panelPopup(W, H, false);
         radius = RADIUS_L;
-        nmine = js::installedApps(mine, 16);
+        nmine = js::installedApps(mine, 48);
         switchOnHover = cfgInt("start.hover", 0);
         favList = cfgInt("start.favlist", 0);
         sideRight = cfgInt("start.right", 0);
@@ -198,8 +199,8 @@ public:
                 p.textIn(Rect(r.x + 4, r.y + 68, r.w - 8, 22), appAt(list[i])->name, F.small, t.text, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
             }
         } else {
-            Row rows[64];
-            int n = allRows(rows, 64);
+            Row rows[MAX_ROWS];
+            int n = allRows(rows, MAX_ROWS);
             int y = b.y - scroll;
             for (int i = 0; i < n; ++i) {
                 int h = rows[i].kind == 0 ? 34 : 42;
@@ -268,7 +269,7 @@ public:
             for (int i = 0; i < n; ++i) if (tileRect(i).inset(4).contains(x, y)) return i;
             return -1;
         }
-        Row rows[64]; int n = allRows(rows, 64);
+        Row rows[MAX_ROWS]; int n = allRows(rows, MAX_ROWS);
         int yy = b.y - scroll;
         for (int i = 0; i < n; ++i) {
             int h = rows[i].kind == 0 ? 34 : 42;
@@ -293,7 +294,7 @@ public:
             scroll = imax(0, scroll - e.wheel * 60);
             int maxS = 0;
             if (searching()) maxS = imax(0, 36 + nres() * 48 - bodyR().h);
-            else if (!tiles()) { Row rows[64]; int n = allRows(rows, 64); int tot = 0; for (int i = 0; i < n; ++i) tot += rows[i].kind == 0 ? 34 : 42; maxS = imax(0, tot - bodyR().h); }
+            else if (!tiles()) { Row rows[MAX_ROWS]; int n = allRows(rows, MAX_ROWS); int tot = 0; for (int i = 0; i < n; ++i) tot += rows[i].kind == 0 ? 34 : 42; maxS = imax(0, tot - bodyR().h); }
             else { int list[32]; int n = pinnedList(list, 32); maxS = imax(0, ((n + COLS - 1) / COLS) * TILE_H - bodyR().h); }
             scroll = imin(scroll, maxS);
             invalidate();
@@ -314,7 +315,7 @@ public:
             if (i < 0) return;
             if (searching()) { openResult(i); return; }
             if (tiles()) { int list[32]; pinnedList(list, 32); destroy(); launch(appAt(list[i])->id); return; }
-            Row rows[64]; allRows(rows, 64);
+            Row rows[MAX_ROWS]; allRows(rows, MAX_ROWS);
             Row r = rows[i];
             destroy();
             if (r.kind == 1) launch(appAt(r.idx)->id);
@@ -326,7 +327,7 @@ public:
             int list[32]; int nl = pinnedList(list, 32);
             if (!tiles()) {
                 // В виде списка hitItem дал номер строки; ищу ту же программу в избранном.
-                Row rows[64]; int nr = allRows(rows, 64);
+                Row rows[MAX_ROWS]; int nr = allRows(rows, MAX_ROWS);
                 if (i >= nr) return;
                 int app = rows[i].idx;
                 i = 0; while (i < nl && list[i] != app) ++i;

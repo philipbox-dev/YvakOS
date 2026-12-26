@@ -17,6 +17,7 @@
 #include "../net/net.hpp"
 #include "../sched/sched.hpp"
 #include "../cpu/pit.hpp"
+#include "../fs/linuxpack.hpp"
 
 namespace yvak::vpn {
 namespace {
@@ -322,7 +323,7 @@ bool exists(const char* path) { fs::Node* n = fs::resolve(path, nullptr); return
 
 // Корень Linux, где есть sing-box (или куда положить свой из /home/.vpn/sing-box).
 bool findBinary(char* root, int rootCap, char* path, int pathCap) {
-    mount::mountLinuxPack();
+    linuxpack::mountAll();
     static const char* const ROOTS[] = { "/linux/debian", "/home/linux/debian" };
     bool own = exists("/home/.vpn/sing-box");
     for (const char* r : ROOTS) {

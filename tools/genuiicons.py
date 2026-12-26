@@ -17,6 +17,7 @@ SRC = os.path.join(ROOT, "..", "kernel", "assets", "lucide")
 
 TILES = {
     "app-terminal":  ("terminal",       0x2B3A55, 0x24334D),
+    "app-lxstore":   ("package",        0xF2A93B, 0xD9822B),
     "app-files":     ("folder",         0xF6C14B, 0xF0B429),
     "app-notepad":   ("notebook-pen",   0x5B95E8, 0x3769C7),
     "app-calc":      ("calculator",     0x3CBFA2, 0x23917A),
@@ -75,7 +76,7 @@ ART_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128]
 LINE = [
     "binary", "hash", "blocks", "mail",
     "chevron-left", "chevron-right", "chevron-up", "chevron-down", "arrow-left", "arrow-right",
-    "arrow-up", "x", "minus", "square", "copy", "search", "plus", "trash-2", "scissors",
+    "arrow-up", "x", "minus", "square", "copy", "search", "plus", "trash-2", "package", "scissors",
     "clipboard", "clipboard-paste", "pencil", "folder", "folder-open", "file", "file-text",
     "refresh-cw", "power", "rotate-ccw", "log-out", "lock", "user", "monitor", "hard-drive",
     "volume-2", "volume-1", "volume-x", "headphones", "hand", "grid-2x2", "keyboard", "bell", "check", "circle-check", "circle",

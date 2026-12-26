@@ -146,12 +146,17 @@ public:
         if (!mark && !drawLogo(p, ys.inset(12))) p.textIn(ys, "Ы", font(96, 800), rgb(0x161B26), AL_CENTER | AL_VCENTER);
         int tx = ys.right() + 32;
         if (!mark) p.text(tx, hero.y + 34, "ЫвакОС", font(56, 800), t.onAccent);
-        char ver[64] = {};
-        cat(ver, "Версия ", 64); cat(ver, VERSION, 64); cat(ver, " \"", 64); cat(ver, CODENAME, 64); cat(ver, "\"", 64);
-        int vy = mark ? hero.y + 56 : hero.y + 108;
-        p.text(tx + 4, vy, ver, F.sub, t.onAccent);
-        p.text(tx + 4, vy + 34, YDRO_VERSION_FULL ", x86-64", F.bodyMed, t.onAccent);
-        p.text(tx + 4, vy + 62, "© Ывак Inc.", F.body, t.onAccent);
+        if (mark) {
+            // Главное на плакате - номер. Всё остальное мелко под ним.
+            drawRelease(p, tx, hero.y + 18, 96, rgb(0xFBF7EE), t.ink);
+            p.text(tx + 6, hero.y + 148, CODENAME, F.title, t.onAccent);
+            p.text(tx + 6, hero.y + 178, YDRO_VERSION_FULL ", x86-64 · Ывак Inc.", F.small, t.onAccent);
+        } else {
+            char ver[64] = {};
+            cat(ver, "Версия ", 64); cat(ver, VERSION, 64); cat(ver, " \"", 64); cat(ver, CODENAME, 64); cat(ver, "\"", 64);
+            p.text(tx + 4, hero.y + 108, ver, F.sub, t.onAccent);
+            p.text(tx + 4, hero.y + 142, YDRO_VERSION_FULL ", x86-64", F.bodyMed, t.onAccent);
+        }
         y += 242;
         int bx = x;
         badge(p, bx, y, "Своё ядро Ыдро", rgb(0xF2B229));

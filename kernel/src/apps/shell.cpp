@@ -53,6 +53,7 @@
 
 #include "../ui/wm.hpp"
 #include "../lang/python.hpp"
+#include "../lx/store.hpp"
 #include "../lx/lx.hpp"
 #include "../mem/meminfo.hpp"
 #include "../fs/procfs.hpp"
@@ -433,6 +434,31 @@ void cmdLinux() {
         pr("кэш файлов программ Linux: "); prU64(lx::fileCacheBytes() >> 20); pr(" МиБ\n");
         return;
     }
+    // Программы из окна "Программы Linux": те же действия словами.
+    if (g_argc >= 2 && streq(g_argv[1], "list")) {
+        lxstore::App a;
+        lxstore::refresh();
+        for (int i = 0; lxstore::at(i, a); ++i) {
+            pr(a.have[0] ? "* " : "  "); pr(a.id);
+            for (int k = (int)strlen(a.id); k < 12; ++k) pr(" ");
+            pr(a.name); pr(" "); pr(a.version); pr("\n");
+        }
+        if (!lxstore::count()) pr("каталог загружается, повторите через пару секунд\n");
+        return;
+    }
+    if (g_argc >= 2 && streq(g_argv[1], "install")) {
+        if (g_argc == 2) { lxstore::installRoot(); pr("ставлю слой Linux, ход видно в окне \"Программы Linux\"\n"); return; }
+        for (int i = 2; i < g_argc; ++i) {
+            lxstore::App a;
+            if (!lxstore::find(g_argv[i], a)) { pr("нет такой программы: "); pr(g_argv[i]); pr("\n"); continue; }
+            lxstore::install(g_argv[i]);
+            pr("ставлю "); pr(a.name); pr("\n");
+        }
+        return;
+    }
+    if (g_argc == 3 && streq(g_argv[1], "open")) { desk::launchLayerApp(g_argv[2]); return; }
+    if (g_argc == 2 && streq(g_argv[1], "stop")) { lx::killAll(); pr("программы Linux закрыты\n"); return; }
+    if (g_argc == 3 && streq(g_argv[1], "remove")) { lxstore::remove(g_argv[2]); return; }
     if (g_argc == 2 && streq(g_argv[1], "oops")) {
         lx::armOops();
         pr("следующий системный вызов программы Linux вызовет ошибку в ядре; программа должна остановиться\n");
@@ -456,6 +482,7 @@ void cmdLinux() {
     if (g_argc > 2 && streq(g_argv[1], "-r")) { root = g_argv[2]; first = 3; }
     if (g_argc <= first) {
         pr("linux [-r корень] программа [аргументы] - запустить программу Linux x86-64\n");
+        pr("linux list | install [имя] | open имя | remove имя | stop - программы из каталога\n");
         pr("  -r  папка с корнем Linux (например, распакованный Alpine): там свои /bin и /lib\n");
         return;
     }

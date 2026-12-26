@@ -2,6 +2,7 @@
 // ссылки. На FAT и exFAT ссылок нет, поэтому храним их как Cygwin: маленький файл,
 // который начинается с "!<symlink>", дальше путь цели (у нас UTF-8, без нуля в конце).
 #include "internal.hpp"
+#include "../fs/linuxpack.hpp"
 #include "path.hpp"
 #include "../fs/ramfs.hpp"
 #include "../lib/string.h"
@@ -76,57 +77,103 @@ fs::Node* mounted(Proc* p, const char* done, int dl, const char* name) {
 }
 }
 
-void* lookupLinux(Proc* p, const char* lpath, bool followLast, char* resolved) {
+namespace {
+constexpr int STACK_CAP = linuxpack::MAX_LAYERS + 1;
+
+// Одно место пути во всех слоях: слои программ, последним общий корень (если место в нём есть).
+struct Stack {
+    fs::Node* n[STACK_CAP];
+    int count = 0;
+    fs::Node* main() const { return count ? n[count - 1] : nullptr; }
+    void only(fs::Node* x) { n[0] = x; count = x ? 1 : 0; }
+};
+
+fs::Node* child(fs::Node* d, const char* name) {
+    fs::Node* k = fs::find(d, name);
+    if (k) return k;
+    fs::list(d);
+    return fs::find(d, name);
+}
+
+// Шаг вниз. Файл верхнего слоя закрывает всё под собой, папки складываются.
+void step(Stack& s, const char* name) {
+    Stack r;
+    for (int i = 0; i < s.count; ++i) {
+        fs::Node* k = s.n[i]->isDir ? child(s.n[i], name) : nullptr;
+        if (!k) continue;
+        if (!k->isDir) { if (!r.count) r.only(k); else continue; break; }
+        r.n[r.count++] = k;
+    }
+    s = r;
+}
+
+void rootStack(Proc* p, Stack& s) {
+    for (int i = 0; p->layers && i < linuxpack::MAX_LAYERS; ++i)
+        if (p->layers >> i & 1) if (fs::Node* r = linuxpack::layerRoot(i)) s.n[s.count++] = r;
+    char our[PATH_CAP * 2];
+    ourPath(p, "/", our, sizeof(our));
+    if (fs::Node* base = fs::lookup(our, nullptr)) s.n[s.count++] = base;
+    else s.count = 0;
+}
+
+bool walkLinux(Proc* p, const char* lpath, bool followLast, char* resolved, Stack& out) {
     char path[PATH_CAP];
-    if (!joinPath("/", lpath, path, PATH_CAP)) return nullptr;
+    if (!joinPath("/", lpath, path, PATH_CAP)) return false;
     for (int hops = 0; hops <= MAX_LINKS; ++hops) {
         // Идём по частям пути; встретили ссылку - подставляем цель и начинаем заново.
         char done[PATH_CAP] = "/";
         int dl = 1;
         const char* s = path + 1;
-        fs::Node* cur = nullptr;
-        {
-            char our[PATH_CAP * 2];
-            ourPath(p, "/", our, sizeof(our));
-            cur = fs::lookup(our, nullptr);
-        }
+        Stack cur;
+        rootStack(p, cur);
         bool restarted = false;
-        while (cur && *s) {
+        while (cur.count && *s) {
             const char* e = s;
             while (*e && *e != '/') ++e;
             int l = (int)(e - s);
             bool last = !*e || !e[1];
-            if (!cur->isDir) return nullptr;
+            if (!cur.main()->isDir) return false;
             char name[PATH_CAP];
-            if (l >= PATH_CAP) return nullptr;
+            if (l >= PATH_CAP) return false;
             memcpy(name, s, (u64)l); name[l] = 0;
-            fs::Node* next = mounted(p, done, dl, name);
-            if (!next) next = fs::find(cur, name);
-            if (!next) { fs::list(cur); next = fs::find(cur, name); }
-            if (!next) return nullptr;
+            if (fs::Node* m = mounted(p, done, dl, name)) cur.only(m);
+            else step(cur, name);
+            fs::Node* next = cur.main();
+            if (!next) return false;
             char target[PATH_CAP];
             if ((!last || followLast) && !next->isDir && linkTarget(next, target, PATH_CAP) >= 0) {
-                char base[PATH_CAP];
-                scopy(base, done, PATH_CAP);
                 char joined[PATH_CAP * 2];
-                if (!joinPath(base, target, joined, PATH_CAP)) return nullptr;
+                if (!joinPath(done, target, joined, PATH_CAP)) return false;
                 int jl = (int)strlen(joined);
-                if (*e) { scopy(joined + jl, e, (int)sizeof(joined) - jl); }
-                if (!joinPath("/", joined, path, PATH_CAP)) return nullptr;
+                if (*e) scopy(joined + jl, e, (int)sizeof(joined) - jl);
+                if (!joinPath("/", joined, path, PATH_CAP)) return false;
                 restarted = true;
                 break;
             }
             if (dl > 1 && dl < PATH_CAP - 1) done[dl++] = '/';
             for (int i = 0; i < l && dl < PATH_CAP - 1; ++i) done[dl++] = name[i];
             done[dl] = 0;
-            cur = next;
             s = *e ? e + 1 : e;
         }
         if (restarted) continue;
-        if (cur && resolved) scopy(resolved, done, PATH_CAP);
-        return cur;
+        if (cur.count && resolved) scopy(resolved, done, PATH_CAP);
+        out = cur;
+        return cur.count > 0;
     }
-    return nullptr;   // ELOOP
+    return false;   // ELOOP
+}
+}
+
+void* lookupLinux(Proc* p, const char* lpath, bool followLast, char* resolved) {
+    Stack s;
+    return walkLinux(p, lpath, followLast, resolved, s) ? s.main() : nullptr;
+}
+
+int mergedDirs(Proc* p, const char* lpath, void** out, int cap) {
+    Stack s;
+    if (!p->layers || !walkLinux(p, lpath, true, nullptr, s) || s.count > cap) return 0;
+    for (int i = 0; i < s.count; ++i) { if (!s.n[i]->isDir) return 0; fs::list(s.n[i]); out[i] = s.n[i]; }
+    return s.count;
 }
 
 int linuxPathOf(Proc* p, int dirfd, const char* upath, char* out) {

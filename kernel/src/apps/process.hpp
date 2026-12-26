@@ -41,6 +41,7 @@ bool pollEvent(Event* out);
 
 int  maxSlots();
 bool slotRunning(int slot);
+bool slotCrashed(int slot);      // последняя программа слота закончилась исключением
 const char* slotName(int slot);
 yvak::u32* canvasOf(int slot);
 const Canvas* canvas(int slot);

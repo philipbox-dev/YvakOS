@@ -27,6 +27,7 @@ struct Slot {
     bool used = false;
     volatile bool running = false;
     volatile bool launch = false;
+    volatile bool crashed = false;
     const char* name = "";
     const u8* data = nullptr;
     u64 size = 0;
@@ -114,6 +115,7 @@ void runnerEntry() {
             mapAndCopy(s);
             if (!s->cr3) { klog::f("программа %s: не хватило памяти под адресное пространство\n", s->name ? s->name : "?"); s->running = false; s->launch = false; continue; }
             s->et = 0; s->eh = 0;
+            s->crashed = false;
             s->running = true;
             s->launch = false;
             klog::f("программа %s: запуск, %llu байт\n", s->name ? s->name : "?", s->size);
@@ -171,7 +173,7 @@ int launch(const char* name, const u8* data, u64 size) {
 
 void onFault(interrupts::Registers* r) {
     Slot* s = current();
-    if (s) s->dirty = true;
+    if (s) { s->dirty = true; s->crashed = true; }
     u64 cr2 = 0;
     asm volatile("mov %%cr2, %0" : "=r"(cr2));
     klog::f("программа %s упала: исключение %llu, rip %llx (смещение %llx), адрес %llx\n",
@@ -298,6 +300,7 @@ bool pollEvent(Event* out) {
 
 int  maxSlots() { return MAX; }
 // Ждущая запуска программа тоже живая: окно не должно закрыться раньше, чем она стартовала.
+bool slotCrashed(int slot) { return slot >= 0 && slot < MAX && g_slot[slot] && g_slot[slot]->crashed; }
 bool slotRunning(int slot) { return slot >= 0 && slot < MAX && g_slot[slot] && (g_slot[slot]->running || g_slot[slot]->launch); }
 const char* slotName(int slot) { return (slot >= 0 && slot < MAX && g_slot[slot]) ? g_slot[slot]->name : ""; }
 const Canvas* canvas(int slot) {

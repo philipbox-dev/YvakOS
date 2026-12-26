@@ -1531,7 +1531,7 @@ void provideInput(const char* line) {
     g_inputBuf[i] = 0; g_inputReady = true;
 }
 void postEvent(int type, int a, int b) { evPush(type, a, b); }
-void stop() { if (active()) { emit_("\n[stopped]\n"); finishRun(); } }
+void stop() { if (active()) { emit_("\n[остановлено]\n"); finishRun(); } }
 bool compileInfo(const char* src, Out out) {
     g_out = out; resetAll();
     src = withImports(src);

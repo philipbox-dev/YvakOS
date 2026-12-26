@@ -18,6 +18,9 @@
 #include "../lib/klog.hpp"
 #include "../lib/string.h"
 #include "../ui/launchfx.hpp"
+#include "../fs/linuxpack.hpp"
+#include "../lx/store.hpp"
+#include "../ui/locale.hpp"
 
 namespace lfx = yvak::ui::launchfx;
 
@@ -742,7 +745,7 @@ bool findRoot(char* out, int cap, const char* need = "/usr/bin/ywpe") {
     if (*c && ok(c)) { scopy(out, c, cap); return true; }
     // Сначала свой сжатый корень с раздела EFI (идёт с системой), потом папка на
     // разделе данных: так браузер работает и на флешке без раздела данных.
-    mount::mountLinuxPack();
+    linuxpack::mountAll();
     static const char* FIXED[] = { "/linux/debian", "/home/linux/debian" };
     for (const char* f : FIXED) if (ok(f)) { scopy(out, f, cap); return true; }
     // Флешки и разделы: /media/<имя>/linux/debian или /media/<имя>/deb.
@@ -865,7 +868,7 @@ bool launchLinuxPlayer(const char* path) {
 bool launchLinuxApp(const char* appDir, const char* run, bool x11, const char* name, const char* icon) {
     char root[256];
     if (!findRoot(root, sizeof(root), x11 ? "/usr/bin/yx11" : "/usr/bin/ywpe")) {
-        notify(name, x11 ? "Нет корня Linux с X11 (linux/debian на разделе данных)." : "Нет корня Linux (linux/debian на разделе данных).",
+        notify(name, x11 ? "Нужен слой Linux: поставьте его в окне \"Программы Linux\"" : "Нужен слой Linux: поставьте его в окне \"Программы Linux\"",
                "shield-alert", N_WARN);
         return false;
     }
@@ -887,6 +890,45 @@ bool launchLinuxApp(const char* appDir, const char* run, bool x11, const char* n
         return false;
     }
     beginLaunch(pid, -1, icon && *icon ? icon : "app-program");
+    lx::reap(pid);
+    return true;
+}
+
+bool launchLayerApp(const char* id) {
+    lxstore::LaunchInfo info;
+    if (!lxstore::launchInfo(id, info)) { notify("Программы Linux", "Программа не открылась: её слой повреждён, поставьте заново", "shield-alert", N_WARN); return false; }
+    if (info.terminal) {
+        const char* argv[] = { info.run, nullptr };
+        return launchLinuxTerminal(info.run, 1, argv, info.name) != nullptr;
+    }
+    char root[256], home[256], layer[64] = "/linux/apps/";
+    if (!findRoot(root, sizeof(root), "/usr/bin/yx11")) { notify(info.name, "Слой Linux не подключён: откройте \"Программы Linux\"", "shield-alert", N_WARN); return false; }
+    scopy(layer + strlen(layer), id, (int)(sizeof(layer) - strlen(layer)));
+    fs::pathOf(homeDir(), home, sizeof(home));
+    fs::mkdirs("/tmp/linux");
+    ensureMediaDir(root);
+    const lx::Mount mounts[] = { { "/", layer }, { "/media/home", home }, { "/tmp", "/tmp/linux" } };
+    const char* argv[] = { "yx11", "-t", info.name, info.run, nullptr };
+    // Переменные программы через пробел, язык - как у системы.
+    constexpr int ENV_MAX = 8;
+    const char* env[ENV_MAX + 1] = {};
+    int n = 0;
+    if (!ui::locale::english) env[n++] = "LANG=ru_RU.UTF-8";
+    for (char* s = info.env; *s && n < ENV_MAX;) {
+        env[n++] = s;
+        while (*s && *s != ' ') ++s;
+        if (*s) *s++ = 0;
+    }
+    char err[160] = {};
+    int pid = lx::spawnMounted(root, "/usr/bin/yx11", "/media/home", 4, argv, mounts, 3, err, sizeof(err), env);
+    if (pid < 0) {
+        char msg[220] = "Не запустилась: ";
+        int l = (int)strlen(msg);
+        scopy(msg + l, err, (int)sizeof(msg) - l);
+        notify(info.name, msg, "shield-alert", N_WARN);
+        return false;
+    }
+    beginLaunch(pid, -1, info.icon);
     lx::reap(pid);
     return true;
 }

@@ -329,6 +329,23 @@ IMG_BINS := $(patsubst images/%.png,$(BUILD)/img/%.ykt,$(filter %.png,$(IMG_SRCS
             $(patsubst images/%.jpeg,$(BUILD)/img/%.ykt,$(filter %.jpeg,$(IMG_SRCS))) \
             $(WALL_BIN) $(WALLPAPER_BINS) $(WALLSET_BINS) $(AVATAR_BINS) $(SOUND_BINS) $(DOCPAK)
 
+# Полная сборка везёт все обои, остальные - свои: картинки и делали образ одинаково большим.
+WALLS_text    :=
+WALLS_legkaya :=
+WALLS_aurora  := Aurora Зима Запад Берёзы Брусок
+WALLS_zen     := Zen Галька Роса Берёзы Зима
+WALLS_yvak95  := Машзал Пульт Цех
+WALLS_mostech := Москва Мостех Кружок Берёзы
+WALLS_kruzhok := Кружок Берёзы Кольцо
+WALLS_radio   := Радиола Перекур Запад
+WALLS_razum   := Машзал
+WALLS_tablo   := Кольцо Пульт Цех
+WALLS_BASE    := $(BUILD)/img/oboi-Шестерёнки@720.jpg $(BUILD)/img/oboi-Шестерёнки@1080.jpg
+ifneq ($(PROFILE),full)
+IMG_BINS := $(filter-out $(BUILD)/img/oboi-%,$(IMG_BINS)) \
+            $(filter $(foreach w,$(WALLS_$(PROFILE)),$(BUILD)/img/oboi-$(w)@%) $(WALLS_BASE),$(IMG_BINS))
+endif
+
 # Модель (~900 МБ) едет только в сборке Разум: остальным она не нужна, а образ
 # вырос бы в разы. В полную сборку - по желанию: make WITH_MODEL=1 iso.
 ifeq ($(LITE),1)
@@ -341,7 +358,7 @@ else
 MODEL_SRC :=
 endif
 
-MODMAP := $(BUILD)/modmap
+MODMAP := $(BUILD)/modmap$(PSUF)
 
 $(MODMAP): Makefile $(IMG_BINS) $(MODEL_SRC)
 	@mkdir -p $(@D)
@@ -546,7 +563,8 @@ $(BUILD)/img/%.ykt: images/%.jpeg tools/png2ykt.py
 
 $(LIMINECONF): limine.base.conf Makefile $(USER_BINS) $(MODMAP)
 	@mkdir -p $(@D)
-	@cp limine.base.conf $@
+	@# Ядро в ISO сжато (Limine разжимает сам, знак $$ перед путём): 21 МБ вместо 34.
+	@sed 's|path: boot():/boot/ydro.elf|path: $$boot():/boot/ydro.elf.gz|' limine.base.conf > $@
 	@printf '    cmdline: profile=%s\n' "$(PROFILE)" >> $@
 	@for p in $(USER_PROGS); do \
 	  printf '    module_path: boot():/boot/%s.bin\n    module_string: %s.bin\n' "$$p" "$$p" >> $@; \
@@ -951,7 +969,8 @@ $(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
 	@file -b $(KERNEL) | grep -q x86-64 \
 	  || { echo "ОШИБКА: $(KERNEL) собран не под x86-64 - образ делать нельзя."; \
 	       echo "        Сделай: make clean && make"; exit 1; }
-	cp $(KERNEL) $(BUILD)/iso_root$(PSUF)/boot/ydro.elf
+	strip -s -o $(BUILD)/iso_root$(PSUF)/boot/ydro.elf $(KERNEL)
+	gzip -9n $(BUILD)/iso_root$(PSUF)/boot/ydro.elf
 	cp $(USER_BINS) $(BUILD)/iso_root$(PSUF)/boot/
 	@# strip обязателен: пустой список после конкатенации остаётся строкой из
 	@# пробелов, и $(if) считает её непустой - cp уходит без аргументов.
@@ -963,7 +982,7 @@ $(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
 	cp $(LIMINE_DIR)/limine-bios.sys      $(BUILD)/iso_root$(PSUF)/boot/limine/
 	cp $(LIMINE_DIR)/limine-bios-cd.bin   $(BUILD)/iso_root$(PSUF)/boot/limine/
 	cp $(LIMINE_DIR)/BOOTX64.EFI          $(BUILD)/iso_root$(PSUF)/EFI/BOOT/
-ifeq ($(LITE),1)
+ifneq ($(filter 1 legkaya text,$(LITE) $(PROFILE)),)
 	@# Свой загрузочный раздел UEFI вместо готового limine-uefi-cd.bin.
 	@# Тот занимает ровно 3 МиБ, потому что несёт загрузчики для всех
 	@# архитектур сразу; нам нужен один BOOTX64.EFI, и он помещается в 512 КиБ.
@@ -981,10 +1000,13 @@ ifeq ($(LITE),1)
 	@mdir -i $(BUILD)/esp-lite.img ::/EFI/BOOT | grep -qi BOOTX64 \
 	  || { echo "ОШИБКА: BOOTX64.EFI не попал в загрузочный раздел"; exit 1; }
 	cp $(BUILD)/esp-lite.img $(BUILD)/iso_root$(PSUF)/boot/limine/limine-uefi-cd.bin
-	@# Сжатие ядра: Limine умеет разжимать модули на лету, а ELF ужимается вдвое.
-	@strip -s $(BUILD)/iso_root$(PSUF)/boot/ydro.elf 2>/dev/null || true
 else
 	cp $(LIMINE_DIR)/limine-uefi-cd.bin   $(BUILD)/iso_root$(PSUF)/boot/limine/
+endif
+ifneq ($(MODEL_SRC),)
+	@# Модель раздаётся вместе с текстом её лицензии и указанием автора.
+	cp docs/licenses/llama-3.2.txt $(BUILD)/iso_root$(PSUF)/LLAMA-LICENSE.txt
+	printf 'Built with Llama\nModel: Llama 3.2 1B Instruct, converted to .ykm\nLlama 3.2 is licensed under the Llama 3.2 Community License, Copyright (c) Meta Platforms, Inc. All Rights Reserved.\n' > $(BUILD)/iso_root$(PSUF)/NOTICE.txt
 endif
 	xorriso -as mkisofs -R -r -J \
 	  -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \

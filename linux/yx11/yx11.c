@@ -205,6 +205,7 @@ static void mapRequest(Window w) {
     if (!XGetWindowAttributes(dpy, w, &a)) return;
     Window owner = None;
     XGetTransientForHint(dpy, w, &owner);
+    if (owner == root) owner = None;      /* SDL пишет хозяином корень: это обычное главное окно */
     char* nm = NULL;
     XFetchName(dpy, w, &nm);
     fprintf(stderr, "yx11: окно 0x%lx %dx%d, хозяин 0x%lx, имя %s\n", w, a.width, a.height, owner, nm ? nm : "-");

@@ -3,6 +3,7 @@
 
 #include "packed.hpp"
 #include "icon_filter.hpp"
+#include "image.hpp"
 #include "../lib/lock.hpp"
 extern "C" const yvak::u8 yvak_uiicons_start[];
 extern "C" const yvak::u8 yvak_uiicons_end[];
@@ -101,6 +102,34 @@ bool init() {
 }
 
 bool has(const char* name) { return firstOf(name) >= 0; }
+
+bool addPicture(const char* name, const u8* data, u64 size) {
+    static char names[64][32];
+    static int used = 0;
+    Surface pic;
+    if (firstOf(name) >= 0) return true;
+    if (!decodeImage(data, size, pic) || !pic.px) return false;
+    Guard gd(g_filtLock);
+    if (used >= 64 || g_n >= MAX || firstOf(name) >= 0) return false;
+    char* keep = names[used++];
+    int k = 0;
+    for (; name[k] && k < 31; ++k) keep[k] = name[k];
+    keep[k] = 0;
+    // Строки подряд: рисование ждёт картинку без отступов.
+    u32* px = static_cast<u32*>(allocBytes((u64)pic.w * pic.h * 4));
+    if (!px) return false;
+    for (int y = 0; y < pic.h; ++y) for (int x = 0; x < pic.w; ++x) px[y * pic.w + x] = pic.row(y)[x];
+    int i = g_n;
+    g_img[i] = Image{ (const u8*)px, pic.w, pic.h, 1, 0, 0 };
+    pic.release();
+    g_name[i] = keep;
+    g_next[i] = -1;
+    u32 h = hashOf(keep);
+    g_chain[i] = g_head[h];
+    __atomic_store_n(&g_n, i + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_head[h], i, __ATOMIC_RELEASE);
+    return true;
+}
 
 void setBreeze(bool on) { g_breeze = on; }
 

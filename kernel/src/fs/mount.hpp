@@ -43,9 +43,12 @@ int  homeFsType();
 yvak::u64 homeFreeBytes();
 yvak::u64 homeTotalBytes();
 
-// Сжатый корень Linux с раздела EFI (linux/root.ylx) в /linux/debian, только для чтения.
-// Повторный вызов ничего не делает. false - образа нет.
-bool mountLinuxPack();
+// Сжатый образ .ylx с раздела данных (onHomePart, путь внутри него) или с раздела EFI.
+vol::Volume* openPack(bool onHomePart, const char* path);
+// Том только для чтения папкой в дереве и обратно. Сам том после detachVolume не удаляется:
+// его могут дочитывать помощники распаковки.
+fs::Node* attachVolume(fs::Node* parent, const char* name, vol::Volume* v);
+void detachVolume(fs::Node* n);
 
 // Кладёт файл в корень раздела EFI на диске, с которого загрузились.
 bool saveToBootEsp(const char* name, const char* data, yvak::u64 len);

@@ -12,6 +12,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'release/2.0'
 PREFIX = 'yvakos-2.0'
+# Разум последним: в нём языковая модель, она лежит рядом с репозиторием, а не в нём.
+PROFILES = ('full', 'aurora', 'zen', 'legkaya', 'text', 'yvak95', 'mostech', 'kruzhok', 'radio', 'tablo', 'razum')
+MODEL = ROOT / 'models/model.ykm'
 # Only versioned files and the explicitly named new source paths in this working tree.
 EXTRA = ('kernel/src/ui/en.inc', 'kernel/src/ui/locale.hpp', 'kernel/src/ui/locale.cpp',
          'kernel/src/ui/liquid.hpp', 'kernel/third_party/liquid-glass/LICENSE',
@@ -62,7 +65,10 @@ def build():
                 with (tree / name).open('rb') as f:
                     tar.addfile(entry, f)
         outputs = [src, guide]
-        for profile in ('full','aurora','zen','legkaya'):
+        for profile in PROFILES:
+            if profile == 'razum':
+                (tree / 'models').mkdir()
+                (tree / 'models/model.ykm').symlink_to(MODEL)
             subprocess.run(['make','-j16','PROFILE='+profile,'iso'], cwd=tree, check=True)
             suffix = '' if profile == 'full' else '-'+profile
             dest = stage / (PREFIX+suffix+'.iso')

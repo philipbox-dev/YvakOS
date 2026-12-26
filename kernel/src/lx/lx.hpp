@@ -14,6 +14,7 @@ void initCpu(int cpu);
 int  spawn(const char* root, const char* path, const char* cwd, int argc, const char* const* argv,
            char* err, int errCap);
 // То же, плюс папки нашей ФС внутри корня (не больше трёх): { "/app", "/home/Я/Приложения/X.yapp" }.
+// at "/" - слой поверх корня: папка программы /linux/apps/<id> или /linux/apps, тогда все.
 struct Mount { const char* at; const char* to; };
 // Где лежит /root программ Linux у вошедшего пользователя.
 void userRootDir(char* out, int cap);
@@ -40,6 +41,9 @@ bool launchTagAlive(u32 tag);        // жив ли ещё хоть один п�
 int  exitCode(int pid);              // после завершения: код или 128 + номер сигнала
 int  readOutput(int pid, char* buf, int cap);   // вывод программы (stdout и stderr)
 void kill(int pid);
+int  programs();                     // сколько процессов Linux живо
+bool layerBusy(u32 layers);          // открыта ли программа из этих слоёв (linuxpack::layerMask)
+void killAll();
 void reap(int pid);                  // забыть завершившуюся программу
 // Программа, которой терминал отдаёт ввод (0 - нет), строка в её stdin, Ctrl+D.
 void setForeground(int pid);

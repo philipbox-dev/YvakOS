@@ -27,6 +27,9 @@ void initTypes(C& c) {
 
 // После main: выход с её результатом. Шесть значений как у __syscall: 0, код, нули.
 void emitStart(C& c, int mainFi) {
+    // Функция с ... копирует к себе все места под аргументы, даже пустые. Без запаса
+    // над кадром main такой вызов читал бы за верхом стека: exit() без числа падал.
+    c.b3(0x48, 0x81, 0xEC); c.d32(VA_FRAME);    // sub rsp, запас
     for (int i = 0; i < c.nthunks; ++i) { c.b(0xE8); c.d32(c.thunks[i] - (c.here() + 4)); }
     c.callFunc(mainFi);
     c.b3(0x48, 0x89, 0xC7);                     // mov rdi, rax

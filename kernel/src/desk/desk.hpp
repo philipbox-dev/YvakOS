@@ -107,6 +107,8 @@ bool importAvatar(const char* path, char* nameOut, int cap);
 bool drawLogo(Painter& p, Rect r);
 enum Brand { BRAND_OS = 0, BRAND_INC = 1 };
 bool drawBrand(Painter& p, Rect r, Brand which);
+// Номер версии плакатом: крупные цифры с объёмной тенью. Возвращает ширину.
+int drawRelease(Painter& p, int x, int y, int size, Color face, Color side);
 bool hasLogo();
 void refreshWallpapers();
 // Перерисовать обои после смены режима заполнения или "для всех экранов".

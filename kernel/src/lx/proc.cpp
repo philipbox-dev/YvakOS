@@ -2,6 +2,7 @@
 // execve, выход и wait4.
 #include "lx.hpp"
 #include "internal.hpp"
+#include "../fs/linuxpack.hpp"
 #include "sys.hpp"
 #include "proc.hpp"
 #include "path.hpp"
@@ -455,10 +456,12 @@ void lxKickAll() {
 }
 
 void setMounts(Proc* p, const Mount* m, int n) {
+    p->layers = 0;
     for (int i = 0; i < MAX_MOUNTS; ++i) {
         bool on = m && i < n && m[i].at && m[i].to;
         scopy(p->mountAt[i], on ? m[i].at : "", (int)sizeof(p->mountAt[i]));
         scopy(p->mountTo[i], on ? m[i].to : "", PATH_CAP);
+        if (on && !strcmp(m[i].at, "/")) p->layers |= linuxpack::layerMask(m[i].to);
     }
 }
 
@@ -522,7 +525,15 @@ int spawnTop(const char* ourPath, const char* root, const char* cwd, int argc, c
                                                pty ? "SHELL=/bin/bash" : "SHELL=/bin/sh", scale, zone };
         int envc = BASE;
         if (pty) envp[envc++] = "COLORTERM=truecolor";
-        for (int i = 0; env && env[i] && envc < BASE + EXTRA + 1; ++i) envp[envc++] = env[i];
+        // Переданная переменная заменяет стандартную: getenv берёт первую из одинаковых.
+        for (int i = 0; env && env[i]; ++i) {
+            int len = 0;
+            while (env[i][len] && env[i][len] != '=') ++len;
+            int at = 0;
+            while (at < envc && (strncmp(envp[at], env[i], (u64)len) || envp[at][len] != '=')) ++at;
+            if (at == envc) { if (envc == BASE + EXTRA) break; ++envc; }
+            envp[at] = env[i];
+        }
         r = execInto(p, ourPath, argc, argv, envc, envp, entry, sp, err, errCap);
     }
     if (r) {
@@ -569,6 +580,7 @@ i64 doClone(Proc* p, Task* t, Registers* r, u64 flags, u64 newsp, u64 ptid, u64 
             scopy(cp->mountAt[i], p->mountAt[i], (int)sizeof(cp->mountAt[i]));
             scopy(cp->mountTo[i], p->mountTo[i], PATH_CAP);
         }
+        cp->layers = p->layers;
         scopy(cp->exe, p->exe, PATH_CAP);
         cp->ppid = (flags & CLONE_PARENT) ? p->ppid : p->pid;
         cp->pgid = p->pgid;

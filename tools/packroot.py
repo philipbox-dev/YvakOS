@@ -81,11 +81,15 @@ def content(n):
 
 
 def main():
-    if len(sys.argv) != 3:
+    layer = "--layer" in sys.argv        # слой программы (tools/lxstore.py), не целый корень
+    args = [a for a in sys.argv[1:] if a != "--layer"]
+    if len(args) != 2:
         print(__doc__)
         return 1
-    root, out = sys.argv[1], sys.argv[2]
-    if not os.path.exists(os.path.join(root, "usr/bin/ywpe")):
+    root, out = args
+    if layer:
+        EMPTY.clear()
+    elif not os.path.exists(os.path.join(root, "usr/bin/ywpe")):
         print("packroot: в " + root + " нет usr/bin/ywpe")
         return 1
     nodes = walk(root)

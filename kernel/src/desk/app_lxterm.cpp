@@ -80,7 +80,7 @@ public:
         cw = (advance64(f, 'M') + 32) >> 6;
         ch = lineHeight(f) + 2;
         minW = 360; minH = 200;
-        setIcon("terminal");
+        setIcon("app-terminal");
     }
 
     ~LxTerm() override { stop(); }
@@ -336,16 +336,17 @@ public:
 Window* launchLinuxTerminal(const char* path, int argc, const char* const* argv, const char* title) {
     char root[256];
     if (!linuxRootPath(root, sizeof(root))) {
-        notify(title, "Нет корня Linux (linux/debian на разделе данных или root.ylx на системном).", "shield-alert", N_WARN);
+        notify(title, "Нужен слой Linux: поставьте его в окне \"Программы Linux\"", "shield-alert", N_WARN);
         return nullptr;
     }
     char home[256];
     fs::pathOf(homeDir(), home, sizeof(home));
-    const lx::Mount mounts[] = { { "/media/home", home } };
+    // Терминал видит все поставленные программы сразу.
+    const lx::Mount mounts[] = { { "/media/home", home }, { "/", "/linux/apps" } };
     auto* w = new LxTerm(title);
     if (!w) return nullptr;
     char err[160] = {};
-    if (!w->start(root, path, argc, argv, mounts, 1, "/media/home", err, sizeof(err))) {
+    if (!w->start(root, path, argc, argv, mounts, 2, "/media/home", err, sizeof(err))) {
         char msg[220] = "Не запустилась: ";
         int l = (int)strlen(msg);
         scopy(msg + l, err, (int)sizeof(msg) - l);

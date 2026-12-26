@@ -131,12 +131,12 @@ void Engine::findFast() {
         scopy(h.icon, programIcon(nm), 32); scopy(h.path, nm, 200);
         add(h);
     }
-    js::InstalledApp mine[16];
-    int nm = js::installedApps(mine, 16);
+    js::InstalledApp mine[48];
+    int nm = js::installedApps(mine, 48);
     for (int i = 0; i < nm; ++i) {
         if (!contains(mine[i].name, q_)) continue;
         h = Hit{}; h.kind = K_MYAPP;
-        scopy(h.title, mine[i].name, 64); scopy(h.sub, "Моё приложение", 128);
+        scopy(h.title, mine[i].name, 64); scopy(h.sub, strncmp(mine[i].path, "/linux/", 7) ? "Моё приложение" : "Программа Linux", 128);
         scopy(h.icon, mine[i].icon, 32); scopy(h.path, mine[i].path, 200);
         add(h);
     }

@@ -1,5 +1,6 @@
 // ЫвакОС - аватарки пользователя.
 
+#include "../version.hpp"
 #include "desk.hpp"
 #include "../fs/paths.hpp"
 #include "../apps/shell.hpp"
@@ -171,6 +172,15 @@ bool drawLogo(Painter& p, Rect r) {
 
 // Логотипы вписываем с полями по видимой части: у картинок щедрый прозрачный
 // край, а у словесного ещё и пыль в альфе, поэтому порог, а не "не ноль".
+int drawRelease(Painter& p, int x, int y, int size, Color face, Color side) {
+    const Face* f = font(size, 800);
+    int w = textWidth(f, YVAK_VERSION), depth = size / 14;
+    Rect r(x, y, w + 4, size * 5 / 4);
+    for (int i = depth; i > 0; --i) p.textIn(r.offset(i, i), YVAK_VERSION, f, side, AL_LEFT | AL_VCENTER);
+    p.textIn(r, YVAK_VERSION, f, face, AL_LEFT | AL_VCENTER);
+    return w + depth;
+}
+
 bool drawBrand(Painter& p, Rect r, Brand which) {
     static constexpr int ALPHA_FLOOR = 40;
     static const char* const FILES[2] = { "/usr/share/yvakos/yvakOS.ykt", "/usr/share/yvakos/yvakinc.ykt" };

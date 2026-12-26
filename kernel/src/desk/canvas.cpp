@@ -179,7 +179,8 @@ public:
     void onTimer() override { if (g_dirty) { g_dirty = false; invalidate(); } }
     bool onKey(const KeyEvent& e) override {
         if (!e.down) return false;
-        if (e.key == keyboard::K_ESC && lang::active()) { lang::stop(); return true; }
+        // Esc останавливает программу и убирает её окно, иначе оно висело бы с последним кадром.
+        if (e.key == keyboard::K_ESC && lang::active()) { lang::stop(); close(); return true; }
         if (lang::active()) lang::postEvent(1, (int)keyboard::legacyCode({ e.cp, e.key, e.mods, 1 }), 0);
         return true;
     }

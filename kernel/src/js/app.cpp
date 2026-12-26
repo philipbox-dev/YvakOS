@@ -14,6 +14,8 @@
 #include "../lib/klog.hpp"
 #include "../lib/new.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../fs/linuxpack.hpp"
+#include "../lx/store.hpp"
 
 namespace yvak::js {
 using namespace yvak::ui;
@@ -978,7 +980,10 @@ void askConsent(const char* path, const char* name, u32 perms) {
     });
 }
 
+namespace { constexpr const char* LAYER_DIR = "/linux/apps/"; }
+
 ui::Window* runApp(const char* path, AppOut out) {
+    if (!strncmp(path, LAYER_DIR, strlen(LAYER_DIR))) { desk::launchLayerApp(path + strlen(LAYER_DIR)); return nullptr; }
     fs::Node* n = fs::resolve(path, nullptr);
     if (!n) return nullptr;
     char dir[256], name[96] = {}, icon[32] = {}, main[96] = "main.js";
@@ -1117,7 +1122,24 @@ bool installApp(const char* path, char* nameOut, int cap) {
     return c != nullptr;
 }
 
-int installedApps(InstalledApp* out, int cap) {
+namespace {
+// Программы Linux из окна "Программы Linux" стоят в Пуске рядом со своими.
+int layerApps(InstalledApp* out, int cap) {
+    int n = 0;
+    for (int i = 0; i < linuxpack::MAX_LAYERS && n < cap; ++i) {
+        const char* id = linuxpack::layerId(i);
+        lxstore::LaunchInfo info;
+        if (!*id || !lxstore::launchInfo(id, info)) continue;
+        InstalledApp& a = out[n++];
+        scopy(a.path, LAYER_DIR, sizeof(a.path));
+        scopy(a.path + strlen(LAYER_DIR), id, (int)(sizeof(a.path) - strlen(LAYER_DIR)));
+        scopy(a.name, info.name, sizeof(a.name));
+        scopy(a.icon, info.icon, sizeof(a.icon));
+    }
+    return n;
+}
+
+int ownApps(InstalledApp* out, int cap) {
     fs::Node* d = fs::find(desk::homeDir(), "Приложения");
     if (!d || !d->isDir) return 0;
     fs::list(d);
@@ -1143,6 +1165,13 @@ int installedApps(InstalledApp* out, int cap) {
         ++n;
     }
     return n;
+}
+
+}
+
+int installedApps(InstalledApp* out, int cap) {
+    int n = ownApps(out, cap);
+    return n + layerApps(out + n, cap - n);
 }
 
 bool isAppPath(const char* name) { return hasSuffix(name, ".yapp"); }

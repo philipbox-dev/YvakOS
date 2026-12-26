@@ -583,6 +583,18 @@ public:
             p.textIn(hr, hint, F.small, t.textDim, AL_CENTER | AL_VCENTER);
         }
 
+        // Плакат версии в правом нижнем углу: на маленьком экране он налез бы на карточку.
+        // Стоит над кнопками питания, бумажный: на красном круге сцены красный терялся.
+        constexpr int PLATE_W = 250, PLATE_H = 176, ABOVE_BUTTONS = 40 + 46 + 28;
+        Rect plate(area().right() - 40 - PLATE_W, area().bottom() - ABOVE_BUTTONS - PLATE_H, PLATE_W, PLATE_H);
+        if (plate.x > cardR.right() + 40 && plate.y > area().y + area().h / 2) {
+            p.fillRound(plate.offset(6, 6), RADIUS, t.hardShadow);
+            p.fillRound(plate, RADIUS, t.window);
+            p.strokeRound(plate, RADIUS, 3, t.ink);
+            drawRelease(p, plate.x + 26, plate.y + 4, 96, t.accent, t.ink);
+            p.textIn(Rect(plate.x + 30, plate.bottom() - 52, plate.w - 40, 36), "ЫвакОС " YVAK_CODENAME, F.sub, t.text, AL_LEFT | AL_VCENTER);
+        }
+
         Rect lr(area().x + 40 + (lay == LOCK_SIDE ? cardR.w + 40 : 0), area().bottom() - 40 - 46, 64, 46);
         p.fillRound(lr.offset(4, 4), RADIUS_S, t.hardShadow);
         p.fillRound(lr, RADIUS_S, t.window);

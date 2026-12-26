@@ -20,5 +20,7 @@ void setBreeze(bool on);
 // Фильтр плиток приложений (iconfilter::Kind): монохром от dark к light, серые, круглые.
 void setFilter(int kind, u32 dark, u32 light);
 bool has(const char* name);
+// Своя картинка под именем name (значок программы Linux). Повторно под тем же именем не меняет.
+bool addPicture(const char* name, const u8* data, u64 size);
 }
 }
