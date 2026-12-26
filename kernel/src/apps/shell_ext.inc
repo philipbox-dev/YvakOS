@@ -1630,7 +1630,7 @@ const Cmd CMDS[] = {
     { "start", nullptr, "<приложение>", "запустить приложение (start notepad)", 3, xStart },
     { "apps", nullptr, "", "список приложений", 3, xApps },
     { "progs", nullptr, "", "программы кольца 3", 3, nullptr },
-    { "launch", nullptr, "<программа>", "запустить программу кольца 3", 3, nullptr },
+    { "launch", nullptr, "<программа|файл.bin>", "запустить программу кольца 3", 3, nullptr },
 
     { "theme", nullptr, "[dark|light|accent N]", "тема и акцентный цвет", 4, xTheme },
     { "wallpaper", nullptr, "", "следующие обои", 4, xWallpaper },

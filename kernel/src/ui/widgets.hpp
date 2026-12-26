@@ -126,6 +126,7 @@ public:
     const char* value() const { return buf; }
     int length() const { return len; }
     void selectAll();
+    void selectStem();          // имя файла без расширения
 
     char buf[512];
     int len = 0;

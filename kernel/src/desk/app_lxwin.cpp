@@ -19,6 +19,7 @@
 #include "../lib/string.h"
 #include "../ui/launchfx.hpp"
 #include "../fs/linuxpack.hpp"
+#include "../fs/writeback.hpp"
 #include "../lx/store.hpp"
 #include "../ui/locale.hpp"
 
@@ -865,6 +866,31 @@ bool launchLinuxPlayer(const char* path) {
     return true;
 }
 
+// Дом программы с окном - папка пользователя: туда смотрят окна "Открыть" и "Сохранить".
+// Свои настройки и кеши она при этом держит в /root, чтобы не сорить в домашней папке.
+constexpr const char* APP_HOME[] = {
+    "HOME=/media/home", "XDG_CONFIG_HOME=/root/.config", "XDG_CACHE_HOME=/root/.cache",
+    "XDG_DATA_HOME=/root/.local/share",
+};
+constexpr int APP_HOME_N = sizeof(APP_HOME) / sizeof(APP_HOME[0]);
+
+// Папки пользователя для боковой панели этих окон. Своих правок не затираем.
+void writeUserDirs() {
+    char dir[256], file[288];
+    lx::userRootDir(dir, sizeof(dir) - 16);
+    scopy(dir + strlen(dir), "/.config", 16);
+    scopy(file, dir, sizeof(file));
+    scopy(file + strlen(file), "/user-dirs.dirs", 20);
+    if (fs::resolve(file, nullptr)) return;
+    static constexpr char TEXT[] =
+        "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n"
+        "XDG_DOCUMENTS_DIR=\"$HOME/Документы\"\n"
+        "XDG_DOWNLOAD_DIR=\"$HOME/Загрузки\"\n"
+        "XDG_PICTURES_DIR=\"$HOME/Картинки\"\n"
+        "XDG_MUSIC_DIR=\"$HOME/Музыка\"\n";
+    if (!fs::mkdirs(dir) || !fs::writeLater(file, TEXT, sizeof(TEXT) - 1)) klog::f("lx: не записал %s\n", file);
+}
+
 bool launchLinuxApp(const char* appDir, const char* run, bool x11, const char* name, const char* icon) {
     char root[256];
     if (!findRoot(root, sizeof(root), x11 ? "/usr/bin/yx11" : "/usr/bin/ywpe")) {
@@ -880,8 +906,11 @@ bool launchLinuxApp(const char* appDir, const char* run, bool x11, const char* n
     const lx::Mount mounts[] = { { "/app", appDir }, { "/media/home", home }, { "/tmp", "/tmp/linux" } };
     const char* argv[5] = { "yx11", "-t", name, run, nullptr };
     char err[160] = {};
-    int pid = x11 ? lx::spawnMounted(root, "/usr/bin/yx11", "/root", 4, argv, mounts, 3, err, sizeof(err))
-                  : lx::spawnMounted(root, run, "/root", 1, argv + 3, mounts, 3, err, sizeof(err));
+    const char* env[APP_HOME_N + 1] = {};
+    for (int i = 0; i < APP_HOME_N; ++i) env[i] = APP_HOME[i];
+    writeUserDirs();
+    int pid = x11 ? lx::spawnMounted(root, "/usr/bin/yx11", "/root", 4, argv, mounts, 3, err, sizeof(err), env)
+                  : lx::spawnMounted(root, run, "/root", 1, argv + 3, mounts, 3, err, sizeof(err), env);
     if (pid < 0) {
         char msg[220] = "Не запустилась: ";
         int l = (int)strlen(msg);
@@ -910,9 +939,11 @@ bool launchLayerApp(const char* id) {
     const lx::Mount mounts[] = { { "/", layer }, { "/media/home", home }, { "/tmp", "/tmp/linux" } };
     const char* argv[] = { "yx11", "-t", info.name, info.run, nullptr };
     // Переменные программы через пробел, язык - как у системы.
-    constexpr int ENV_MAX = 8;
+    constexpr int ENV_MAX = 14;
     const char* env[ENV_MAX + 1] = {};
     int n = 0;
+    for (const char* e : APP_HOME) env[n++] = e;
+    writeUserDirs();
     if (!ui::locale::english) env[n++] = "LANG=ru_RU.UTF-8";
     for (char* s = info.env; *s && n < ENV_MAX;) {
         env[n++] = s;
@@ -968,6 +999,8 @@ void lxWindowsTick() {
                 if (k->icon[0]) nw->setIcon(k->icon);
             }
             w->ui = nw;
+            // LibreOffice берёт размер по экрану Xvfb, а тот бывает больше настоящего.
+            if ((int)w->reqW / s > wm::screenW() - 16 || (int)w->reqH / s > wm::screenH() - 64) nw->fitRequest();
             nw->centerOn(nullptr);
             wm::add(nw, true);
             nw->sendSize();

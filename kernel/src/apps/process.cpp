@@ -28,7 +28,8 @@ struct Slot {
     volatile bool running = false;
     volatile bool launch = false;
     volatile bool crashed = false;
-    const char* name = "";
+    char name[32] = {};
+    bool ownsData = false;
     const u8* data = nullptr;
     u64 size = 0;
     u64 base = 0;
@@ -94,6 +95,7 @@ void mapAndCopy(Slot* s) {
             memcpy(p, s->data + off, n);
         }
     }
+    if (s->ownsData) { heap::kfree(const_cast<u8*>(s->data)); s->data = nullptr; s->ownsData = false; }
     s->brk = s->base + pages * 4096;
     u64 stackBase = s->base + 0x06000000;
     // 256 КБ стека: программам на новом ЫвакCC нужна рекурсия и локальные массивы.
@@ -113,12 +115,12 @@ void runnerEntry() {
             // launch снимаю только после running: пока размечается память (на 8 МБ это
             // заметно), окно программы видело "не запущена" и закрывалось само.
             mapAndCopy(s);
-            if (!s->cr3) { klog::f("программа %s: не хватило памяти под адресное пространство\n", s->name ? s->name : "?"); s->running = false; s->launch = false; continue; }
+            if (!s->cr3) { klog::f("программа %s: не хватило памяти под адресное пространство\n", s->name); s->running = false; s->launch = false; continue; }
             s->et = 0; s->eh = 0;
             s->crashed = false;
             s->running = true;
             s->launch = false;
-            klog::f("программа %s: запуск, %llu байт\n", s->name ? s->name : "?", s->size);
+            klog::f("программа %s: запуск, %llu байт\n", s->name, s->size);
 
             sched::setCr3(sched::current(), s->cr3);
             vmm::loadSpace(s->cr3);
@@ -152,13 +154,17 @@ Slot* makeSlot(int i) {
 }
 }
 
-int launch(const char* name, const u8* data, u64 size) {
+int launch(const char* name, const u8* data, u64 size, bool takeData) {
     for (int i = 0; i < MAX; ++i) {
         Slot* s = g_slot[i] ? g_slot[i] : makeSlot(i);
         if (!s) return -1;
         if (s->running || s->launch) continue;
         s->used = true;
-        s->name = name;
+        // Имя копирую: зовущий часто держит его на своём стеке.
+        int k = 0;
+        for (; name && name[k] && k < (int)sizeof(s->name) - 1; ++k) s->name[k] = name[k];
+        s->name[k] = 0;
+        s->ownsData = takeData;
         s->data = data;
         s->size = size;
         s->dirty = false;
@@ -177,7 +183,7 @@ void onFault(interrupts::Registers* r) {
     u64 cr2 = 0;
     asm volatile("mov %%cr2, %0" : "=r"(cr2));
     klog::f("программа %s упала: исключение %llu, rip %llx (смещение %llx), адрес %llx\n",
-            s && s->name ? s->name : "?", (u64)r->vector, r->rip, s ? r->rip - s->base : 0, cr2);
+            s && s->name, (u64)r->vector, r->rip, s ? r->rip - s->base : 0, cr2);
     klog::f("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx rsp %llx\n  r8 %llx r9 %llx r10 %llx r11 %llx\n",
             r->rax, r->rbx, r->rcx, r->rdx, r->rsi, r->rdi, r->rsp, r->r8, r->r9, r->r10, r->r11);
     onExit(r);

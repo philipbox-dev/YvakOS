@@ -61,6 +61,8 @@ i64 sysMmap(Proc* p, u64 addr, u64 len, u64 prot, int flags, int fd, u64 off) {
         if (!f) return -E_BADF;
         if (f->kind == FD_ZERO) f = nullptr;              // /dev/zero - то же, что анонимная
         else if (f->kind != FD_FILE && f->kind != FD_MEMFD) return -19;   // ENODEV
+        // Дескриптор только для чтения общую запись не даёт: Firefox это проверяет.
+        else if (f->kind == FD_MEMFD && (flags & MAP_SHARED) && (prot & 2) && (f->flags & 3) == 0) return -E_ACCES;
     }
     // Кэш страниц файла - до замка памяти: под ним нельзя ждать ФС (порядок замков).
     Shm* fileShm = nullptr;
@@ -431,6 +433,14 @@ bool miscSyscall(Proc* p, Task* t, u64 nr, const u64* a, i64& ret) {
                 ret = 0;
                 return true;
             }
+            if (a[0] == 0x1001) {                           // ARCH_SET_GS
+                if (a[1] >= USER_TOP) { ret = -E_PERM; return true; }
+                if (t) t->gsBase = a[1];
+                sched::setGsBase(a[1]);
+                ret = 0;
+                return true;
+            }
+            if (a[0] == 0x1004) { u64 v = sched::gsBase(); ret = copyOut(p, a[1], &v, 8) ? 0 : -E_FAULT; return true; }
             if (a[0] == 0x1003) { u64 v = sched::fsBase(); ret = copyOut(p, a[1], &v, 8) ? 0 : -E_FAULT; return true; }
             ret = -E_INVAL;
             return true;
@@ -444,6 +454,8 @@ bool miscSyscall(Proc* p, Task* t, u64 nr, const u64* a, i64& ret) {
         case 157: ret = sysPrctl(p, t, a[0], a[1]); return true;
         case 204: { u64 m = lxCpuCount() >= 64 ? ~0ull : (1ull << lxCpuCount()) - 1; ret = a[1] < 8 ? -E_INVAL : copyOut(p, a[2], &m, 8) ? 8 : -E_FAULT; return true; }
         case 203: ret = 0; return true;                     // sched_setaffinity
+        case 187: ret = 0; return true;                     // readahead: только совет
+        case 303: ret = -E_OPNOTSUPP; return true;          // name_to_handle_at
         case 102: case 104: case 107: case 108: case 115: ret = 0; return true;   // uid, gid, euid, egid, getgroups
         case 105: case 106: case 113: case 114: case 116: case 117: case 119: case 122: case 123: ret = 0; return true;
         case 118: case 120: {                               // getresuid, getresgid

@@ -21,7 +21,8 @@ constexpr int EV_WHEEL = 7;     // колесо: x - шаги, плюс от с�
 struct Event { int type; yvak::u32 code; int x; int y; };
 
 void init();
-int  launch(const char* name, const yvak::u8* data, yvak::u64 size);
+// takeData - образ лежит в куче ядра и после загрузки больше не нужен: освободит запуск.
+int  launch(const char* name, const yvak::u8* data, yvak::u64 size, bool takeData = false);
 void onExit(yvak::interrupts::Registers* r);
 void onFault(yvak::interrupts::Registers* r);
 

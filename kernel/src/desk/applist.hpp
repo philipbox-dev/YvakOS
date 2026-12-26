@@ -86,6 +86,7 @@ Window* launchLxTerm(const char* arg);
 bool launchLayerApp(const char* id);
 // arg - архив yvakos-linux.zip: предложить поставить слой из него.
 Window* launchLxStore(const char* arg);
+Window* launchUpdate(const char* arg);
 // Видео через FFmpeg из корня (yplay): всё, что не умеет встроенный проигрыватель.
 bool launchLinuxPlayer(const char* path);
 // Ындекс на WebKit (app_browser.cpp): страницы самого браузера для yvak://, история,

@@ -19,6 +19,7 @@
 #include "../mem/heap.hpp"
 #include "../mem/pmm.hpp"
 #include "../sched/sched.hpp"
+#include "../update/update.hpp"
 
 namespace yvak::desk {
 namespace {
@@ -267,7 +268,7 @@ bool eqs(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } re
 // Обои с раздела EFI по требованию (на флешке они не едут модулями, см. Makefile):
 // по оглавлению boot/oboi.idx заводим пустые файлы, а читаем, когда картинка нужна.
 constexpr int MAX_LAZY = 96;
-struct Lazy { fs::Node* f; char alias[16]; };
+struct Lazy { fs::Node* f; char alias[40]; };
 Lazy g_lazy[MAX_LAZY];
 int g_nlazy = 0;
 
@@ -276,7 +277,7 @@ void registerLazy() {
     if (done) return;
     done = true;
     static char idx[8192];
-    int n = mount::readBootEsp("boot/oboi.idx", idx, sizeof(idx));
+    int n = mount::readBootEsp(update::idxPath(), idx, sizeof(idx));
     if (n <= 0) return;
     fs::Node* walls = fs::mkdirs(paths::BACKGROUNDS);
     for (int i = 0; i < n && g_nlazy < MAX_LAZY;) {
@@ -289,7 +290,7 @@ void registerLazy() {
         char name[96]; int k = 0;
         for (int j = b; j < bEnd && k < 95; ++j) name[k++] = idx[j];
         name[k] = 0;
-        if (aEnd - a >= 16 || !k || fs::find(walls, name)) continue;
+        if (aEnd - a >= 40 || !k || fs::find(walls, name)) continue;
         fs::Node* f = fs::createFile(walls, name);
         if (!f) continue;
         f->flags |= fs::NF_VOLATILE;
@@ -384,9 +385,14 @@ void loadLazy(const char* path) {
         for (int i = 0; i < g_nlazy; ++i) if (g_lazy[i].f == f) hit = i;
     }
     if (hit < 0) return;
-    char src[40] = "boot/";
-    int k = 5;
-    for (const char* c = g_lazy[hit].alias; *c && k < 38; ++c) src[k++] = *c;
+    // После обновления в оглавлении полный путь (os/...), у свежей системы имя в boot.
+    const char* alias = g_lazy[hit].alias;
+    bool full = false;
+    for (const char* c = alias; *c; ++c) full = full || *c == '/';
+    char src[48];
+    int k = 0;
+    if (!full) for (const char* c = "boot/"; *c; ++c) src[k++] = *c;
+    for (const char* c = alias; *c && k < 46; ++c) src[k++] = *c;
     src[k] = 0;
     u64 size = 0;
     u8* data = mount::loadBootEsp(src, size);

@@ -82,6 +82,7 @@ enum FdKind : u8 {
     FD_NONE, FD_TTY_IN, FD_TTY_OUT, FD_FILE, FD_DIR, FD_NULL, FD_ZERO, FD_RANDOM, FD_TEXT,
     FD_PIPE_R, FD_PIPE_W, FD_EVENT, FD_MEMFD, FD_SOCK, FD_EPOLL, FD_TIMER, FD_WINDOW, FD_AUDIO,
     FD_MIC,
+    FD_PROCDIR,                      // папка в /proc, список готов в text
 };
 // Открытый файл (open file description).
 struct Fd {
@@ -152,6 +153,7 @@ struct Task {
     u64 clearTid = 0;                // CLONE_CHILD_CLEARTID / set_tid_address
     char name[16] = {};              // PR_SET_NAME потока ("" - как у процесса)
     u64 fsBase = 0;                  // TLS задачи: clone (CLONE_SETTLS) и arch_prctl(ARCH_SET_FS)
+    u64 gsBase = 0;                  // arch_prctl(ARCH_SET_GS)
     volatile u64 sigPending = 0;     // бит (n - 1) - сигнал n
     u64 sigMask = 0;
     u64 restoreMask = 0;             // ppoll, pselect, sigsuspend: маска до вызова, вернуть
@@ -165,6 +167,7 @@ struct Task {
     volatile bool sleeping = false;  // спит в waitTick: lxKick разбудит
     bool kernelDying = false;        // ядро упало в её вызове: kernelFault уже снимает
     u64 calls = 0;
+    u64 startTicks = 0;              // счётчик потока-исполнителя, когда задача началась
     char dbg[96] = {};               // чего ждёт (poll: номер:вид:события)
 };
 
@@ -174,6 +177,7 @@ Proc* current();
 Proc* procByPid(int pid);
 extern Lock g_procLk;
 void forEachProc(void (*fn)(Proc*, void*), void* ctx);
+void forEachTask(Proc* p, void (*fn)(Task*, void*), void* ctx);   // под g_procLk
 // Задача уходит (exit, сигнал, exit_group). Кадр r переписывается на возврат в исполнитель.
 void exitTask(Task* t, Registers* r);
 void exitGroup(Proc* p, int status, Registers* r);
@@ -259,6 +263,7 @@ Shm* shmNew(u64 size);
 void shmRef(Shm* s);
 void shmPut(Shm* s);
 u64  shmSize(Shm* s);
+int  shmRefs(Shm* s);
 u64  shmPage(Shm* s, u64 index);     // физический адрес страницы (заводится), 0 - нет памяти
 bool shmResize(Shm* s, u64 size);
 bool vmaAddShared(Proc* p, u64 start, u64 end, u8 prot, Shm* s, u64 off, bool priv = false);
@@ -269,6 +274,8 @@ i64  shmCopy(Shm* s, u64 off, void* out, u64 n);      // прочитать ку
 void fileCacheDrop(void* node);
 void fileCacheWrite(void* node, u64 off, const char* data, u64 n);   // запись программы: и в кэш
 void fileCacheResize(void* node);                                      // после ftruncate
+bool sysvSyscall(Proc* p, Task* t, u64 nr, const u64* a, i64& ret);   // shmget, semget (sysv.cpp)
+void sysvExit(Proc* p);                                                // процесс ушёл: SEM_UNDO
 bool shmSyscall(Proc* p, u64 nr, const u64* a, i64& ret);
 i64  shmRead(Fd* f, char* data, u64 n);
 i64  shmWrite(Fd* f, const char* data, u64 n);

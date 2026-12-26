@@ -50,7 +50,7 @@ BUILD = ["gcc", "g++", "make", "cmake", "ninja-build", "pkg-config", "libc6-dev"
          "libxdo-dev", "libssl-dev", "librsvg2-dev", "libxtst-dev", "libxdamage-dev", "libxfixes-dev",
          "libavformat-dev", "libavcodec-dev", "libswresample-dev", "libavutil-dev"]   # FFmpeg внутри Resona
 
-ASOUND = """# ЫвакОС: звук ALSA - в микшер системы (модуль linux/yvakalsa).
+ASOUND = """# ЫвакОС: звук ALSA - в микшер системы, запись - с микрофона (модуль linux/yvakalsa).
 pcm.!default {
     type yvak
     hint { show on description "ЫвакОС" }

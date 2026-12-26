@@ -3,15 +3,22 @@
 from pathlib import Path
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'release/2.0'
-PREFIX = 'yvakos-2.0'
+VERSION = re.search(r'#define YVAK_VERSION "([\d.]+)"', (ROOT / 'kernel/src/version.hpp').read_text())[1]
+OUT = ROOT / 'release' / VERSION
+PREFIX = 'yvakos-' + VERSION
+# Один номер на все сборки: по нему система и прошивальщик узнают, что вышло новое.
+BUILD = time.strftime('%Y%m%d%H%M')
+# Прошивальщик собирает zig, он знает и Windows, и Linux. Путь можно задать переменной ZIG.
+ZIG = os.environ.get('ZIG') or shutil.which('zig')
 # Разум последним: в нём языковая модель, она лежит рядом с репозиторием, а не в нём.
 PROFILES = ('full', 'aurora', 'zen', 'legkaya', 'text', 'yvak95', 'mostech', 'kruzhok', 'radio', 'tablo', 'razum')
 MODEL = ROOT / 'models/model.ykm'
@@ -40,6 +47,8 @@ def sources():
 
 
 def build():
+    if not ZIG:
+        raise SystemExit('нужен zig для прошивальщика: ZIG=/путь/к/zig')
     OUT.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         stage = Path(tmp)
@@ -69,11 +78,15 @@ def build():
             if profile == 'razum':
                 (tree / 'models').mkdir()
                 (tree / 'models/model.ykm').symlink_to(MODEL)
-            subprocess.run(['make','-j16','PROFILE='+profile,'iso'], cwd=tree, check=True)
+            subprocess.run(['make','-j16','PROFILE='+profile,'YVAK_BUILD='+BUILD,'iso'], cwd=tree, check=True)
             suffix = '' if profile == 'full' else '-'+profile
             dest = stage / (PREFIX+suffix+'.iso')
             shutil.copyfile(tree / ('build/yvakos'+suffix+'.iso'), dest)
             outputs.append(dest)
+        subprocess.run([tree / 'flasher/build.sh'], cwd=tree / 'flasher', check=True, env=os.environ | {'ZIG': ZIG})
+        for name in ('yvak-flasher', 'yvak-flasher.exe'):
+            shutil.copy(tree / 'build/flasher' / name, stage / name)
+            outputs.append(stage / name)
         sums = stage / 'SHA256SUMS'
         with sums.open('w') as f:
             for path in outputs:

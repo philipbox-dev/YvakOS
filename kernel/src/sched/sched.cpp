@@ -33,6 +33,7 @@ struct Thread {
     void* owner = nullptr;
     u64  cr3 = 0;
     u64  fsBase = 0;     // FS программы Linux (TLS), ставится при переключении
+    u64  gsBase = 0;     // GS программы Linux: песочница WebAssembly в Firefox
     bool used = false;
     char name[kNameCap] = "";
     u64  ticks = 0;
@@ -65,9 +66,9 @@ int g_nUrgent = 0;
 
 inline PerCpu& me() { return g_cpu[smp::index()]; }
 
-constexpr u32 MSR_FS_BASE = 0xC0000100;
-inline void writeFsBase(u64 v) {
-    asm volatile("wrmsr" :: "c"(MSR_FS_BASE), "a"((u32)v), "d"((u32)(v >> 32)));
+constexpr u32 MSR_FS_BASE = 0xC0000100, MSR_GS_BASE = 0xC0000101;
+inline void writeBase(u32 msr, u64 v) {
+    asm volatile("wrmsr" :: "c"(msr), "a"((u32)v), "d"((u32)(v >> 32)));
 }
 
 void lockSched() { while (__atomic_exchange_n(&g_lock, 1, __ATOMIC_ACQUIRE)) asm volatile("pause"); }
@@ -252,9 +253,16 @@ void  setCr3(int id, u64 pml4Phys) { if (id >= 0 && id < g_count) g_threads[id].
 void  setFsBase(u64 v) {
     u64 fl; asm volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     g_threads[me().current].fsBase = v;
-    writeFsBase(v);
+    writeBase(MSR_FS_BASE, v);
     if (fl & (1u << 9)) asm volatile("sti" ::: "memory");
 }
+void  setGsBase(u64 v) {
+    u64 fl; asm volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    g_threads[me().current].gsBase = v;
+    writeBase(MSR_GS_BASE, v);
+    if (fl & (1u << 9)) asm volatile("sti" ::: "memory");
+}
+u64 gsBase() { return g_threads[currentId()].gsBase; }
 u64 fsBase() { return g_threads[currentId()].fsBase; }
 u64 kernelStackTop(int id) { return id >= 0 && id < g_count ? g_threads[id].kstackTop : 0; }
 void* currentOwner() { return g_threads[currentId()].owner; }
@@ -310,7 +318,8 @@ void* switchNext(Registers* r, bool yielded) {
     if (n == c.current) return r;
 
     if (fpu::available()) { fpu::save(prev.fpuState); fpu::restore(next.fpuState); }
-    if (prev.fsBase != next.fsBase) writeFsBase(next.fsBase);
+    if (prev.fsBase != next.fsBase) writeBase(MSR_FS_BASE, next.fsBase);
+    if (prev.gsBase != next.gsBase) writeBase(MSR_GS_BASE, next.gsBase);
     // Прежний поток отпускаем только с нового стека, это делает sched_after_switch:
     // пока мы на его стеке, другое ядро запускать его не должно.
     c.release = c.current;

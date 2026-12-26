@@ -33,6 +33,7 @@
 #include "../net/ath9k.hpp"
 #include "../mem/heap.hpp"
 #include "../cpu/pit.hpp"
+#include "../update/update.hpp"
 
 namespace yvak::desk {
 namespace {
@@ -237,7 +238,7 @@ public:
     int npin = 0;
 
     Button* bSave;
-    Button* bOpenAbout;
+    Button *bOpenAbout, *bOpenUpdate;
 
     Segmented* scaleSeg;
     Dropdown *resDrop, *rotationDrop;
@@ -517,6 +518,8 @@ public:
         bSave->onClick = [self]() { bool ok = fs::sync(); notify("Хранилище", ok ? "Все файлы записаны на диск." : "Не удалось записать на диск.", "hard-drive", ok ? N_OK : N_ERROR); self->invalidate(); };
         bOpenAbout = add(new Button("Открыть \"О системе\"", BTN_SECONDARY, "info"));
         bOpenAbout->onClick = []() { launch("about"); };
+        bOpenUpdate = add(new Button("Обновление системы", BTN_PRIMARY, "refresh-cw"));
+        bOpenUpdate->onClick = []() { launch("update"); };
 
         for (int i = 0; i < fb::outputCount(); ++i) draft[i] = fb::output(i)->config;
         scaleSeg = add(new Segmented());
@@ -1052,7 +1055,7 @@ public:
         for (int i = 0; i < SHELL_N; ++i) shellSw[i]->visible = p == P_SHELL;
         liveSw->visible = p == P_LOOK;
         bSave->visible = p == P_STORAGE;
-        bOpenAbout->visible = p == P_ABOUT;
+        bOpenAbout->visible = bOpenUpdate->visible = p == P_ABOUT;
         bSecond->visible = secondAutoSw->visible = p == P_DISPLAY && hasNvidia;
         for (Switch* w : gpuSw) w->visible = p == P_DISPLAY && hasNvidia;
         bar2Sw->visible = bar2PosSeg->visible = bar2SizeSl->visible = p == P_TASKBAR && fb::outputCount() > 1;
@@ -1210,6 +1213,7 @@ public:
                 break;
             case P_ABOUT:
                 bOpenAbout->r = Rect(x + 24, y - scroll + 260, 240, 44);
+                bOpenUpdate->r = Rect(x + 276, y - scroll + 260, 240, 44);
                 break;
             case P_DISPLAY: {
                 displayApply->r = Rect(x+cw()-288,30,140,42); displayUndo->r = Rect(x+cw()-140,30,140,42);

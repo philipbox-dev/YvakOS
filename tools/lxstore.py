@@ -31,7 +31,7 @@ WORK = os.path.expanduser("~/.cache/yvakos-lx")
 OUT = os.path.join(REPO, "release/linux")
 BASE = os.path.join(WORK, "store-base")
 ML = "usr/lib/x86_64-linux-gnu"
-VERSION = 1
+VERSION = 2
 KEEP_LOCALES = {"ru", "locale.alias"}
 README = """Слой Linux для ЫвакОС 2.0
 

@@ -15,6 +15,7 @@
 #include "../ui/image.hpp"
 #include "../js/app.hpp"
 #include "../profile.hpp"
+#include "../update/update.hpp"
 
 namespace yvak::desk {
 namespace {
@@ -44,6 +45,7 @@ const AppInfo APPS[] = {
     { "settings", "Настройки",       "app-settings", "Тема, обои, звук, время",              "настройки параметры тема обои settings",    CAT_SYSTEM, launchSettings, true,  true },
     { "demo",     "Показ",           "app-about",    "Система сама показывает себя (выставка, класс)", "показ демо выставка презентация demo витрина", CAT_SYSTEM, launchDemo, true, false },
     { "pause",    "Пауза",           "app-pause",    "Минута тишины: подышать и вернуться",    "пауза отдых дыхание тишина перерыв дзен pause breathe", CAT_OTHER, launchPause, true, false },
+    { "update",   "Обновление",      "app-update",   "Новая версия ЫвакОС, с сайта или с флешки", "обновление обновить версия система update upgrade iso", CAT_SYSTEM, launchUpdate, true, false },
     { "whatsnew", "Что нового",      "app-about",    "Главное в этой версии",                "что нового новое версия обновление changelog", CAT_SYSTEM, launchWhatsNew, false, false },
     { "tour",     "Экскурсия",       "app-welcome",  "Где что: Пуск, панель, окна, стол",    "экскурсия обучение тур помощь где что tour", CAT_SYSTEM, launchTour, false, false },
     { "install",  "Ыустановка",      "app-hardware", "Поставить ЫвакОС на диск компьютера",  "установка установить диск ssd hdd install ыустановка", CAT_SYSTEM, launchInstall, false, false },
@@ -250,6 +252,7 @@ bool openFile(fs::Node* f) {
     if (endsWith(f->name, ".pdf") || endsWith(f->name, ".PDF")) { addRecent(path); return launch("docs", path) != nullptr; }
     addRecent(path);
     if (doc::knownName(f->name)) return launch("docs", path) != nullptr;
+    if (hasExt(f->name, ".iso") && update::isImage(path)) return launch("update", path) != nullptr;
     if (hasExt(f->name, ".iso") || hasExt(f->name, ".img")) return openDiskImage(path);
     if (hasExt(f->name, ".ylx") || (hasExt(f->name, ".zip") && !strncmp(f->name, "yvakos-linux", 12))) return launch("lxstore", path) != nullptr;
     if (isArchiveName(f->name)) return unpackHere(f);

@@ -98,8 +98,18 @@ void procExit(Proc* p) {
         if (st & 0x7F) klog::f("lx: %s (pid %d) снят сигналом %d\n", p->name, p->pid, st & 0x7F);
         else klog::f("lx: %s (pid %d) вышел с кодом %d\n", p->name, p->pid, (st >> 8) & 0xFF);
     }
-    mmPut(p->mm); p->mm = nullptr;
-    fdsPut(p->fds); p->fds = nullptr;
+    sysvExit(p);
+    {
+        // /proc читает память чужого процесса под этим же замком.
+        Mm* mm;
+        { Guard g(g_procLk); mm = p->mm; p->mm = nullptr; }
+        mmPut(mm);
+    }
+    {
+        FdTable* fds;
+        { Guard g(g_procLk); fds = p->fds; p->fds = nullptr; }
+        fdsPut(fds);
+    }
     p->vforkWait = false;
     Proc* parent = nullptr;
     {
@@ -159,13 +169,18 @@ volatile bool g_runKick[MAX_K] = {};     // исполнителю назнач�
         {
             Guard g(g_procLk);
             for (Task* q : g_task) if (q && q->state == TS_READY && q->kthread == me) { t = q; break; }
-            if (t) { t->state = TS_RUN; g_byK[me] = t; }
+            if (t) {
+                t->state = TS_RUN; g_byK[me] = t;
+                sched::ThreadInfo ti{};
+                if (sched::info(me, &ti)) t->startTicks = ti.ticks;
+            }
         }
         if (t) {
             Mm* mm = t->proc->mm;
             sched::setCr3(me, mm->cr3);
             vmm::loadSpace(mm->cr3);
             sched::setFsBase(t->fsBase);
+            sched::setGsBase(t->gsBase);
             Registers f = t->frame;
             lx_enter_frame(&f);
         }
@@ -393,6 +408,10 @@ void traceBlockedMains() {
     }
 }
 
+void forEachTask(Proc* p, void (*fn)(Task*, void*), void* ctx) {
+    for (Task* t : g_task) if (t && t->state != TS_FREE && t->proc == p) fn(t, ctx);
+}
+
 void forEachProc(void (*fn)(Proc*, void*), void* ctx) {
     for (Proc* p : g_proc) if (p && p->state != PS_FREE) fn(p, ctx);
 }
@@ -517,7 +536,7 @@ int spawnTop(const char* ourPath, const char* root, const char* cwd, int argc, c
             zone[k++] = (char)('0' + zh % 10);
             zone[k] = 0;
         }
-        constexpr int BASE = 8, EXTRA = 8;
+        constexpr int BASE = 8, EXTRA = 16;
         // Окно с псевдотерминалом понимает xterm с 24-битным цветом, терминал ЫвакОС - нет.
         bool pty = p->tty && p->tty->pty;
         const char* envp[BASE + EXTRA + 1] = { "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root",
@@ -595,6 +614,7 @@ i64 doClone(Proc* p, Task* t, Registers* r, u64 flags, u64 newsp, u64 ptid, u64 
     // wrmsr FS_BASE с неканоническим адресом - #GP в ядре, как и у arch_prctl.
     if ((flags & CLONE_SETTLS) && tls >= USER_TOP) tls = 0;
     ct->fsBase = (flags & CLONE_SETTLS) ? tls : sched::fsBase();
+    ct->gsBase = sched::gsBase();
     ct->sigMask = t->sigMask;
     int tid = ct->tid;
     if (flags & CLONE_PARENT_SETTID) copyOut(p, ptid, &tid, 4);

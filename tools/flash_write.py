@@ -60,13 +60,18 @@ def mounted_parts(name):
     return busy
 
 
-def check_target(dev):
+def disk_serial(dev):
+    out = subprocess.run(["lsblk", "-dno", "SERIAL", dev], capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def check_target(dev, serial=None):
     if not dev.startswith("/dev/"):
         fail("это не устройство")
     name = os.path.basename(dev)
     if not os.path.exists(os.path.join("/sys/block", name)):
         fail("нужен весь диск, а не раздел")
-    if not is_removable(name):
+    if not is_removable(name) and (not serial or serial != disk_serial(dev)):
         fail("диск не съёмный, на него не пишу")
     busy = mounted_parts(name)
     if busy:
@@ -216,12 +221,16 @@ def dev_part(dev, num):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[3] not in ("all", "system", "data"):
-        fail("вызов: flash_write.py ОБРАЗ /dev/sdX all|system|data")
-    src, dev, mode = sys.argv[1:]
+    if len(sys.argv) not in (4, 5) or sys.argv[3] not in ("all", "system", "data"):
+        fail("вызов: flash_write.py ОБРАЗ /dev/sdX all|system|data [СЕРИЙНИК]")
+    src, dev, mode = sys.argv[1:4]
+    serial = sys.argv[4] if len(sys.argv) == 5 else None
+    # Внутренний диск: только система, и только если назван его серийный номер.
+    if serial and mode != "system":
+        fail("на внутренний диск пишу только систему")
     if os.geteuid() != 0:
         fail("нужны права root")
-    name, disk = check_target(dev)
+    name, disk = check_target(dev, serial)
     if mode == "data":
         make_data_part(dev, name, disk)
         say("done")

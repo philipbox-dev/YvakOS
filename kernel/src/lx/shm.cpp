@@ -72,6 +72,7 @@ void shmPut(Shm* s) {
     heap::kfree(s);
 }
 u64 shmSize(Shm* s) { return s->size; }
+int shmRefs(Shm* s) { return __atomic_load_n(&s->refs, __ATOMIC_ACQUIRE); }
 i64 shmCopy(Shm* s, u64 off, void* out, u64 n) {
     if (off >= s->size) return 0;
     if (n > s->size - off) n = s->size - off;

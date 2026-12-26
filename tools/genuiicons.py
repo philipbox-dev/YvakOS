@@ -18,6 +18,7 @@ SRC = os.path.join(ROOT, "..", "kernel", "assets", "lucide")
 TILES = {
     "app-terminal":  ("terminal",       0x2B3A55, 0x24334D),
     "app-lxstore":   ("package",        0xF2A93B, 0xD9822B),
+    "app-update":    ("refresh-cw",     0x4C8DF0, 0x2F62C4),
     "app-files":     ("folder",         0xF6C14B, 0xF0B429),
     "app-notepad":   ("notebook-pen",   0x5B95E8, 0x3769C7),
     "app-calc":      ("calculator",     0x3CBFA2, 0x23917A),

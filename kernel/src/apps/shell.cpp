@@ -10,6 +10,7 @@
 #include "../mem/pmm.hpp"
 #include "../mem/heap.hpp"
 #include "../cpu/pit.hpp"
+#include "../update/update.hpp"
 #include "../sched/sched.hpp"
 #include "program.hpp"
 #include "process.hpp"
@@ -416,6 +417,64 @@ void cmdTouchSim() {
     g_sim = s;
     g_simBusy = true;
     pr("касания через 3 секунды\n");
+}
+
+// launch файл.bin: программа, собранная где угодно (docs/abi.md). false - файла нет.
+bool launchFile(const char* path) {
+    constexpr u64 MAX_IMAGE = 64ull << 20;
+    fs::Node* f = fs::resolve(path, g_cwd);
+    if (!f || f->isDir) return false;
+    int l = (int)strlen(f->name);
+    if (l < 5 || strcmp(f->name + l - 4, ".bin")) { pr("launch: нужен файл .bin (docs/abi.md)\n"); return true; }
+    u64 size = fs::sizeOf(f);
+    if (!size || size > MAX_IMAGE) { pr("launch: файл пуст или больше 64 МБ\n"); return true; }
+    u8* bin = static_cast<u8*>(heap::kmalloc(size));
+    if (!bin) { pr("launch: мало памяти\n"); return true; }
+    u64 got = 0;
+    while (got < size) {
+        i64 r = fs::readAt(f, got, bin + got, size - got);
+        if (r <= 0) break;
+        got += (u64)r;
+    }
+    if (got < size || process::launch(f->name, bin, size, true) < 0) {
+        pr(got < size ? "launch: файл не прочитался\n" : "launch: нет свободных слотов\n");
+        heap::kfree(bin);
+    }
+    return true;
+}
+
+// update [install|back|файл.iso]: обновление системы словами, без окна.
+void cmdUpdate() {
+    if (const char* why = update::refuse()) { pr(why); pr("\n"); return; }
+    if (g_argc == 2 && streq(g_argv[1], "back")) {
+        pr(update::rollback() ? "прошлая версия станет первой, перезагрузитесь\n" : "прошлой версии на диске нет\n");
+        return;
+    }
+    bool put = g_argc == 2 && streq(g_argv[1], "install");
+    if (put) update::install();
+    else if (g_argc == 2) {
+        fs::Node* f = fs::resolve(g_argv[1], g_cwd);
+        if (!f || f->isDir) { pr("файл не найден: "); pr(g_argv[1]); pr("\n"); return; }
+        char full[512];
+        fs::pathOf(f, full, sizeof(full));
+        update::checkFile(full);
+    }
+    else update::check();
+    int last = -1;
+    for (;;) {
+        update::Status s = update::status();
+        if (s.phase == update::P_FAILED) { pr("не вышло: "); pr(s.error); pr("\n"); return; }
+        if (s.phase == update::P_LATEST) { pr("стоит последняя версия, " YVAK_VERSION "\n"); return; }
+        if (s.phase == update::P_READY) { pr("готово, перезагрузитесь: reboot\n"); return; }
+        if (s.phase == update::P_FOUND) {
+            pr("есть "); pr(s.version); pr(s.fromFile ? ", скопировать " : ", скачать "); prU64(s.need >> 20); pr(" МиБ. Поставить: update install\n");
+            return;
+        }
+        if (s.phase == update::P_IDLE) { pr("сначала проверьте: update или update файл.iso\n"); return; }
+        int pct = s.total ? (int)(s.done * 100 / s.total) : 0;
+        if (s.phase == update::P_WORKING && s.stage[0] && pct / 10 != last) { last = pct / 10; pr(s.stage); pr(" "); prU64((u64)pct); pr(" %\n"); }
+        sched::nap(200);
+    }
 }
 
 // linux программа [аргументы]: программа Linux x86-64 (ELF, пока статическая).
@@ -888,6 +947,7 @@ void runCommandAs() {
     } else if (streq(c, "launch")) {
         const char* pname = (g_argc > 1) ? g_argv[1] : "demo";
         const program::Prog* p = program::find(pname);
+        if (!p && launchFile(pname)) return;
         if (!p) {
             pr("run: программа не найдена: "); pr(pname); pr("\n");
             pr("Доступные: ");
@@ -914,6 +974,8 @@ void runCommandAs() {
         cmdPython();
     } else if (streq(c, "linux")) {
         cmdLinux();
+    } else if (streq(c, "update") || streq(c, "обновление")) {
+        cmdUpdate();
     } else if (streq(c, "oops")) {
         // Проверка защиты стола: окно в фокусе упадёт при следующей отрисовке.
         if (g_argc == 2 && (streq(g_argv[1], "окно") || streq(g_argv[1], "window"))) {

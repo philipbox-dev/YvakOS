@@ -1,3 +1,4 @@
+#include "../update/update.hpp"
 #include "../ui/locale.hpp"
 // ЫвакОС - экран блокировки/входа и мастер первого запуска.
 #include "../profile.hpp"
@@ -509,6 +510,7 @@ public:
         if (boot && cfgInt("welcome", 0)) launch("welcome");
         if (boot) whatsNewCheck();
         if (boot) installOfferCheck();
+        update::start();
     }
     bool boot = false;
 

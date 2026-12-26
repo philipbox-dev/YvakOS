@@ -58,4 +58,12 @@ int  readBootEsp(const char* path, char* buf, int cap);
 // Целиком в новый буфер из кучи (прошивки в десятки МБ). nullptr - нет файла или памяти.
 yvak::u8* loadBootEsp(const char* path, yvak::u64& size);
 bool rewriteBootEsp(const char* path, const char* data, yvak::u64 len);
+// Обновление системы (update/update.cpp). Путь "папка/файл", недостающая папка создаётся.
+// Файл встаёт на место целиком: пока он не записан, в каталоге его нет.
+using EspChunk = bool (*)(void* ctx, const yvak::u8* data, yvak::u64 n);
+bool espWrite(const char* path, yvak::u64 len, vol::ReadFn fn, void* ctx);
+bool espRead(const char* path, EspChunk fn, void* ctx);
+bool espRemove(const char* path);
+bool espList(const char* dir, vol::EntryFn fn, void* ctx);
+yvak::u64 espFreeBytes();
 }

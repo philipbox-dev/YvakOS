@@ -136,6 +136,7 @@ int systemDev() {
     return -1;
 }
 void setSystemDev(int dev) { g_system = dev; }
+bool systemDevSure() { return g_system >= 0; }
 
 const char* kindName(int k) {
     switch (k) { case K_SATA: return "SATA"; case K_ATA: return "ATA"; case K_USB: return "USB"; case K_NVME: return "NVMe"; case K_LOOP: return "образ"; default: return "нет"; }

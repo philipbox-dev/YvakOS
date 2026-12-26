@@ -876,6 +876,9 @@ test:
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_mkexfat tests/test_mkexfat.cpp kernel/src/fs/mkexfat.cpp
 	@$(BUILD)/tests/test_mkexfat
+	$(CXX) -std=c++20 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Ikernel/src \
+	    -o $(BUILD)/tests/test_update tests/test_update.cpp kernel/src/update/list.cpp
+	@$(BUILD)/tests/test_update
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -DEXAMPLES='$(subst $(eval) ,$(COMMA),$(patsubst %,"%",$(wildcard examples/cc/*.c)))' \
 	    -o $(BUILD)/tests/test_cc tests/test_cc.cpp $(wildcard kernel/src/lang/cc*.cpp)
@@ -960,7 +963,23 @@ lite-run:
 BUILD_LITE_ISO := build-lite/yvakos-lite.iso
 
 iso: $(ISO)
-$(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
+# Начало диска для прошивальщика: MBR и вторая ступень Limine на своих местах. Готовая
+# разметка пустая, прошивальщик пишет GPT сам, под размер диска.
+DISKHEAD := build/diskhead.bin
+$(DISKHEAD): Makefile
+	@mkdir -p $(@D)
+	rm -f $@.img && truncate -s 1200M $@.img
+	sgdisk -n 1:2048:+1024M -t 1:ef00 -a 1 -n 4:34:2047 -t 4:ef02 $@.img >/dev/null
+	limine bios-install $@.img >/dev/null 2>&1
+	dd if=$@.img of=$@ bs=512 count=2048 status=none
+	rm -f $@.img
+
+# Номер сборки один на весь выпуск: по нему система понимает, что вышла новая.
+ifndef YVAK_BUILD
+YVAK_BUILD := $(shell date +%Y%m%d%H%M)
+endif
+
+$(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF) $(LIMINECONF_USB) $(WALLIDX) $(DISKHEAD)
 	rm -rf $(BUILD)/iso_root$(PSUF)
 	mkdir -p $(BUILD)/iso_root$(PSUF)/boot/limine $(BUILD)/iso_root$(PSUF)/EFI/BOOT
 	@# Страховка от чужой архитектуры в образе. Limine на ARM-ядре говорит
@@ -979,6 +998,12 @@ $(ISO): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF)
 	  cp "$$src" $(BUILD)/iso_root$(PSUF)/boot/"$$alias"; \
 	done < $(MODMAP)
 	cp $(LIMINECONF) $(BUILD)/iso_root$(PSUF)/boot/limine/limine.conf
+	@# То, что нужно на диске и не нужно самому CD: настройка загрузчика, обои по
+	@# требованию и начало диска (tools/updatelist.py, docs/obnovleniya.md).
+	mkdir -p $(BUILD)/iso_root$(PSUF)/boot/disk
+	sed 's|path: boot():/boot/ydro.elf|path: $$boot():/boot/ydro.elf.gz|' $(LIMINECONF_USB) > $(BUILD)/iso_root$(PSUF)/boot/disk/limine.conf
+	cp $(WALLIDX) $(BUILD)/iso_root$(PSUF)/boot/disk/oboi.idx
+	cp $(DISKHEAD) $(BUILD)/iso_root$(PSUF)/boot/disk/head.bin
 	cp $(LIMINE_DIR)/limine-bios.sys      $(BUILD)/iso_root$(PSUF)/boot/limine/
 	cp $(LIMINE_DIR)/limine-bios-cd.bin   $(BUILD)/iso_root$(PSUF)/boot/limine/
 	cp $(LIMINE_DIR)/BOOTX64.EFI          $(BUILD)/iso_root$(PSUF)/EFI/BOOT/
@@ -1015,6 +1040,7 @@ endif
 	  --protective-msdos-label \
 	  $(BUILD)/iso_root$(PSUF) -o $(ISO)
 	limine bios-install $(ISO)
+	python3 tools/updatelist.py iso $(ISO) $(BUILD)/iso_root$(PSUF) --edition $(PROFILE) --build $(YVAK_BUILD)
 	@echo "Собран образ: $(ISO)"
 
 
@@ -1111,6 +1137,11 @@ $(USBIMG): $(KERNEL) $(USER_BINS) $(MODMAP) $(LIMINECONF_USB) $(WALLIDX)
 	  [ -n "$$alias" ] || continue; \
 	  mcopy -i $(BUILD)/esp$(PSUF).img "$$src" ::/boot/"$$alias"; \
 	done < $(MODMAP)
+	python3 tools/updatelist.py esp $(BUILD)/files$(PSUF).txt --edition $(PROFILE) --build $(YVAK_BUILD) --conf $(LIMINECONF_USB) --idx $(WALLIDX) \
+	  boot/ydro.elf=$(KERNEL) $(foreach b,$(USER_BINS),boot/$(notdir $(b))=$(b)) \
+	  $$(while IFS=$$'\t' read -r alias src orig; do [ -n "$$alias" ] && printf 'boot/%s=%s ' "$$alias" "$$src"; done < $(MODMAP))
+	mmd   -i $(BUILD)/esp$(PSUF).img ::/os
+	mcopy -i $(BUILD)/esp$(PSUF).img $(BUILD)/files$(PSUF).txt ::/os/files.txt
 	dd if=/dev/zero of=$(USBIMG) bs=1M count=1200 status=none
 	sgdisk -Z $(USBIMG) >/dev/null 2>&1 || true
 	sgdisk -n 1:2048:+1024M -t 1:ef00 -c 1:ЫвакОС \

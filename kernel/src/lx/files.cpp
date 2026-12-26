@@ -2,6 +2,7 @@
 // запись через нашу ФС (fs::), stat и statx, каталоги (getdents64), ссылки, /dev и самое
 // нужное из /proc. Пути разбирает path.cpp, каналы и eventfd - ipc.cpp.
 #include "internal.hpp"
+#include "procfs.hpp"
 #include "../fs/linuxpack.hpp"
 #include "../desk/applist.hpp"
 #include "path.hpp"
@@ -59,13 +60,16 @@ int virtualKind(const char* lp, u8& kind) {
     }
     if (!strncmp(lp, PAGE_DIR, sizeof(PAGE_DIR) - 1) && lp[sizeof(PAGE_DIR) - 1]) { kind = FD_TEXT; return 2; }
     if (!strcmp(lp, "/proc/self/maps") || !strcmp(lp, "/proc/self/cmdline") || !strcmp(lp, "/proc/self/status") ||
-        !strcmp(lp, "/proc/meminfo") || !strcmp(lp, "/proc/cpuinfo") || !strcmp(lp, "/sys/devices/system/cpu/online") ||
+        !strcmp(lp, "/proc/cpuinfo") || !strcmp(lp, "/sys/devices/system/cpu/online") ||
         !strcmp(lp, "/sys/devices/system/cpu/possible")) { kind = FD_TEXT; return 2; }
+    if (ProcNode n = procNode(lp)) { kind = n == PN_DIR ? FD_PROCDIR : FD_TEXT; return 2; }
     return 0;
 }
 
 char* virtualText(Proc* p, const char* lp, u64& len) {
     if (!strncmp(lp, PAGE_DIR, sizeof(PAGE_DIR) - 1)) return desk::browserPage(lp + sizeof(PAGE_DIR) - 1, len);
+    bool own = !strcmp(lp, "/proc/self/maps") || !strcmp(lp, "/proc/self/cmdline") || !strcmp(lp, "/proc/cpuinfo");
+    if (!own && !strncmp(lp, "/proc", 5)) return procText(lp, len);
     constexpr u64 CAP = 64 * 1024;
     char* b = static_cast<char*>(heap::kmalloc(CAP));
     if (!b) return nullptr;
@@ -87,11 +91,6 @@ char* virtualText(Proc* p, const char* lp, u64& len) {
         }
     } else if (!strcmp(lp, "/proc/self/cmdline")) {
         add(p->exe); b[n++] = 0;
-    } else if (!strcmp(lp, "/proc/self/status")) {
-        add("Name:\t"); add(p->name); add("\nPid:\t"); dec((u64)p->pid); add("\nPPid:\t"); dec((u64)p->ppid);
-        add("\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nThreads:\t"); dec((u64)p->nthreads); add("\n");
-    } else if (!strcmp(lp, "/proc/meminfo")) {
-        add("MemTotal:        4194304 kB\nMemFree:         2097152 kB\nMemAvailable:    2097152 kB\n");
     } else if (!strcmp(lp, "/proc/cpuinfo")) {
         for (int c = 0; c < lxCpuCount(); ++c) {
             add("processor\t: "); dec((u64)c);
@@ -140,10 +139,50 @@ i64 truncateNode(fs::Node* n, u64 size) {
     return 0;
 }
 
+// Номер дескриптора из /proc/self/fd/N или /dev/fd/N, -1 - путь не такой.
+int fdOfPath(const char* lp) {
+    const char* s = !strncmp(lp, "/proc/self/fd/", 14) ? lp + 14 : !strncmp(lp, "/dev/fd/", 8) ? lp + 8 : nullptr;
+    if (!s || *s < '0' || *s > '9') return -1;
+    int fd = 0;
+    for (; *s >= '0' && *s <= '9' && fd < MAX_FD; ++s) fd = fd * 10 + (*s - '0');
+    return *s ? -1 : fd;
+}
+
+// Открыть заново через /proc/self/fd/N. Firefox так получает из общей памяти второй
+// дескриптор, только для чтения: у него свои флаги и своё смещение, память та же.
+// Каналы, сокеты и терминал отдаём тем же описанием, как dup.
+i64 reopenFd(Proc* p, int old, int flags) {
+    FdHold hold(p, old);
+    Fd* f = hold.f;
+    if (!f) return -E_NOENT;
+    bool own = f->kind == FD_MEMFD || f->kind == FD_FILE || f->kind == FD_DIR;
+    Fd* n = f;
+    if (own) {
+        if ((flags & O_DIRECTORY) && f->kind != FD_DIR) return -E_NOTDIR;
+        if (f->kind == FD_DIR && (flags & O_ACCMODE)) return -E_ISDIR;
+        n = fdNew(f->kind);
+        if (!n) return -E_NOMEM;
+        n->node = f->node;
+        n->shm = f->shm;
+        shmRef(n->shm);
+        n->flags = flags & ~O_CLOEXEC;
+        scopy(n->path, f->path, PATH_CAP);
+        if ((flags & O_TRUNC) && (flags & O_ACCMODE)) {
+            if (n->kind == FD_MEMFD) shmResize(n->shm, 0);
+            else truncateNode(static_cast<fs::Node*>(n->node), 0);
+        }
+    } else fdRef(f);
+    int fd = fdInstall(p, n, (flags & O_CLOEXEC) != 0);
+    if (fd < 0) fdPut(n);
+    return fd;
+}
+
 i64 openPath(Proc* p, int dirfd, u64 upath, int flags) {
     char lp[PATH_CAP];
     i64 r = pathArg(p, dirfd, upath, lp);
     if (r) return r;
+    int again = fdOfPath(lp);
+    if (again >= 0) return reopenFd(p, again, flags);
     u8 vk;
     int v = virtualKind(lp, vk);
     Fd* f = nullptr;
@@ -158,6 +197,7 @@ i64 openPath(Proc* p, int dirfd, u64 upath, int flags) {
         return fd;
     }
     if (v) {
+        if ((flags & O_DIRECTORY) && vk != FD_PROCDIR) return -E_NOTDIR;
         f = fdNew(vk);
         if (!f) return -E_NOMEM;
         if (v == 2) { f->text = virtualText(p, lp, f->textLen); if (!f->text) { fdPut(f); return -E_NOMEM; } }
@@ -227,7 +267,7 @@ void fillStatx(const Meta& m, u8* sx) {
 bool metaFd(Fd* f, int fd, Meta& m) {
     if (!f) return false;
     if (f->kind == FD_FILE || f->kind == FD_DIR) return metaNode(static_cast<fs::Node*>(f->node), m, false);
-    m.mode = f->kind == FD_TEXT || f->kind == FD_MEMFD ? 0100644 : f->kind == FD_PIPE_R || f->kind == FD_PIPE_W ? 0010600 :
+    m.mode = f->kind == FD_PROCDIR ? 0040555 : f->kind == FD_TEXT || f->kind == FD_MEMFD ? 0100644 : f->kind == FD_PIPE_R || f->kind == FD_PIPE_W ? 0010600 :
              f->kind == FD_SOCK ? 0140777 : 0020666;
     m.size = f->kind == FD_TEXT ? f->textLen : f->kind == FD_MEMFD ? shmSize(f->shm) : 0;
     bool tty = f->kind == FD_TTY_IN || f->kind == FD_TTY_OUT;
@@ -257,8 +297,12 @@ i64 statCommon(Proc* p, int dirfd, u64 upath, int flags, u64 out, bool x) {
         bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
         if (virtualKind(lp, vk)) {
             bool tty = vk == FD_TTY_IN || vk == FD_TTY_OUT;
-            m.mode = vk == FD_TEXT ? 0100444 : tty ? 0020620 : 0020666;
-            m.size = 0; m.ino = tty ? TTY_INO : 7; m.mtime = 0; m.rdev = tty ? TTY_RDEV : 0x103;
+            m.mode = vk == FD_PROCDIR ? 0040555 : vk == FD_TEXT ? 0100444 : tty ? 0020620 : 0020666;
+            m.size = 0; m.ino = tty ? TTY_INO : 7; m.mtime = 0; m.rdev = tty ? TTY_RDEV : vk == FD_TEXT || vk == FD_PROCDIR ? 0 : 0x103;
+        } else if (fdOfPath(lp) >= 0) {
+            FdHold hold(p, fdOfPath(lp));
+            if (!hold.f || !metaFd(hold.f, fdOfPath(lp), m)) return -E_NOENT;
+            if (nofollow) { m.mode = 0120777; m.size = 64; }
         } else if (!strcmp(lp, "/proc/self/exe")) {
             if (!metaNode(static_cast<fs::Node*>(lookupLinux(p, p->exe, true)), m, false)) return -E_NOENT;
         } else if (!strcmp(lp, "/proc/self/fd") || !strcmp(lp, "/proc/self") || !strcmp(lp, "/proc")) {
@@ -270,10 +314,30 @@ i64 statCommon(Proc* p, int dirfd, u64 upath, int flags, u64 out, bool x) {
     return copyOut(p, out, buf, x ? 256 : 144) ? 0 : -E_FAULT;
 }
 
+// Папка /proc: записи "вид, имя" уже собраны при открытии, off - место в тексте.
+i64 getProcDents(Proc* p, Fd* f, u64 buf, u64 cap) {
+    u8 tmp[4096];
+    u64 limit = cap < sizeof(tmp) ? cap : sizeof(tmp), n = 0;
+    while (f->off < f->textLen) {
+        const char* e = f->text + f->off;
+        u64 nl = strlen(e + 1), rec = (19 + nl + 1 + 7) & ~7ull, ino = 1000000 + f->off;
+        if (n + rec > limit) { if (!n) return -E_INVAL; break; }
+        i64 next = (i64)(f->off + nl + 2);
+        u16 rl = (u16)rec;
+        memset(tmp + n, 0, rec);
+        memcpy(tmp + n, &ino, 8); memcpy(tmp + n + 8, &next, 8); memcpy(tmp + n + 16, &rl, 2);
+        tmp[n + 18] = (u8)e[0]; memcpy(tmp + n + 19, e + 1, nl);
+        n += rec;
+        f->off = (u64)next;
+    }
+    return copyOut(p, buf, tmp, n) ? (i64)n : -E_FAULT;
+}
+
 i64 getdents(Proc* p, int fd, u64 buf, u64 cap) {
     FdHold fHold(p, fd);
     Fd* f = fHold.f;
     if (!f) return -E_BADF;
+    if (f->kind == FD_PROCDIR) return getProcDents(p, f, buf, cap);
     if (f->kind != FD_DIR) return -E_NOTDIR;
     fs::Node* d = static_cast<fs::Node*>(f->node);
     u8 tmp[4096];
@@ -464,6 +528,7 @@ i64 readlink(Proc* p, int dirfd, u64 upath, u64 buf, u64 cap) {
     char t[PATH_CAP];
     const char* target = nullptr;
     if (!strcmp(lp, "/proc/self/exe")) target = p->exe;
+    else if (!strcmp(lp, "/proc/self")) { int k = 0; char d[12]; for (int v = p->pid; v; v /= 10) d[k++] = (char)('0' + v % 10); int o = 0; while (k) t[o++] = d[--k]; t[o] = 0; target = t; }
     else if (!strncmp(lp, "/proc/self/fd/", 14)) {
         int fd = 0; for (const char* s = lp + 14; *s >= '0' && *s <= '9'; ++s) fd = fd * 10 + (*s - '0');
         FdHold fHold(p, fd);
@@ -541,8 +606,10 @@ i64 rwChunked(Proc* p, int fd, u64 ubuf, u64 len, bool write, i64 pos) {
         }
         if (r <= 0) break;
         total += (u64)r;
-        // Чтение: отдаём то, что есть (канал, терминал), не ждём заполнения буфера.
-        if ((u64)r < k || !write) break;
+        // Обычный файл читается целиком: программы не проверяют, что пришло меньше (так
+        // Audacity теряла перевод). Канал и терминал отдают то, что есть, и не ждут.
+        bool whole = write || f->kind == FD_FILE || f->kind == FD_MEMFD || f->kind == FD_TEXT;
+        if ((u64)r < k || !whole) break;
     }
     if (tmp) heap::kfree(tmp);
     fdPut(f);
@@ -852,7 +919,7 @@ i64 fdRead(Proc*, Fd* f, char* data, u64 n) {
             f->off += (u64)r;
             return r;
         }
-        case FD_DIR: return -E_ISDIR;
+        case FD_DIR: case FD_PROCDIR: return -E_ISDIR;
         default: return -E_BADF;
     }
 }
@@ -879,6 +946,12 @@ bool fileSyscall(Proc* p, u64 nr, const u64* a, i64& ret) {
             FdHold fHold(p, (int)a[0]);
             Fd* f = fHold.f;
             if (!f) { ret = -E_BADF; return true; }
+            if (f->kind == FD_MEMFD) {
+                if (a[1] & ~1ull) { ret = -E_OPNOTSUPP; return true; }
+                u64 want = a[2] + a[3];
+                ret = (a[1] & 1) || shmSize(f->shm) >= want || shmResize(f->shm, want) ? 0 : -E_NOMEM;
+                return true;
+            }
             if (f->kind != FD_FILE) { ret = -E_NODEV; return true; }
             if (a[1] & ~1ull) { ret = -E_OPNOTSUPP; return true; }   // только обычное и KEEP_SIZE
             fs::Node* n = static_cast<fs::Node*>(f->node);
@@ -953,7 +1026,7 @@ bool fileSyscall(Proc* p, u64 nr, const u64* a, i64& ret) {
         case 81: {                                                                         // fchdir
             FdHold fHold(p, (int)a[0]);
             Fd* f = fHold.f;
-            ret = !f ? -E_BADF : f->kind != FD_DIR ? -E_NOTDIR : 0;
+            ret = !f ? -E_BADF : f->kind != FD_DIR && f->kind != FD_PROCDIR ? -E_NOTDIR : 0;
             if (!ret) scopy(p->cwd, f->path, PATH_CAP);
             return true;
         }

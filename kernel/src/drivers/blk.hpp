@@ -30,6 +30,7 @@ void noteHotplug();
 
 int  systemDev();
 void setSystemDev(int dev);
+bool systemDevSure();      // диск загрузки опознан по GUID, а не взят первый попавшийся
 const char* kindName(int kind);
 
 bool present();

@@ -21,7 +21,7 @@
 
 namespace yvak::lxstore {
 namespace {
-constexpr const char* SITE = "https://yvak.ru/static/yvakinc/os/linux/";
+constexpr const char* SITE = "https://yvak.ru/static/yvakinc/os/linux-2/";
 constexpr const char* DIR = "/home/linux";
 constexpr const char* CATALOG = "/home/linux/catalog.txt";
 constexpr const char* ROOT_VERSION = "/home/linux/root.version";
@@ -233,10 +233,14 @@ void siteUrl(const char* file, char* out, int cap) {
     append(out, file, cap);
 }
 
+// Значки ждут, пока нечего ставить: на плохой сети каждый мог держать очередь по 30 с.
+bool g_iconsLeft = false;
 void loadIcons() {
+    g_iconsLeft = false;
     for (int i = 0;; ++i) {
         App a;
         if (!at(i, a) || g_cancel) return;
+        if (g_nq) { g_iconsLeft = true; return; }
         char name[32] = "lx-"; append(name, a.id, sizeof(name));
         if (ui::icons::has(name)) continue;
         char file[64] = "apps/", url[PATH_CAP];
@@ -270,7 +274,7 @@ void doRefresh() {
         }
     }
     net::http::free(r);
-    if (ok) { scanInstalled(); loadIcons(); }
+    if (ok) { scanInstalled(); g_iconsLeft = true; }
     changed();
 }
 
@@ -535,7 +539,7 @@ What whatOf(Op op) {
                 if (j.op == OP_APP || j.op == OP_REMOVE) copyz(g_progress.id, j.arg, sizeof(g_progress.id));
             }
         }
-        if (!have) { sched::nap(100); continue; }
+        if (!have) { if (g_iconsLeft) loadIcons(); else sched::nap(100); continue; }
         changed();
         run(j);
         { MutexGuard g(g_lock); g_progress = Progress{}; }

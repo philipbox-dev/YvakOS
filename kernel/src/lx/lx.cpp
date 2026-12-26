@@ -80,6 +80,7 @@ i64 dispatch(Proc* p, Task* t, Registers* r, bool& noReturn) {
     if (sockSyscall(p, t, nr, a, ret)) return ret;
     if (epollSyscall(p, t, nr, a, ret)) return ret;
     if (shmSyscall(p, nr, a, ret)) return ret;
+    if (sysvSyscall(p, t, nr, a, ret)) return ret;
     if (signalSyscall(p, t, r, nr, a, ret, noReturn)) return ret;
     if (procSyscall(p, t, r, nr, a, ret, noReturn)) return ret;
     if (miscSyscall(p, t, nr, a, ret)) return ret;

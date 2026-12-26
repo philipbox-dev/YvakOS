@@ -182,10 +182,24 @@ int linuxPathOf(Proc* p, int dirfd, const char* upath, char* out) {
         FdHold fHold(p, dirfd);
         Fd* f = fHold.f;
         if (!f) return -E_BADF;
-        if (f->kind != FD_DIR) return -E_NOTDIR;
+        if (f->kind != FD_DIR && f->kind != FD_PROCDIR) return -E_NOTDIR;
         base = f->path;
     }
-    return joinPath(base, upath, out, PATH_CAP) ? 0 : -E_RANGE;
+    if (!joinPath(base, upath, out, PATH_CAP)) return -E_RANGE;
+    // Свой номер в /proc - то же, что self: дальше его знают только под этим именем.
+    if (!strncmp(out, "/proc/", 6)) {
+        const char* s = out + 6;
+        int pid = 0;
+        if (!strncmp(s, "thread-self", 11)) { pid = p->pid; s += 11; }
+        else while (*s >= '0' && *s <= '9' && pid < 100000000) pid = pid * 10 + (*s++ - '0');
+        if (pid == p->pid && (!*s || *s == '/')) {
+            char rest[PATH_CAP];
+            scopy(rest, s, PATH_CAP);
+            scopy(out, "/proc/self", PATH_CAP);
+            scopy(out + 10, rest, PATH_CAP - 10);
+        }
+    }
+    return 0;
 }
 
 // Папка-родитель и имя для создания: ссылки в середине пути разворачиваются.

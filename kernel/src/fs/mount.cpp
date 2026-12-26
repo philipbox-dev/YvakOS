@@ -299,7 +299,15 @@ bool mountHome() {
     return true;
 }
 
+namespace {
+// Каждая запись открывает раздел EFI заново со своей таблицей FAT. Две сразу заняли бы
+// одни и те же кластеры: обновление пишет минутами, а отчёт о загрузке или разрешение
+// экрана могут прийти в любую секунду.
+Mutex g_espLock;
+}
+
 bool saveToBootEsp(const char* name, const char* data, u64 len) {
+    MutexGuard espLock_(g_espLock);
     int d = blk::systemDev();
     if (d < 0) return false;
     part::Part ps[part::MAX_PARTS];
@@ -447,7 +455,105 @@ void detachVolume(Node* n) {
     fs::detachNode(n);
 }
 
+namespace {
+// Папка для пути "os/имя": один уровень, при make создаётся.
+bool espParent(vol::Volume* v, const char* path, bool make, vol::Dir& dir, const char*& name) {
+    dir = vol::Dir{}; dir.loc = v->rootLoc(); dir.size = v->rootSize(); dir.root = true;
+    name = path;
+    for (;;) {
+        int n = 0; while (name[n] && name[n] != '/') ++n;
+        if (!name[n]) return true;
+        PathCtx pc{ name, n, true, false, {} };
+        v->list(dir.loc, dir.size, findPart, &pc);
+        if (!pc.found) {
+            char part[64];
+            if (!make || n >= (int)sizeof(part)) return false;
+            memcpy(part, name, (u64)n); part[n] = 0;
+            u64 loc = 0, size = 0; u32 slot = 0;
+            if (!v->create(dir, part, true, loc, size, slot)) return false;
+            pc.e.loc = loc; pc.e.size = size; pc.e.slot = slot;
+        }
+        vol::Dir sub; sub.loc = pc.e.loc; sub.size = pc.e.size; sub.root = false;
+        sub.parentLoc = dir.loc; sub.parentSize = dir.size; sub.slot = pc.e.slot;
+        dir = sub; name += n + 1;
+    }
+}
+// Раздел EFI системного диска один; на чужих разметках берём первый записываемый.
+template <typename F> bool onBootEsp(F f) {
+    bool done = false, ok = false;
+    eachBootEsp([&](vol::Volume* v) {
+        if (done || !v->writable()) return false;
+        done = true; ok = f(v);
+        return ok;
+    });
+    return ok;
+}
+}
+
+bool espWrite(const char* path, u64 len, vol::ReadFn fn, void* ctx) {
+    MutexGuard espLock_(g_espLock);
+    return onBootEsp([&](vol::Volume* v) {
+        vol::Dir dir; const char* name;
+        if (!espParent(v, path, true, dir, name)) return false;
+        PathCtx pc{ name, (int)strlen(name), false, false, {} };
+        v->list(dir.loc, dir.size, findPart, &pc);
+        u64 loc = pc.e.loc, size = 0; u32 slot = pc.e.slot;
+        bool fresh = !pc.found;
+        if (fresh && !v->create(dir, name, false, loc, size, slot)) return false;
+        if (v->writeStream(dir, slot, loc, len, fn, ctx)) return true;
+        if (fresh) v->remove(dir, slot);
+        return false;
+    });
+}
+
+bool espRead(const char* path, EspChunk fn, void* ctx) {
+    constexpr u64 STEP = 1u << 20;
+    u8* buf = static_cast<u8*>(heap::kmalloc(STEP));
+    if (!buf) return false;
+    MutexGuard espLock_(g_espLock);
+    bool ok = onBootEsp([&](vol::Volume* v) {
+        vol::Dir dir; vol::Entry e;
+        if (!walk(v, path, dir, e)) return false;
+        vol::Cursor cur;
+        for (u64 off = 0; off < e.size;) {
+            u64 n = e.size - off < STEP ? e.size - off : STEP;
+            if (v->read(e.loc, e.size, off, buf, n, &cur) != (i64)n || !fn(ctx, buf, n)) return false;
+            off += n;
+        }
+        return true;
+    });
+    heap::kfree(buf);
+    return ok;
+}
+
+bool espRemove(const char* path) {
+    MutexGuard espLock_(g_espLock);
+    return onBootEsp([&](vol::Volume* v) {
+        vol::Dir dir; vol::Entry e;
+        return walk(v, path, dir, e) && v->remove(dir, e.slot);
+    });
+}
+
+bool espList(const char* dirName, vol::EntryFn fn, void* ctx) {
+    MutexGuard espLock_(g_espLock);
+    return onBootEsp([&](vol::Volume* v) {
+        vol::Dir dir; const char* rest;
+        char path[80];
+        int n = 0; while (dirName[n] && n < 76) { path[n] = dirName[n]; ++n; }
+        path[n++] = '/'; path[n++] = 'x'; path[n] = 0;
+        return espParent(v, path, false, dir, rest) && v->list(dir.loc, dir.size, fn, ctx);
+    });
+}
+
+u64 espFreeBytes() {
+    MutexGuard espLock_(g_espLock);
+    u64 n = 0;
+    onBootEsp([&](vol::Volume* v) { n = v->freeBytes(); return true; });
+    return n;
+}
+
 bool rewriteBootEsp(const char* path, const char* data, u64 len) {
+    MutexGuard espLock_(g_espLock);
     bool failed = false;
     bool found = eachBootEsp([&](vol::Volume* v) {
         vol::Dir dir; vol::Entry e;

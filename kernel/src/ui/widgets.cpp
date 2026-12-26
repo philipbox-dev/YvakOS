@@ -345,6 +345,11 @@ void TextField::setText(const char* t) {
 }
 
 void TextField::selectAll() { anchor_ = 0; caret_ = len; invalidate(); }
+void TextField::selectStem() {
+    int dot = len;
+    for (int i = 1; i < len; ++i) if (buf[i] == '.') dot = i;
+    anchor_ = 0; caret_ = dot; invalidate();
+}
 
 int TextField::textX() const { return r.x + 12 + (icon[0] ? 24 : 0); }
 

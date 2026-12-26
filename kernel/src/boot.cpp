@@ -50,6 +50,7 @@
 #include "ai/service.hpp"
 #include "profile.hpp"
 #include "fs/linuxpack.hpp"
+#include "update/update.hpp"
 
 __attribute__((used, section(".limine_requests")))
 static volatile LIMINE_BASE_REVISION(3);
@@ -312,6 +313,7 @@ extern "C" [[noreturn]] void kmain() {
     yvak_run_ctors();
     // Профиль нужен раньше заставки: у Ывак-95 и Табло она своя.
     profile::init(cmdline_request.response ? static_cast<const char*>(cmdline_request.response->cmdline) : nullptr);
+    update::init(cmdline_request.response ? static_cast<const char*>(cmdline_request.response->cmdline) : nullptr);
 
     if (rsdp_request.response) power::init((yvak::u64)(yvak::usize)rsdp_request.response->address);
     if (smbios_request.response)

@@ -33,10 +33,12 @@ APPS = {
     },
     # main.xcd на место кладёт скрипт пакета, без него LibreOffice падает при запуске.
     "office": {
-        "hidden": True,        # второй запуск зависает до первого окна
         "name": "LibreOffice", "kind": "Работа", "about": "Текст, таблицы и презентации, открывает файлы Word и Excel",
         "packages": ["libreoffice-writer", "libreoffice-calc", "libreoffice-impress", "libreoffice-gtk3", "libreoffice-l10n-ru",
-                     "fonts-liberation"],
+                     "libreoffice-style-colibre", "fonts-liberation"],
+        # Без этого рядом ложится вариант без окон, и программа молча работает без экрана.
+        "skip": ("libreoffice-core-nogui", "libreoffice-writer-nogui", "libreoffice-calc-nogui", "libreoffice-impress-nogui",
+                 "libreoffice-draw-nogui"),
         "run": "/usr/bin/yvak-office", "links": {"usr/lib/libreoffice/share/registry/main.xcd": "../.registry/main.xcd"},
         "drop": ["usr/lib/libreoffice/share/prereg/bundled", "usr/lib/libreoffice/share/uno_packages/cache"],
         "files": {"usr/bin/yvak-office": "#!/bin/sh\ncd /usr/lib/libreoffice/program || exit 1\n"
@@ -56,15 +58,22 @@ APPS = {
         "packages": ["filezilla"], "run": "/usr/bin/filezilla", "icon": "filezilla",
     },
     "audacity": {
-        "hidden": True,        # нужна общая память System V (shmget)
         "name": "Audacity", "kind": "Творчество", "about": "Запись и монтаж звука",
-        "packages": ["audacity"], "run": "/usr/bin/audacity", "icon": "audacity",
+        "packages": ["audacity"], "run": "/usr/bin/yvak-audacity", "icon": "audacity",
+        # Язык Audacity берёт из своих настроек, при первом запуске там английский.
+        "files": {"usr/bin/yvak-audacity": "#!/bin/sh\nc=${XDG_CONFIG_HOME:-$HOME/.config}/audacity/audacity.cfg\n"
+                                           "[ -e $c ] || { mkdir -p ${c%/*}; printf '[Locale]\\nLanguage=ru\\n' > $c; }\n"
+                                           "exec /usr/bin/audacity \"$@\"\n"},
     },
     "firefox": {
-        "hidden": True,        # падает на запуске, см. вызов 187 и процессы содержимого
         "name": "Firefox", "kind": "Работа", "about": "Ещё один браузер, со своими вкладками и расширениями",
         "packages": ["firefox-esr", "firefox-esr-l10n-ru"], "run": "/usr/bin/firefox-esr",
         "icon": "firefox-esr",
+        # Звук Firefox по умолчанию ведёт через свой процесс-посредник, а тот отвечает, что
+        # каналов ноль, и браузер молчит. Напрямую через ALSA всё играет и пишет.
+        "files": {"usr/lib/firefox-esr/defaults/pref/yvakos.js": 'pref("media.cubeb.sandbox", false);\n'
+                                                                 'pref("browser.aboutwelcome.enabled", false);\n'
+                                                                 'pref("datareporting.policy.firstRunURL", "");\n'},
         "env": "MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_WEBRENDER=0",
     },
     "xournalpp": {
@@ -72,7 +81,6 @@ APPS = {
         "packages": ["xournalpp"], "run": "/usr/bin/xournalpp", "icon": "com.github.xournalpp.xournalpp",
     },
     "htop": {
-        "hidden": True,        # в слое пока нет /proc/stat
         "name": "htop", "kind": "Разработка", "about": "Процессы и нагрузка в терминале", "mode": "term",
         "packages": ["htop"], "run": "/usr/bin/htop", "icon": "htop",
     },

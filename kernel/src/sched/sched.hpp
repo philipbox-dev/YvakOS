@@ -13,6 +13,8 @@ void  setOwner(int id, void* owner);
 void  setCr3(int id, yvak::u64 pml4Phys);
 void  setFsBase(yvak::u64 v);            // TLS программы Linux у текущего потока
 yvak::u64 fsBase();
+void  setGsBase(yvak::u64 v);            // то же для GS
+yvak::u64 gsBase();
 yvak::u64 kernelStackTop(int id);
 void* currentOwner();
 bool  resetThread(int id, Entry fn);

@@ -283,6 +283,7 @@ public:
         go(sd ? sd : userDir("Документы"));
         layout();
         setFocus(name ? (Widget*)name : (Widget*)list);
+        if (name) name->selectStem();
     }
 
     void layout() override {
