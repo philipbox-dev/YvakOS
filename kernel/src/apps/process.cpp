@@ -183,7 +183,7 @@ void onFault(interrupts::Registers* r) {
     u64 cr2 = 0;
     asm volatile("mov %%cr2, %0" : "=r"(cr2));
     klog::f("программа %s упала: исключение %llu, rip %llx (смещение %llx), адрес %llx\n",
-            s && s->name, (u64)r->vector, r->rip, s ? r->rip - s->base : 0, cr2);
+            s ? s->name : "?", (u64)r->vector, r->rip, s ? r->rip - s->base : 0, cr2);
     klog::f("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx rsp %llx\n  r8 %llx r9 %llx r10 %llx r11 %llx\n",
             r->rax, r->rbx, r->rcx, r->rdx, r->rsi, r->rdi, r->rsp, r->r8, r->r9, r->r10, r->r11);
     onExit(r);
