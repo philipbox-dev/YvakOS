@@ -56,6 +56,7 @@ Decoder* openYkw(Source* s);
 Decoder* openM4a(Source* s);
 Decoder* openOgg(Source* s);
 Decoder* openMidi(Source* s);
+Decoder* openYLayer(Source* s);
 
 namespace {
 bool endsWithCi(const char* s, const char* ext) {
@@ -72,7 +73,7 @@ bool endsWithCi(const char* s, const char* ext) {
 
 bool isAudioName(const char* n) {
     return n && (endsWithCi(n, ".mp3") || endsWithCi(n, ".flac") || endsWithCi(n, ".wav") ||
-                 endsWithCi(n, ".ykw") || endsWithCi(n, ".m4a") || endsWithCi(n, ".m4b") ||
+                 endsWithCi(n, ".ykw") || endsWithCi(n, ".ykl") || endsWithCi(n, ".m4a") || endsWithCi(n, ".m4b") ||
                  endsWithCi(n, ".aac") || endsWithCi(n, ".mp4") ||
                  endsWithCi(n, ".opus") || endsWithCi(n, ".ogg") || endsWithCi(n, ".oga") ||
                  endsWithCi(n, ".mid") || endsWithCi(n, ".midi") || endsWithCi(n, ".kar"));
@@ -86,6 +87,7 @@ Decoder* open(Source* src, const char* name) {
     if (!memcmp(h, "MThd", 4)) return openMidi(src);
     if (!memcmp(h, "OggS", 4)) return openOgg(src);
     if (!memcmp(h, "YKW1", 4)) return openYkw(src);
+    if (!memcmp(h, "YLYR", 4)) return openYLayer(src);
     if (!memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) return openWav(src);
     if (!memcmp(h, "ID3", 3) || (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0)) return openMp3(src);
 

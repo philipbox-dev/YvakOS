@@ -1,4 +1,5 @@
 // ЫвакОС - общее для работы с файлами + диалог "Открыть/Сохранить".
+#include "safe.hpp"
 #include "fileutil.hpp"
 #include "applist.hpp"
 #include "../drivers/keyboard.hpp"
@@ -35,6 +36,7 @@ bool isImage(fs::Node* n) {
 const char* fileIcon(fs::Node* n) {
     if (n->isDir) return "folder";
     if (hasExt(n->name, ".ярлык")) return "link";
+    if (hasExt(n->name, SAFE_EXT)) return "lock-keyhole";
     if (isImage(n)) return "file-image";
     if (hasExt(n->name, ".ykd")) return "file-text";
     if (hasExt(n->name, ".pdf")) return "book-open";
@@ -74,7 +76,7 @@ const char* fileArt(fs::Node* n) {
         { ".xlt", "art-table" }, { ".tsv", "art-table" }, { ".fods", "art-table" }, { ".tgz", "art-archive" },
         { ".zip", "art-archive" }, { ".tar", "art-archive" }, { ".gz", "art-archive" }, { ".xz", "art-archive" },
         { ".zst", "art-archive" }, { ".7z", "art-archive" }, { ".rar", "art-archive" }, { ".ypk", "art-archive" },
-        { ".deb", "art-deb" }, { ".iso", "art-disk" }, { ".img", "art-disk" }, { ".bin", "art-program" },
+        { ".deb", "art-deb" }, { ".сейф", "art-safe" }, { ".iso", "art-disk" }, { ".img", "art-disk" }, { ".bin", "art-program" },
         { ".elf", "art-program" }, { ".exe", "art-program" }, { ".appimage", "art-program" }, { ".ttf", "art-font" },
         { ".otf", "art-font" }, { ".gif", "art-image" }, { ".webp", "art-image" }, { ".svg", "art-image" },
     };
@@ -109,9 +111,11 @@ Color fileTint(fs::Node* n) {
 const char* fileType(fs::Node* n) {
     if (n->isDir) return "Папка";
     if (hasExt(n->name, ".ярлык")) return "Ярлык";
+    if (hasExt(n->name, SAFE_EXT)) return "Сейф";
     if (isImage(n)) return "Картинка";
     if (hasExt(n->name, ".ykd")) return "Документ";
     if (hasExt(n->name, ".pdf")) return "Документ PDF";
+    if (hasExt(n->name, ".ttf") || hasExt(n->name, ".otf")) return "Шрифт";
     if (hasExt(n->name, ".ys")) return "Программа на Ыскрипте";
     if (hasExt(n->name, ".c")) return "Исходник на Си";
     if (hasExt(n->name, ".txt")) return "Текст";
@@ -215,17 +219,6 @@ char* readAll(fs::Node* f, int* lenOut) {
 bool writeAll(fs::Node* dir, const char* name, const char* data, int len) {
     fs::Node* f = fs::createFile(dir, name);
     return f && fs::write(f, data, (u64)len, false);
-}
-
-bool moveToTrash(fs::Node* n) {
-    fs::Node* t = trashDir();
-    if (!t || fs::isAncestor(t, n) || n == homeDir() || n == fs::root()) return fs::remove(n);
-
-    char nm[64];
-    fs::uniqueName(t, n->name, nullptr, nm, sizeof(nm));
-    if (!fs::move(n, t)) return false;
-    fs::rename(n, nm);
-    return true;
 }
 
 namespace {

@@ -316,6 +316,15 @@ extern "C" [[noreturn]] void kmain() {
     update::init(cmdline_request.response ? static_cast<const char*>(cmdline_request.response->cmdline) : nullptr);
 
     if (rsdp_request.response) power::init((yvak::u64)(yvak::usize)rsdp_request.response->address);
+    if (cmdline_request.response) {
+        const char* line = static_cast<const char*>(cmdline_request.response->cmdline);
+        if (profile::hasWord(line, "idle=hlt")) idle::limit(idle::Sleep::HLT);
+        if (profile::hasWord(line, "idle=c1")) idle::limit(idle::Sleep::LIGHT);
+        if (profile::hasWord(line, "idle=deep")) idle::limit(idle::Sleep::DEEP);
+    }
+    // acpi=off в строке загрузчика: ни перехода, ни разбора AML.
+    if (cmdline_request.response && profile::hasWord(static_cast<const char*>(cmdline_request.response->cmdline), "acpi=off")) acpi::disable();
+    else power::enterAcpiMode();
     if (smbios_request.response)
         board::init((u64)(usize)smbios_request.response->entry_32, (u64)(usize)smbios_request.response->entry_64);
 
@@ -339,10 +348,11 @@ extern "C" [[noreturn]] void kmain() {
     ui::splash::show("Диски", 10);
 
     klog::init();
-    power::logOff();
     klog::f(YDRO_VERSION_FULL " (" YVAK_VERSION_FULL "): ядро запущено\n");
     klog::f("сборка: %s (profile=%s)\n", profile::info().name, profile::info().key);
     klog::f("таймер ACPI: порт 0x%x, %u бит\n", (unsigned)power::pmTimerPort(), power::pmTimerBits());
+    klog::f("режим ACPI: %s\n", power::acpiModeText());
+    power::logOff();
     board::logInfo();
     if (pitDead) klog::f(apicTick ? "таймер: 8254 молчит, тикает локальный APIC\n"
                                    : "таймер: 8254 молчит, APIC выключен, тиков нет\n");

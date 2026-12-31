@@ -358,8 +358,8 @@ void init() {
     g_ready = hda::init();
 }
 
-bool ready() { return g_ready || xhci::audioPresent(); }
-const char* deviceName() { return output() == OUT_USB ? xhci::audioName() : hda::name(); }
+bool ready() { return g_ready || xhci::audioPresent() || bluetoothPresent(); }
+const char* deviceName() { const int o = output(); return o == OUT_BT ? "Наушники Bluetooth" : o == OUT_USB ? xhci::audioName() : hda::name(); }
 
 void setVolume(int p) { g_volume = clampMaster(p); applyGains(); }
 int  volume() { return g_volume; }
@@ -401,9 +401,15 @@ int categoryVolume(int cat) {
 
 void mix(i16* out, u32 frames) { mixer::render(out, frames); }
 
-namespace { volatile int g_output = OUT_HDA; }
-void setOutput(int out) { g_output = out == OUT_USB ? OUT_USB : OUT_HDA; }
+namespace { volatile int g_output = OUT_HDA; volatile bool g_bt = false, g_btChosen = false; }
+void setBluetooth(bool present) { g_bt = g_btChosen = present; }
+bool bluetoothPresent() { return g_bt; }
+void setOutput(int out) {
+    g_btChosen = out == OUT_BT && g_bt;
+    if (out != OUT_BT) g_output = out == OUT_USB ? OUT_USB : OUT_HDA;
+}
 int output() {
+    if (g_bt && g_btChosen) return OUT_BT;
     // Гарнитуру выдернули: звук сам возвращается на HDA.
     if (g_output == OUT_USB && !xhci::audioPresent()) return OUT_HDA;
     // HDA нет или не поднялась (панель Мостех: контроллер cAVS, динамики на USB-звуке
@@ -415,5 +421,5 @@ void mixFor(int out, i16* buf, u32 frames) {
     if (output() == out) { mixer::render(buf, frames); return; }
     memset(buf, 0, (u64)frames * CHANNELS * sizeof(i16));
 }
-bool anyOutput() { return g_ready || xhci::audioPresent(); }
+bool anyOutput() { return ready(); }
 }

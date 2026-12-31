@@ -38,7 +38,7 @@ struct NetReq {
     char ctype[96];
     char* hdrs;
     volatile int state;         // 0 ждёт, 1 идёт, 2 готов
-    bool orphan;
+    bool orphan, noLocal;
     int status;
     char type[128];
     char finalUrl[2048];
@@ -661,6 +661,7 @@ void netWorker() {
         o.postData = r->body;
         if (r->ctype[0]) o.postType = r->ctype;
         o.headers = r->hdrs;
+        o.noLocal = r->noLocal;
         o.maxBody = 16ull << 20;
         bool ok = net::http::get(r->url, resp, o);
         Guard g(g_netLk);
@@ -718,7 +719,11 @@ NATIVE(nHttp) {
     if (!r || !m || !u) { if (r) heap::kfree(r); if (m) heap::kfree(m); if (u) heap::kfree(u); if (body) heap::kfree(body); if (ct) heap::kfree(ct); return JS_UNDEFINED; }
     memset(r, 0, sizeof(NetReq));
     r->doc = d; r->id = id;
-    scopy(r->method, m, sizeof(r->method));
+    for (char* c = m; *c; ++c) if ((*c | 32) < 'a' || (*c | 32) > 'z') { *c = 0; break; }     // перевод строки в методе дописал бы заголовки
+    scopy(r->method, *m ? m : "GET", sizeof(r->method));
+    for (char* c = ct; c && *c; ++c) if ((u8)*c < 32) *c = ' ';
+    net::http::Url page;
+    r->noLocal = !net::http::parseUrl(d->page->url, page) || (strncmp(page.host, "127.", 4) && strcmp(page.host, "localhost"));
     char abs[2048]; resolveRef(d->page->base, u, abs, sizeof(abs));
     r->url = static_cast<char*>(heap::kmalloc(strlen(abs) + 1));
     if (r->url) memcpy(r->url, abs, strlen(abs) + 1);
@@ -776,13 +781,13 @@ NATIVE(nStoreSave) {
 }
 NATIVE(nCookie) {
     Doc* d = docOf(ctx);
-    char out[2048]; net::http::cookieString(d->host, out, sizeof(out));
+    char out[2048]; net::http::cookieString(d->host, out, sizeof(out), !strncmp(d->page->url, "https:", 6));
     return JS_NewString(ctx, out);
 }
 NATIVE(nSetCookie) {
     Doc* d = docOf(ctx);
     char* s = str(ctx, ARG(0));
-    if (s) { net::http::cookieSet(d->host, s); heap::kfree(s); }
+    if (s) { net::http::cookieSet(d->host, s, !strncmp(d->page->url, "https:", 6)); heap::kfree(s); }
     return JS_UNDEFINED;
 }
 NATIVE(nWrite) {

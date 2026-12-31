@@ -7,7 +7,7 @@ namespace yvak::desk {
 // false и текст в err, если не вышло: мало памяти, слишком много файлов, нельзя писать.
 bool compressToZip(fs::Node* src, char* outName, int outCap, char* err, int errCap);
 
-// Архивы, которые открываю: zip, tar, tar.gz, tar.zst, а также одиночные .gz и .zst.
+// Архивы, которые открываю: zip, 7z, rar (и многотомный), tar, tar.gz, tar.zst, а также одиночные .gz и .zst.
 bool isArchiveName(const char* name);
 // Распаковать рядом, в новую папку с именем архива (одиночный файл - прямо рядом).
 // made - что появилось. false и текст в err, если не вышло совсем; если пропущена

@@ -88,7 +88,23 @@ struct Stack {
     void only(fs::Node* x) { n[0] = x; count = x ? 1 : 0; }
 };
 
+// Программам Linux не видны чужие дома, резервные копии и папки .ывак и .версии: там ключи, вход в
+// Ывакграм, настройки и старое содержимое файлов.
+// Браузер разбирает чужие страницы, и взломанный он не должен их прочитать.
+bool secretNode(fs::Node* k) {
+    fs::Node* home = k->parent;
+    if (!k->isDir || !home) return false;
+    if (k->uid == fs::UID_NEIGHBOUR || !strcmp(k->name, "ЫвакОС-копии")) return true;
+    fs::Node* homes = home->parent;
+    return homes && homes->parent == fs::root() && !strcmp(homes->name, "home") && (!strcmp(k->name, ".ывак") || !strcmp(k->name, ".версии"));
+}
+
+fs::Node* findAny(fs::Node* d, const char* name);
 fs::Node* child(fs::Node* d, const char* name) {
+    fs::Node* k = findAny(d, name);
+    return k && secretNode(k) ? nullptr : k;
+}
+fs::Node* findAny(fs::Node* d, const char* name) {
     fs::Node* k = fs::find(d, name);
     if (k) return k;
     fs::list(d);

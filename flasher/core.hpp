@@ -30,6 +30,7 @@ struct Target : Reader {
 struct Image {
     std::shared_ptr<Reader> src;
     std::unique_ptr<yvak::update::List> list;
+    bool trusted = false;                                            // подписан Ывак Inc.
     uint64_t bytes() const;                                          // сколько ляжет на диск
 };
 Image openImage(std::shared_ptr<Reader> src);
@@ -48,7 +49,15 @@ enum Stage { S_PREPARE, S_WRITE, S_DATA, S_VERIFY, S_FINISH };
 // false - остановиться.
 using Progress = std::function<bool(Stage, uint64_t done, uint64_t total)>;
 
+// Что положить в раздел данных сразу.
+struct Extra {
+    std::string setup;                 // текст ustanovka.txt
+    std::shared_ptr<Reader> linux;     // слой Linux, root.ylx
+    std::string linuxVersion = "1";
+};
+std::shared_ptr<Reader> openLinux(const std::string& path);      // root.ylx или архив с ним
+
 uint64_t minimumDisk(const Image& image);
-void install(const Image& image, Target& disk, const Progress& progress);      // стирает всё
+void install(const Image& image, Target& disk, const Progress& progress, const Extra& extra = {});      // стирает всё
 void update(const Image& image, Target& disk, const Progress& progress);       // только система
 }

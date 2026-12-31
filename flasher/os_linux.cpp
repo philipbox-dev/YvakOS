@@ -4,6 +4,7 @@
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -65,7 +66,7 @@ bool have(const char* tool) {
 struct X {
 #define FN(name) decltype(&::name) name = nullptr;
 #define ALL(F) F(XOpenDisplay) F(XCloseDisplay) F(XCreateSimpleWindow) F(XSelectInput) F(XMapWindow) F(XStoreName) F(XInternAtom) F(XSetWMProtocols) \
-    F(XChangeProperty) F(XSetWMNormalHints) F(XSetClassHint) F(XCreateImage) F(XPutImage) F(XPending) F(XNextEvent) F(XLookupKeysym) F(XFlush) \
+    F(XChangeProperty) F(XSetWMNormalHints) F(XSetClassHint) F(XCreateImage) F(XPutImage) F(XPending) F(XNextEvent) F(XLookupString) F(XFlush) \
     F(XResourceManagerString) F(XDefineCursor) F(XGetErrorText)
     ALL(FN)
 #undef FN
@@ -79,6 +80,17 @@ struct X {
 #undef LOAD
     }
 };
+// Знак по коду клавиши X11: латиница как есть, кириллица в порядке КОИ-8, прочее со сдвигом.
+uint32_t letter(KeySym k) {
+    static const char16_t KOI[] = u"юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ";
+    if ((k >= 0x20 && k <= 0x7E) || (k >= 0xA0 && k <= 0xFF)) return uint32_t(k);
+    if (k >= 0x6C0 && k <= 0x6FF) return KOI[k - 0x6C0];
+    if (k == 0x6A3) return u'ё';
+    if (k == 0x6B3) return u'Ё';
+    if (k == 0x6B0) return u'№';
+    if (k >= XK_KP_0 && k <= XK_KP_9) return uint32_t('0' + (k - XK_KP_0));
+    return k > 0x1000000 && k < 0x1010000 ? uint32_t(k - 0x1000000) : 0;
+}
 int screenScale(X& x, Display* d, int h) {
     int dpi = 0;
     if (const char* own = getenv("YVAK_SCALE")) return Canvas::nearestScale(atoi(own));
@@ -132,7 +144,13 @@ bool window(App& app, int w, int h, const std::string& title) {
             if (e.type == ButtonPress && e.xbutton.button == 1) at(e.xbutton.x, e.xbutton.y, Input::DOWN);
             if (e.type == ButtonPress && (e.xbutton.button == 4 || e.xbutton.button == 5)) app.input({ Input::WHEEL, 0, e.xbutton.button == 4 ? 1 : -1 });
             if (e.type == KeyPress) {
-                KeySym k = x.XLookupKeysym(&e.xkey, 0);
+                KeySym k = 0;
+                char raw[16];
+                x.XLookupString(&e.xkey, raw, sizeof raw, &k, nullptr);
+                bool command = e.xkey.state & (ControlMask | Mod1Mask);
+                if (uint32_t cp = command ? 0 : letter(k)) app.input({ Input::TEXT, 0, 0, cp });
+                if (k == XK_BackSpace) app.input({ Input::BACKSPACE });
+                if (k == XK_Tab || k == XK_ISO_Left_Tab) app.input({ Input::TAB });
                 if (k == XK_Return || k == XK_KP_Enter) app.input({ Input::ENTER });
                 if (k == XK_Escape) app.input({ Input::ESCAPE });
             }
@@ -181,16 +199,25 @@ std::string downloads() {
 }
 void openUrl(const std::string& url) { Child c({ "xdg-open", url }); }
 
-void burn(const std::string& image, const std::string& disk, bool update, const flash::Progress& progress) {
+void burn(const flash::Order& order, const flash::Progress& progress) {
+    const std::string& disk = order.disk;
     std::error_code e;
     std::string self = std::filesystem::canonical("/proc/self/exe", e).string();
-    std::vector<std::string> cmd = { self, update ? "update" : "write", image, disk, "piped", g_english ? "en" : "ru" };
+    std::vector<std::string> cmd = { self, order.update ? "update" : "write", order.image, disk, "piped", g_english ? "en" : "ru" };
+    if (order.unsignedOk) cmd.push_back("--unsigned");
+    if (!order.setup.empty()) { cmd.push_back("--setup"); cmd.push_back("-"); }
+    if (!order.linux.empty()) for (auto& s : { std::string("--linux"), order.linux, std::string("--linux-version"), order.linuxVersion }) cmd.push_back(s);
     if (geteuid() && disk.rfind("/dev/", 0) == 0) {
         if (!have(AS_ROOT)) throw flash::Error(L("Для записи нужны права администратора, а pkexec в системе нет. Запустите прошивальщик через sudo", "Writing needs administrator rights and there is no pkexec here. Run the flasher with sudo"));
         cmd.insert(cmd.begin(), AS_ROOT);
     }
     Child c(cmd);
     if (c.pid < 0) throw flash::Error(L("Не запустилась запись", "Could not start writing"));
+    if (!order.setup.empty()) {
+        std::string s = order.setup + ".\n";
+        signal(SIGPIPE, SIG_IGN);                        // отказались вводить пароль - дальше разберёт код выхода
+        if (::write(c.in, s.data(), s.size()) != ssize_t(s.size())) { close(c.in); c.in = -1; }
+    }
     FILE* f = fdopen(dup(c.out), "r");
     char line[1024];
     std::string error;

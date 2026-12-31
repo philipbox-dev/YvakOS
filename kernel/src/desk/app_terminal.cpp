@@ -1,6 +1,7 @@
 // ЫвакОС - Терминал: окно над моделью term:: и шеллом. Вкладки, в каждой до
 // четырёх панелей (Ctrl+Shift+E и Ctrl+Shift+O делят, Alt+стрелки переходят).
 // Поиск по выводу Ctrl+Shift+F, вкладки по номеру Alt+1..9, ссылки Ctrl+щелчок.
+#include "ownfonts.hpp"
 #include "applist.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../apps/shell.hpp"
@@ -32,6 +33,7 @@ void terminalKey(const KeyEvent& e) {
     bool ctrl = e.mods & M_CTRL;
     if (shell::jobActive()) {
         if (e.key == K_ESC || (ctrl && e.key == 'c')) { shell::cancelJob(); return; }
+        if (shell::remoteNotice()) return;
         // Программа Linux: строка набирается тут же, Enter отдаёт её в stdin, Ctrl+D - конец.
         if (int lp = lx::foreground()) {
             if (ctrl && e.key == 'd') { lx::closeInput(lp); return; }
@@ -151,6 +153,7 @@ public:
     int cols = 80;
 
     int fontSize = 14;
+    u32 fontSeen = 0;
     const Face* fb = nullptr;
 
     // Вкладки как в Konsole. В FileTab.dir лежат панели вкладки (TabPanes).
@@ -178,15 +181,16 @@ public:
     static constexpr int GAP = 6;
 
     void applyFont() {
-        f = font(fontSize, REGULAR, MONO);
-        fb = font(fontSize, BOLD, MONO);
+        int fam = fontChosen("term.family", MONO);
+        fontSeen = fontsChanged();
+        f = font(fontSize, REGULAR, fam);
+        fb = font(fontSize, BOLD, fam);
         cw = (advance64(f, 'M') + 32) >> 6;
         ch = lineHeight(f) + 2;
     }
 
-    void zoom(int dir) {
-        fontSize = zoomFont(fontSize, dir, 14);
-        setCfgInt("term.font", fontSize);
+    void zoom(int dir, bool resize = true) {
+        if (resize) { fontSize = zoomFont(fontSize, dir, 14); setCfgInt("term.font", fontSize); }
         applyFont();
         snapsDirty = true;
         onResize();
@@ -478,14 +482,24 @@ public:
         mi[k++] = { nullptr, nullptr, nullptr, 0, false, false };
         mi[k++] = { "Крупнее", "plus", "Ctrl +", 300, false, false };
         mi[k++] = { "Мельче", "minus", "Ctrl -", 301, false, false };
+        mi[k++] = { "Шрифт…", "type", nullptr, 302, false, false };
         Terminal* self = this;
         Point sp = toScreen(x, y);
-        showMenu(this, sp.x, sp.y, mi, k, [self](int id) {
+        showMenu(this, sp.x, sp.y, mi, k, [self, x, y](int id) {
+            if (id == 302) { self->fontMenu(x, y); return; }
             if (id >= 300) { self->zoom(id == 300 ? 1 : -1); return; }
             if (id >= 200) setCfgInt("term.cursor", id - 200);
             else { setCfgInt("term.look", id - 100); self->look = &termLook(id - 100); }
             self->invalidate();
         });
+    }
+
+    void fontMenu(int x, int y) {
+        MenuItem mi[MAX_FONT_MENU];
+        int k = fontMenuItems(mi, MAX_FONT_MENU, 100, fontChosen("term.family", MONO), true);
+        Terminal* self = this;
+        Point sp = toScreen(x, y);
+        showMenu(this, sp.x, sp.y, mi, k, [self](int id) { fontChoose("term.family", fontFromMenu(id, 100)); self->zoom(0, false); });
     }
 
     // --- поиск ---
@@ -819,6 +833,8 @@ public:
         }
     }
 
+    void onPaste() override { pasteText(clipboard::get(), clipboard::length()); invalidate(); }
+
     int paneAt(int x, int y) const {
         for (int i = 0; i < SplitTree::MAX_PANES; ++i)
             if (T()->tree.has(i) && paneRect(i).contains(x, y)) return i;
@@ -989,6 +1005,7 @@ public:
     }
 
     void onTimer() override {
+        if (fontSeen != fontsChanged()) zoom(0, false);
         if (bar.tick(strip(), tabs)) { invalidate(strip()); setTimer(FRAME_MS); return; }
         bool work = busy();
         setTimer(work ? SPIN_MS : BLINK_MS);

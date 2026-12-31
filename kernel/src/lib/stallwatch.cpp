@@ -3,6 +3,8 @@
 #include "klog.hpp"
 #include "topcount.hpp"
 #include "../sched/sched.hpp"
+#include "../fs/ramfs.hpp"
+#include "mutex.hpp"
 #include "../cpu/pit.hpp"
 #include "../ui/wm.hpp"
 
@@ -23,6 +25,9 @@ Mark g_mark;
 int g_reports = 0;
 sched::CpuSample g_stallPc;   // где стоял поток стола в момент, когда заметили остановку
 bool g_haveStallPc = false;
+sched::CpuSample g_ownerPc;
+bool g_haveOwnerPc = false;
+int g_treeOwner = -1;          // и кто в этот момент держал общий замок ФС
 u64 g_lastReport = 0;
 
 void takeMark(u64 now) {
@@ -89,7 +94,13 @@ void report(const char* what, u64 ms, const wm::StallProbe& p) {
     bool have = sched::threadPc(p.thread, &pc);
     if (!have && g_haveStallPc) { pc = g_stallPc; have = true; }
     if (have)
-        klog::f("стол:   поток стола %d не на ядре: %p, стек %p %p %p\n", p.thread, (void*)pc.rip, (void*)pc.ret[0], (void*)pc.ret[1], (void*)pc.ret[2]);
+        klog::f("стол:   поток стола %d не на ядре: %p, стек %p %p %p %p %p %p %p %p\n", p.thread, (void*)pc.rip, (void*)pc.ret[0], (void*)pc.ret[1],
+                (void*)pc.ret[2], (void*)pc.ret[3], (void*)pc.ret[4], (void*)pc.ret[5], (void*)pc.ret[6], (void*)pc.ret[7]);
+    if (const int o = g_treeOwner; o >= 0) {
+        klog::f("стол:   замок ФС держал поток %d \"%s\"\n", o, nameOf(o));
+        if (g_haveOwnerPc) for (int i = 0; i < sched::SAMPLE_RET; i += 4)
+            klog::f("стол:     он на %p, стек %p %p %p %p\n", (void*)g_ownerPc.rip, (void*)g_ownerPc.ret[i], (void*)g_ownerPc.ret[i + 1], (void*)g_ownerPc.ret[i + 2], (void*)g_ownerPc.ret[i + 3]);
+    }
     sched::ThreadInfo ti;
     if (sched::info(p.thread, &ti) && ti.held) klog::f("стол:   поток стола держит замков: %d, первый %p\n", ti.held, ti.firstHeld);
     logSamples();
@@ -120,7 +131,7 @@ void report(const char* what, u64 ms, const wm::StallProbe& p) {
             g_haveStallPc = false;
             takeMark(now);
         } else if (now - from >= STALL_MS) {
-            if (!stalled) { stalled = true; atStall = p; loopStopped = !stepping; g_haveStallPc = sched::threadPc(p.thread, &g_stallPc); }
+            if (!stalled) { stalled = true; atStall = p; loopStopped = !stepping; g_haveStallPc = sched::threadPc(p.thread, &g_stallPc); g_treeOwner = fs::treeLock().owner; g_haveOwnerPc = g_treeOwner >= 0 && g_treeOwner != p.thread && sched::threadPc(g_treeOwner, &g_ownerPc); }
             if (!reported && now - from >= LONG_STALL_MS) {
                 report(!stepping ? "цикл интерфейса стоит уже" : "кадр не выходит на экран уже", now - g_mark.ms, p);
                 reported = true;

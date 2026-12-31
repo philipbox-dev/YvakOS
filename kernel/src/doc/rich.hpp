@@ -67,6 +67,23 @@ enum : u8 { F_BOLD = 1, F_UNDER = 2, F_STRIKE = 4, F_MONO = 8 };
 enum : u8 { P_CENTER = 1, P_RIGHT = 2, P_HEAD = 4, P_BULLET = 16, P_NUM = 32 };       // заголовок: P_HEAD * 1..3
 enum : u8 { C_RED = 1, C_YELLOW, C_GREEN, C_BLUE, C_VIOLET, C_PINK, C_DIM };
 
+// Шрифт - старшие пять бит байта цвета (ui/richtext.hpp). Порядок как в tools/genfonts.py.
+constexpr int C_FONT_SHIFT = 3, C_FONTS = 14;
+inline const char* fontName(int i) {
+    static const char* const N[C_FONTS] = { "Hack", "Liberation Sans", "Liberation Serif", "Liberation Mono", "Adwaita Mono", "Roboto", "Roboto Condensed",
+        "Source Sans 3", "Noto Serif", "Cormorant", "Unbounded", "Tektur", "Ruslan Display", "Marck Script" };
+    return i > 0 && i <= C_FONTS ? N[i - 1] : "";
+}
+// Чужие имена заменяются шрифтами с теми же ширинами букв. 0 - обычный шрифт системы.
+inline u8 fontBits(const char* name) {
+    int f = 0;
+    if (!strcmp(name, "Arial") || !strcmp(name, "Helvetica")) f = 2;
+    else if (!strncmp(name, "Times", 5)) f = 3;
+    else if (!strcmp(name, "Courier New")) f = 4;
+    else for (int i = 1; i <= C_FONTS; ++i) if (!strcmp(name, fontName(i))) f = i;
+    return (u8)(f << C_FONT_SHIFT);
+}
+
 inline u8 headPara(int level) { return (u8)(P_HEAD * (level < 1 ? 1 : level > 3 ? 3 : level)); }
 
 // Ближайший цвет из палитры редактора. Чёрный, белый и серый идут цветом темы: в тёмной

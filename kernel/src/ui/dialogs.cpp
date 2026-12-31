@@ -20,20 +20,22 @@ public:
     MsgBox(const char* title, const char* t, const char* buttons, int ic) : Form(title, 460, 200, WF_DIALOG) {
         scopy(text, locale::tr(t), sizeof(text));
         icon = ic;
-        textH = measureWrap(460 - 112, text, fonts().body, 22);
-        int h = imax(60, textH) + 40 + 76;
-        setClientSize(460, h);
-
         char lab[4][40]; int n = 0, k = 0;
         for (const char* p = locale::tr(buttons); ; ++p) {
             if (*p == '|' || !*p) { lab[n][k] = 0; if (n < 3) ++n; k = 0; if (!*p) break; }
             else if (k < 39) lab[n][k++] = *p;
         }
         nb = n;
-        int x = 460 - 24;
+        // Длинные подписи раздвигают окно, иначе кнопки уходят за левый край.
+        int bw[4], width = 48 - 12;
+        for (int i = 0; i < n; ++i) { bw[i] = imax(110, textWidth(fonts().bold, lab[i]) + 36); width += bw[i] + 12; }
+        width = imax(460, width);
+        textH = measureWrap(width - 112, text, fonts().body, 22);
+        int h = imax(60, textH) + 40 + 76;
+        setClientSize(width, h);
+        int x = width - 24;
         for (int i = n - 1; i >= 0; --i) {
-            const Face* f = fonts().bold;
-            int w = imax(110, textWidth(f, lab[i]) + 36);
+            int w = bw[i];
             x -= w;
             btns[i] = add(new Button(lab[i], i == 0 ? BTN_PRIMARY : BTN_SECONDARY));
             btns[i]->r = Rect(x, h - 24 - 42, w, 42);

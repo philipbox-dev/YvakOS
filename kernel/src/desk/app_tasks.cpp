@@ -72,6 +72,7 @@ public:
         dTitle->font = fonts().sub;
         dTitle->onChange = [self]() { Task* t = self->sel(); if (t) { scopy(t->title, self->dTitle->value(), sizeof(t->title)); save(); self->list->invalidate(); } };
         dNotes = add(new TextEditor());
+        dNotes->spell = true;
         dNotes->border = true;
         dNotes->padding = 12;
         scopy(dNotes->placeholder, "Заметки к задаче…", 96);

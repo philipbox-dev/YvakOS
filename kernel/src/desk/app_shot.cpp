@@ -18,6 +18,16 @@
 #include "../ui/wm.hpp"
 
 namespace yvak::desk {
+void stampName(const char* prefix, char* name, int cap) {
+    rtc::DateTime d = rtc::local();
+    int k = 0;
+    for (const char* c = prefix; *c && k < cap - 18; ++c) name[k++] = *c;
+    auto two = [&](int v) { name[k++] = (char)('0' + v / 10 % 10); name[k++] = (char)('0' + v % 10); };
+    two(d.year % 100); name[k++] = '-'; two(d.month); name[k++] = '-'; two(d.day);
+    name[k++] = ' '; two(d.hour); name[k++] = '.'; two(d.minute); name[k++] = '.'; two(d.second);
+    name[k] = 0;
+}
+
 namespace {
 using keyboard::K_ENTER;
 using keyboard::K_ESC;
@@ -107,15 +117,7 @@ void drawShape(Painter& p, const Surface& base, const Shape& s) {
     }
 }
 
-void shotName(char* name, int cap) {
-    rtc::DateTime d = rtc::local();
-    int k = 0;
-    for (const char* c = "Снимок "; *c && k < cap - 18; ++c) name[k++] = *c;
-    auto two = [&](int v) { name[k++] = (char)('0' + v / 10 % 10); name[k++] = (char)('0' + v % 10); };
-    two(d.year % 100); name[k++] = '-'; two(d.month); name[k++] = '-'; two(d.day);
-    name[k++] = ' '; two(d.hour); name[k++] = '.'; two(d.minute); name[k++] = '.'; two(d.second);
-    name[k] = 0;
-}
+void shotName(char* name, int cap) { stampName("Снимок ", name, cap); }
 
 fs::Node* shotsDir() {
     fs::Node* pics = userDir("Картинки");
@@ -190,6 +192,8 @@ public:
         dim_.release();
     }
 
+    bool record = false;     // выбираем область для записи экрана, а не для снимка
+
     // Раньше тут каждый кадр шёл весь снимок и четыре полупрозрачные заливки поверх всего
     // экрана, а кадр просился на любое движение мыши. На 4K это и была просадка: теперь
     // затемнённая копия готовится один раз, а перерисовывается только то, что сдвинулось.
@@ -232,7 +236,7 @@ public:
             Rect m = monitor();
             Rect hint(m.x + m.w / 2 - 300, m.y + m.h / 2 - 44, 600, 88);
             p.fillRound(hint, 14, PANEL);
-            p.textIn(hint, pick_ ? "Нажмите на окно. Esc отменяет." : "Обведите область мышью. Enter снимает весь экран, Esc отменяет.",
+            p.textIn(hint, record ? "Обведите, что записывать. Enter пишет весь экран, Esc отменяет." : pick_ ? "Нажмите на окно. Esc отменяет." : "Обведите область мышью. Enter снимает весь экран, Esc отменяет.",
                      fonts().bodySemi, PANEL_INK, AL_CENTER | AL_VCENTER);
         }
     }
@@ -539,6 +543,7 @@ private:
     }
 
     void accept() {
+        if (record) { Rect r = sel_; close(); recStart(r); return; }
         Surface s;
         if (bake(s)) showResult(s);
         close();
@@ -676,15 +681,22 @@ private:
     }
 
     void newMenu() {
-        static const MenuItem mi[] = {
+        const MenuItem mi[] = {
             { "Прямоугольная область", "crop", "Print", 1, false, false },
             { "Весь экран", "monitor", "Shift+Print", 2, false, false },
             { "Активное окно", "app-window", "Win+Print", 3, false, false },
             { "Выбрать окно", "mouse-pointer", nullptr, 4, false, false },
+            { nullptr, nullptr, nullptr, 0, false, false },
+            { recActive() ? "Остановить запись" : "Записать экран", "film", "Win+Alt+R", 10, false, false },
+            { "Записать область", "crop", nullptr, 11, recActive(), false },
         };
         Point sp = toScreen(btn(5).x, btn(5).bottom() + 4);
         ShotWin* self = this;
-        showMenu(this, sp.x, sp.y, mi, 4, [self](int id) { if (id) self->later(id - 1); }, 280);
+        showMenu(this, sp.x, sp.y, mi, 7, [self](int id) {
+            if (id == 10) { if (!recActive()) wm::minimize(self); recToggle(); }
+            else if (id == 11) self->later(SHOT_RECORD);
+            else if (id) self->later(id - 1);
+        }, 280);
     }
 
     void optionsMenu() {
@@ -697,12 +709,19 @@ private:
             { "Задержка 1 с", nullptr, nullptr, 11, false, g_opt.delay == 1 },
             { "Задержка 3 с", nullptr, nullptr, 13, false, g_opt.delay == 3 },
             { "Задержка 5 с", nullptr, nullptr, 15, false, g_opt.delay == 5 },
+            { nullptr, nullptr, nullptr, 0, false, false },
+            { "Запись: звук системы", nullptr, nullptr, 20, false, cfgInt("rec.sound", 1) != 0 },
+            { "Запись: микрофон", nullptr, nullptr, 21, false, cfgInt("rec.mic", 0) != 0 },
+            { "Запись: 60 кадров в секунду", nullptr, nullptr, 22, false, cfgInt("rec.fps", 30) == 60 },
         };
         Point sp = toScreen(btn(6).x - 170, btn(6).bottom() + 4);
-        showMenu(this, sp.x, sp.y, mi, 8, [](int id) {
+        showMenu(this, sp.x, sp.y, mi, 12, [](int id) {
             if (id == 1) g_opt.pointer = !g_opt.pointer;
             else if (id == 2) g_opt.frame = !g_opt.frame;
             else if (id == 3) g_opt.shadow = !g_opt.shadow;
+            else if (id == 20) setCfgInt("rec.sound", !cfgInt("rec.sound", 1));
+            else if (id == 21) setCfgInt("rec.mic", !cfgInt("rec.mic", 0));
+            else if (id == 22) setCfgInt("rec.fps", cfgInt("rec.fps", 30) == 60 ? 30 : 60);
             else if (id >= 10) g_opt.delay = id - 10;
         }, 280);
     }
@@ -760,6 +779,7 @@ static void captureNow(int mode) {
         }
     }
     ShotOverlay* o = new ShotOverlay(s, start, mode == SHOT_PICK);
+    o->record = mode == SHOT_RECORD;
     o->moveTo(0, 0);
     wm::add(o, true);
 }

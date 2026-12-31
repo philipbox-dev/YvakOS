@@ -133,6 +133,8 @@ void handle(interrupts::Registers* r) {
     // Шлюз 0x80 открыт для кольца 3, а программа Linux тоже может сделать int $0x80 и
     // пройти мимо lx::syscall с его проверками и корнем. Наши вызовы - только своим.
     if (lx::currentTask()) { r->rax = (u64)-38; return; }      // ENOSYS
+    // Помощник только считает: холст, события и файлы рассчитаны на один поток программы.
+    if (process::isHelper() && r->rax != 0 && r->rax != 22 && r->rax != 23 && r->rax != 42 && r->rax != 43) { r->rax = (u64)-1; return; }
     auto in = [](u64 p, u64 len) { return process::userRange(reinterpret_cast<const void*>(p), len); };
     switch (r->rax) {
     case 1: {
@@ -174,6 +176,7 @@ void handle(interrupts::Registers* r) {
         break;
     }
     case 21: {
+        process::idleFlush();
         static u64 next[64];
         int t = sched::current() & 63;
         u64 hz = pit::hz() ? pit::hz() : 1000;
@@ -187,7 +190,7 @@ void handle(interrupts::Registers* r) {
 
     // Время с загрузки в мс и сон: программам на Си для игр и анимации.
     case 22: { u64 hz = pit::hz() ? pit::hz() : 1000; r->rax = pit::ticks() * 1000 / hz; break; }
-    case 23: { u64 ms = r->rdi > 60000 ? 60000 : r->rdi; sched::nap((u32)ms); r->rax = 0; break; }
+    case 23: { u64 ms = r->rdi > 60000 ? 60000 : r->rdi; if (!process::isHelper()) process::idleFlush(); sched::nap((u32)ms); r->rax = 0; break; }
 
     case 30: {
         const char* np = reinterpret_cast<const char*>(r->rdi);
@@ -317,6 +320,18 @@ void handle(interrupts::Registers* r) {
             process::setTitle(reinterpret_cast<const char*>(r->rdi), r->rsi);
         break;
     case 18: r->rax = process::windowSize(); break;
+
+    case 41: r->rax = (u64)(i64)process::startHelper(r->rdi, r->rsi); break;
+    case 42:
+        if ((r->rdi & 3) || !in(r->rdi, 4)) { r->rax = (u64)-1; break; }
+        r->rax = 0;
+        process::waitOn(r, reinterpret_cast<const u32*>(r->rdi), (u32)r->rsi, (u32)r->rdx);
+        break;
+    case 43:
+        if (!in(r->rdi, 4)) { r->rax = (u64)-1; break; }
+        r->rax = (u64)process::wakeOn(reinterpret_cast<const u32*>(r->rdi), (int)r->rsi);
+        break;
+    case 44: process::wantMouse(r->rdi != 0); r->rax = 0; break;
 
     // HTTP и HTTPS: url, буфер, его размер, тело POST (0 - GET), длина тела.
     // Возвращает длину ответа (обрезанного по буферу) или минус код: -1 сеть, -404 и т.п.

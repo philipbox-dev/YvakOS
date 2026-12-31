@@ -1,6 +1,7 @@
 // ЫвакОС - реализация редактора с оформлением (см. richtext.hpp).
 
 #include "richtext.hpp"
+#include "vecface.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../lib/string.h"
 
@@ -99,6 +100,7 @@ int RichEdit::effSize(const Attr& a) const {
 const Face* RichEdit::faceAt(const Attr& a) const {
     int h = (a.para & PA_HEAD) >> PA_HEAD_S;
     int w = (a.flags & RT_BOLD) || h ? BOLD : REGULAR;
+    if (int f = rtFont(a)) return font(effSize(a), w, VEC_FAMILY + f - 1);
     return font(effSize(a), w, (a.flags & RT_MONO) ? MONO : SANS);
 }
 
@@ -491,14 +493,28 @@ void RichEdit::setColor(int idx) {
     if (idx < 0 || idx >= RT_COLORS) idx = 0;
     if (!hasSelection()) {
         pending_ = attrAtCaret();
-        pending_.color = (u8)idx;
+        pending_.color = (u8)((pending_.color & ~7) | idx);
         hasPending_ = true;
         if (onCaretMove) onCaretMove();
         return;
     }
     int a = caret_ < anchor_ ? caret_ : anchor_;
     int b = caret_ < anchor_ ? anchor_ : caret_;
-    applyToRange(a, b, +[](Attr& x, int v) { x.color = (u8)v; }, idx);
+    applyToRange(a, b, +[](Attr& x, int v) { x.color = (u8)((x.color & ~7) | v); }, idx);
+}
+
+void RichEdit::setFont(int idx) {
+    if (idx < 0 || idx > RT_FONTS) idx = 0;
+    if (!hasSelection()) {
+        pending_ = attrAtCaret();
+        pending_.color = (u8)((pending_.color & 7) | idx << RT_FONT_SHIFT);
+        hasPending_ = true;
+        if (onCaretMove) onCaretMove();
+        return;
+    }
+    int a = caret_ < anchor_ ? caret_ : anchor_;
+    int b = caret_ < anchor_ ? anchor_ : caret_;
+    applyToRange(a, b, +[](Attr& x, int v) { x.color = (u8)((x.color & 7) | v << RT_FONT_SHIFT); }, idx);
 }
 
 void RichEdit::setAlign(int al) {
@@ -662,9 +678,9 @@ void RichEdit::paint(Painter& p) {
                 int x1 = cx + textWidth(f, buf_ + j, s1 - j);
                 p.fill(Rect(x0, y, x1 - x0, L.h), t.selected);
             }
-            p.textBaseline(cx, y + L.asc, buf_ + j, f, rtColor(at.color), e - j);
-            if (at.flags & RT_UNDER) p.hline(cx, y + L.asc + 2, w, rtColor(at.color));
-            if (at.flags & RT_STRIKE) p.hline(cx, y + L.asc - ascent(f) / 3, w, rtColor(at.color));
+            p.textBaseline(cx, y + L.asc, buf_ + j, f, rtColor(at.color & 7), e - j);
+            if (at.flags & RT_UNDER) p.hline(cx, y + L.asc + 2, w, rtColor(at.color & 7));
+            if (at.flags & RT_STRIKE) p.hline(cx, y + L.asc - ascent(f) / 3, w, rtColor(at.color & 7));
             cx += w;
             j = e;
         }
@@ -855,8 +871,22 @@ bool RichEdit::onKey(const KeyEvent& e) {
 }
 
 // Свой формат: заголовок YKTX, длина, текст, затем по четыре байта на символ.
+// Номер своего шрифта на другом компьютере другой, поэтому после текста идёт список имён:
+// "YFNT", число, записи по 64 байта (номер, имя). Прежние версии этот хвост не читают.
+namespace {
+constexpr int FONT_ROW = 64;
+int fontsUsed(const Attr* a, int n, u8* out) {
+    u32 seen = 0; int k = 0;
+    for (int i = 0; i < n; ++i) seen |= 1u << rtFont(a[i]);
+    for (int i = 1; i <= RT_FONTS; ++i) if (seen >> i & 1) out[k++] = (u8)i;
+    return k;
+}
+}
+
 u8* RichEdit::save(int& outLen) const {
-    int need = 12 + len_ + len_ * (int)sizeof(Attr);
+    u8 used[RT_FONTS]; int nf = fontsUsed(attr_, len_, used);
+    int tail = 12 + len_ + len_ * (int)sizeof(Attr);
+    int need = tail + (nf ? 5 + nf * FONT_ROW : 0);
     u8* d = (u8*)allocBytes((u64)need);
     if (!d) { outLen = 0; return nullptr; }
     d[0] = 'Y'; d[1] = 'K'; d[2] = 'T'; d[3] = 'X';
@@ -865,6 +895,16 @@ u8* RichEdit::save(int& outLen) const {
     if (len_) {
         memcpy(d + 12, buf_, (u64)len_);
         memcpy(d + 12 + len_, attr_, (u64)len_ * sizeof(Attr));
+    }
+    if (nf) {
+        u8* t = d + tail;
+        memset(t, 0, (u64)(need - tail));
+        memcpy(t, "YFNT", 4); t[4] = (u8)nf;
+        for (int i = 0; i < nf; ++i) {
+            u8* row = t + 5 + i * FONT_ROW; row[0] = used[i];
+            const char* name = vecFamilyName(VEC_FAMILY + used[i] - 1);
+            for (int k = 0; name[k] && k < FONT_ROW - 2; ++k) row[1 + k] = (u8)name[k];
+        }
     }
     outLen = need;
     return d;
@@ -878,6 +918,17 @@ bool RichEdit::load(const u8* d, int n) {
     if (tl) {
         memcpy(buf_, d + 12, (u64)tl);
         memcpy(attr_, d + 12 + tl, (u64)tl * sizeof(Attr));
+    }
+    const u8* t = d + 12 + (i64)tl * (i64)(1 + sizeof(Attr)); i64 rest = d + n - t;
+    if (rest >= 5 && !memcmp(t, "YFNT", 4) && t[4] <= RT_FONTS && rest >= 5 + t[4] * FONT_ROW) {
+        u8 map[RT_FONTS + 1] = {};
+        for (int i = 0; i < t[4]; ++i) {
+            const u8* row = t + 5 + i * FONT_ROW;
+            char name[FONT_ROW]; memcpy(name, row + 1, FONT_ROW - 1); name[FONT_ROW - 1] = 0;
+            int f = vecFamilyByName(name) - VEC_FAMILY + 1;
+            if (row[0] <= RT_FONTS && f > 0 && f <= RT_FONTS) map[row[0]] = (u8)f;
+        }
+        for (int i = 0; i < tl; ++i) attr_[i].color = (u8)((attr_[i].color & 7) | map[rtFont(attr_[i])] << RT_FONT_SHIFT);
     }
     len_ = tl;
     caret_ = anchor_ = 0;

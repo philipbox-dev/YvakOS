@@ -6,6 +6,7 @@
 
 namespace yvak::media {
 using namespace yvak;
+bool readYLayerTags(Source* s, Tags& t, bool wantCover);     // ylayer.cpp
 
 namespace {
 int put8(char* o, u32 c) {
@@ -271,16 +272,78 @@ void parseFlac(Source* src, Tags& t, bool wantCover) {
         if (last) break;
     }
 }
+
+// --- MP4 (m4a): длительность из mvhd, теги из moov/udta/meta/ilst ---
+struct Box { u64 body = 0, end = 0; u8 type[4] = {}; bool is(const char* t) const { return !memcmp(type, t, 4); } };
+u32 be32(const u8* b) { return (u32)b[0] << 24 | (u32)b[1] << 16 | (u32)b[2] << 8 | b[3]; }
+bool boxAt(Source* s, u64 at, u64 limit, Box& b) {
+    u8 h[16];
+    if (at + 8 > limit || s->readAt(at, h, 8) != 8) return false;
+    u64 len = be32(h), head = 8;
+    if (len == 1) { if (s->readAt(at + 8, h + 8, 8) != 8) return false; len = (u64)be32(h + 8) << 32 | be32(h + 12); head = 16; }
+    else if (len == 0) len = limit - at;
+    if (len < head || len > limit - at) return false;
+    b.body = at + head; b.end = at + len;
+    memcpy(b.type, h + 4, 4);
+    return true;
+}
+bool boxIn(Source* s, u64 from, u64 end, const char* type, Box& out) {
+    for (int guard = 0; guard < 4096 && boxAt(s, from, end, out); ++guard, from = out.end) if (out.is(type)) return true;
+    return false;
+}
+
+void mp4Item(Source* s, const Box& item, Tags& t, bool wantCover) {
+    Box d;
+    if (!boxIn(s, item.body, item.end, "data", d) || d.end - d.body < 8) return;
+    const u64 at = d.body + 8, len = d.end - at;         // тип и язык, дальше само значение
+    if (item.is("covr")) {
+        if (!wantCover || t.cover || !len || len > (16u << 20)) return;
+        t.cover = static_cast<u8*>(heap::kmalloc(len));
+        if (!t.cover) return;
+        if (s->readAt(at, t.cover, len) == (i64)len) t.coverLen = len;
+        else { heap::kfree(t.cover); t.cover = nullptr; }
+        return;
+    }
+    u8 v[192];
+    const int n = (int)(len < sizeof v ? len : sizeof v);
+    if (n <= 0 || s->readAt(at, v, (u64)n) != n) return;
+    if (item.is("\xA9nam")) utf8copy(v, n, t.title, sizeof t.title);
+    else if (item.is("\xA9" "ART")) utf8copy(v, n, t.artist, sizeof t.artist);
+    else if (item.is("aART")) { if (!t.artist[0]) utf8copy(v, n, t.artist, sizeof t.artist); }
+    else if (item.is("\xA9" "alb")) utf8copy(v, n, t.album, sizeof t.album);
+    else if (item.is("\xA9gen")) utf8copy(v, n, t.genre, sizeof t.genre);
+    else if (item.is("\xA9" "day")) { char y[8]; utf8copy(v, n < 4 ? n : 4, y, sizeof y); t.year = atoiN(y); }
+    else if (item.is("trkn") && n >= 4) t.track = v[2] << 8 | v[3];
+}
+
+void parseMp4(Source* s, Tags& t, bool wantCover) {
+    Box moov, b;
+    if (!boxIn(s, 0, s->size(), "moov", moov)) return;
+    if (boxIn(s, moov.body, moov.end, "mvhd", b)) {
+        u8 h[32];
+        const bool wide = s->readAt(b.body, h, sizeof h) == (i64)sizeof h && h[0] == 1;
+        const u64 rate = be32(h + (wide ? 20 : 12)), len = wide ? (u64)be32(h + 24) << 32 | be32(h + 28) : be32(h + 16);
+        if (rate && b.end - b.body >= sizeof h) t.durationMs = len / rate * 1000 + len % rate * 1000 / rate;
+    }
+    Box meta, list;
+    if (!boxIn(s, moov.body, moov.end, "udta", b) || !boxIn(s, b.body, b.end, "meta", meta)) return;
+    if (meta.end - meta.body < 4 || !boxIn(s, meta.body + 4, meta.end, "ilst", list)) return;
+    Box item;
+    u64 at = list.body;
+    for (int guard = 0; guard < 256 && boxAt(s, at, list.end, item); ++guard, at = item.end) mp4Item(s, item, t, wantCover);
+}
 }
 
 bool readTags(Source* src, const char* name, Tags& t, bool wantCover) {
     memset(&t, 0, sizeof(t));
     if (!src) return false;
-    u8 h[4] = {};
-    src->readAt(0, h, 4);
+    u8 h[8] = {};
+    src->readAt(0, h, 8);
     u64 fl = 0;
     if (!memcmp(h, "fLaC", 4)) parseFlac(src, t, wantCover);
     else if (!memcmp(h, "OggS", 4)) parseOgg(src, t);
+    else if (!memcmp(h + 4, "ftyp", 4)) parseMp4(src, t, wantCover);
+    else if (!memcmp(h, "YLYR", 4)) readYLayerTags(src, t, wantCover);
     else {
         parseId3v2(src, t, wantCover);
 

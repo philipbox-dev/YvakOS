@@ -10,8 +10,11 @@
 #include "archive.hpp"
 #include "../framebuffer.hpp"
 #include "fileutil.hpp"
+#include "fileundo.hpp"
+#include "quicklook.hpp"
 #include "fileclip.hpp"
 #include "copyjob.hpp"
+#include "now_playing.hpp"
 #include "player.hpp"
 #include "widgets_ext.hpp"
 #include "desk_widgets.hpp"
@@ -899,9 +902,20 @@ public:
 
     void openSelected() { for (int i = 0; i < n; ++i) if (icons[i].sel) openIcon(i); }
 
+    static void copyName(char* d, const char* s, int cap) { int i = 0; for (; s[i] && i < cap - 1; ++i) d[i] = s[i]; d[i] = 0; }
     void trashSelected() {
-        int done = 0;
-        for (int i = 0; i < n; ++i) if (icons[i].sel && moveToTrash(icons[i].node)) ++done;
+        int done = 0, bad = 0;
+        char last[256] = "";
+        {
+            UndoGroup g("Удаление");
+            for (int i = 0; i < n; ++i) {
+                if (!icons[i].sel) continue;
+                if (moveToTrash(icons[i].node)) { ++done; copyName(last, icons[i].name, sizeof(last)); }
+                else ++bad;
+            }
+        }
+        if (bad) notify("В Корзину ушло не всё", "Часть файлов диск не отдал, они на месте.", "shield-alert", N_WARN);
+        if (done == 1) trashedNote(last);
         if (done) reload();
     }
 
@@ -928,7 +942,7 @@ public:
 
     void newFolder(int c, int r) {
         char nm[64]; fs::uniqueName(dir, "Новая папка", nullptr, nm, sizeof(nm));
-        if (fs::mkdir(dir, nm)) { placeNext(nm, c, r); reload(); for (int i = 0; i < n; ++i) icons[i].sel = eq(icons[i].name, nm); renameIcon(findIcon(nm)); }
+        if (fs::Node* made = fs::mkdir(dir, nm)) { undoCreated("Создание", made); placeNext(nm, c, r); reload(); for (int i = 0; i < n; ++i) icons[i].sel = eq(icons[i].name, nm); renameIcon(findIcon(nm)); }
     }
     void newTextFile(int c, int r) {
         char nm[64]; fs::uniqueName(dir, "Новый текст", ".txt", nm, sizeof(nm));
@@ -1148,9 +1162,8 @@ public:
             if (wid[wi].kind == WK_PLAYER) {
                 if (widgetPlayBtn(wid[wi]).contains(e.x, e.y)) { if (player::active()) player::pause(!player::paused()); else launch("audias"); invalidate(wid[wi].r); return; }
                 for (int d = -1; d <= 1; d += 2) {
-                    if (!widgetSeekBtn(wid[wi], d).contains(e.x, e.y) || !player::active()) continue;
-                    u64 pos = player::posMs(), step = 10000;
-                    player::seekMs(d < 0 ? (pos > step ? pos - step : 0) : pos + step);
+                    if (!widgetSkipBtn(wid[wi], d).contains(e.x, e.y)) continue;
+                    player::step(d);
                     invalidate(wid[wi].r);
                     return;
                 }
@@ -1267,6 +1280,7 @@ public:
             return;
         }
         auto* self = this;
+        UndoGroup undo(effect != DROP_COPY ? "Перенос" : "Копирование");
         for (int k = 0; k < d.count; ++k) {
             fs::Node* f = fs::lookup(d.paths[k], nullptr);
             if (!f || f == dest || f->parent == dest || (f->isDir && fs::isAncestor(f, dest))) continue;
@@ -1282,6 +1296,16 @@ public:
         bool ctrl = e.mods & M_CTRL;
         if (e.key == K_DELETE) { trashSelected(); return true; }
         if (e.key == K_ENTER) { openSelected(); return true; }
+        if (e.key == K_SPACE && !ctrl && firstSelected() >= 0) {
+            Desktop* self = this;
+            quickLook(nullptr, icons[firstSelected()].node, [self](int d) -> fs::Node* {
+                int to = self->firstSelected() + d;
+                if (to < 0 || to >= self->n) return nullptr;
+                self->selectOnly(to);
+                return self->icons[to].node;
+            });
+            return true;
+        }
         if (e.key == K_F2) { for (int i = 0; i < n; ++i) if (icons[i].sel) { renameIcon(i); break; } return true; }
         if (e.key == K_ESC) { selectOnly(-1); return true; }
         if (ctrl && (e.key == 'c' || e.key == 'x') && firstSelected() >= 0) {
@@ -1290,6 +1314,11 @@ public:
             return true;
         }
         if (ctrl && e.key == 'v') { pasteAt(-1, -1); return true; }
+        if (ctrl && (e.key == 'z' || e.key == 'y')) {
+            if (e.key == 'y' || (e.mods & M_SHIFT)) redoFiles(); else undoFiles();
+            reload();
+            return true;
+        }
         if (ctrl && (e.key == 'a' || e.key == 'A')) { for (int i = 0; i < n; ++i) icons[i].sel = true; invalidate(); return true; }
         if (e.key == K_F5) { reload(); return true; }
 
@@ -1385,9 +1414,9 @@ public:
         if (slow) lastSlow = now;
         for (int i = 0; i < nw; ++i) {
             if (wid[i].kind == WK_SYSTEM && slow) invalidate(wid[i].r);
-            if (wid[i].kind == WK_PLAYER && (player::gen() != playerGen || (player::active() && !player::paused()))) invalidate(wid[i].r);
+            if (wid[i].kind == WK_PLAYER && (player::gen() + nowPlayingGen() != playerGen || (player::active() && !player::paused()))) invalidate(wid[i].r);
         }
-        playerGen = player::gen();
+        playerGen = player::gen() + nowPlayingGen();
     }
 
     // Рисует виджет во временной ячейке: галерея так получает живые превью.

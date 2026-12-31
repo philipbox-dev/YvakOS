@@ -55,6 +55,22 @@ const char* userHome();
 int  commandCount();
 bool commandInfo(int i, const char** name, const char** alias, const char** args, const char** desc);
 
+// Строка, пришедшая по сети (desk/sshd.cpp). Оболочка в системе одна, поэтому выполняется,
+// когда свободна, в своей папке, без прав root. Вывод уходит в out, на экран не попадает.
+enum RemoteState : int { R_IDLE, R_QUEUED, R_RUNNING, R_DONE };
+struct Remote {
+    char line[1024] = {}, cwd[512] = {};
+    void (*out)(void* ctx, const char* s, yvak::u64 n, bool err) = nullptr;
+    void* ctx = nullptr;
+    volatile int state = R_IDLE;
+    volatile bool cancel = false;
+    volatile bool ownThread = false;             // идёт не в потоке интерфейса: out может ждать
+    int status = 0;
+};
+void remoteQueue(Remote* r);                     // звать, пока state не станет R_RUNNING
+bool remoteNotice();                              // оболочку занял вход по сети: сказать об этом в Терминале
+void remoteTick();                               // поток интерфейса
+
 constexpr int USERS_MAX = 8;
 constexpr int USER_LOGIN_MAX = 32;
 int listUsers(char (*out)[USER_LOGIN_MAX], int max);

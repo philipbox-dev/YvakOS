@@ -6,9 +6,13 @@
   updatelist.py esp ВЫХОД --edition full --conf limine.conf --idx oboi.idx ПУТЬ=ФАЙЛ ...
       список того, что лежит на разделе EFI: по нему система узнаёт, что докачивать.
   updatelist.py show ОБРАЗ.iso
+
+Список в ISO подписывается ключом из YVAK_UPDATE_KEY или ~/.config/yvak/update-key.pem. Без ключа
+образ соберётся, но с сайта такое обновление система не поставит, а из файла переспросит.
 """
 import argparse
 import hashlib
+import os
 import re
 import struct
 import subprocess
@@ -62,6 +66,15 @@ def extents(iso):
     return found
 
 
+def signature(body):
+    key = Path(os.environ.get("YVAK_UPDATE_KEY") or Path.home() / ".config/yvak/update-key.pem")
+    if not key.is_file():
+        print("ключа подписи нет, образ останется без неё")
+        return b""
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=body, capture_output=True, check=True).stdout
+    return f"sig {sig.hex()}\n".encode()
+
+
 def make_iso(args):
     iso, root = Path(args.target), Path(args.items[0])
     if read_list(iso):
@@ -76,6 +89,7 @@ def make_iso(args):
         kind, dest = SPECIAL.get(name, ("file", name))
         lines.append(line(kind, path, where[name], dest))
     body = ("\n".join(lines) + "\nend\n").encode()
+    body += signature(body)
     with iso.open("r+b") as f:
         f.seek(size)
         f.write(bytes(-size % BLOCK))

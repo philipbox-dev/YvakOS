@@ -29,6 +29,7 @@ u64 rdmsr(u32 m) { u32 a, d; asm volatile("rdmsr" : "=a"(a), "=d"(d) : "c"(m)); 
 void wrmsr(u32 m, u64 v) { asm volatile("wrmsr" :: "c"(m), "a"((u32)v), "d"((u32)(v >> 32))); }
 
 bool g_mwait = false;
+Sleep g_sleep = Sleep::AUTO;
 u32 g_hint = 0;
 volatile u64 g_monitorLine[8] __attribute__((aligned(64)));
 
@@ -56,7 +57,21 @@ bool knownModel(u32 model) {
     return false;
 }
 
+// Intel 12-го поколения и новее. Самая глубокая подсказка там означает C10: вместе с ядрами
+// засыпает и весь процессор, а картинку без драйвера графики держит буфер прошивки. Машина
+// замирала через несколько секунд после загрузки, поэтому здесь спим неглубоко (C1E).
+bool lightSleeper() {
+    if (!isIntel()) return false;
+    const Regs f = cpuid(1);
+    const u32 family = (f.a >> 8) & 0xF, model = ((f.a >> 4) & 0xF) | (((f.a >> 16) & 0xF) << 4);
+    static const u8 M[] = { 0x97, 0x9A, 0xB7, 0xBA, 0xBF, 0xBE, 0xAA, 0xAC, 0xB5, 0xBD, 0xC5, 0xC6, 0xCC };
+    for (u8 m : M) if (family == 6 && m == model) return true;
+    return false;
+}
+
 void setupMwait() {
+    if (g_sleep == Sleep::HLT) { klog::f("простой: hlt (так просит строка загрузчика)\n"); return; }
+    const bool light = g_sleep == Sleep::LIGHT || (g_sleep == Sleep::AUTO && lightSleeper());
     Regs f = cpuid(1);
     if (!(f.c & (1u << 3))) return;                 // нет MONITOR/MWAIT
     if (cpuid(0).a < 6) return;
@@ -67,12 +82,12 @@ void setupMwait() {
         return;
     }
     // EDX: по 4 бита на C0..C7 - сколько подсостояний. Берём самое глубокое из объявленных.
-    for (int n = 7; n >= 1; --n) {
+    for (int n = light ? 1 : 7; n >= 1; --n) {
         u32 subs = (m5.d >> (n * 4)) & 0xF;
         if (!subs) continue;
         g_hint = ((u32)(n - 1) << 4) | (subs - 1);
         g_mwait = true;
-        klog::f("простой: mwait, подсказка %02x (C%d)\n", g_hint, n);
+        klog::f("простой: mwait, подсказка %02x (C%d%s)\n", g_hint, n, light ? ", глубже не спим" : "");
         return;
     }
 }
@@ -110,6 +125,7 @@ void enableHwp(int cpu) {
 }
 }
 
+void limit(Sleep s) { g_sleep = s; }
 void init(int cpus) {
     g_ncpu = cpus < 1 ? 1 : cpus > MAX_CPU ? MAX_CPU : cpus;
     setupMwait();

@@ -77,6 +77,9 @@ public:
     int slot;
     Rect area;
     int lastW = process::CW, lastH = process::CH;   // окно создано под холст по умолчанию
+    u32 lockBtn = 0;
+    bool locked = false;        // мышь у этого окна
+    bool sized = false;         // окно уже подстроилось под холст программы
     ProcWin(int s) : Window(programTitle(process::slotName(s)), process::CW, process::CH, WF_NORMAL) {
         solidBg = true;
         slot = s;
@@ -92,11 +95,11 @@ public:
             p.textIn(area, "Программа завершилась", fonts().sub, rgb(0xEDE6D6), AL_CENTER | AL_VCENTER);
             return;
         }
-        const process::Canvas* c = process::canvas(slot);
+        process::CanvasView c(slot);
         if (c) drawCanvas(p, c->px, c->w, c->h, area);
     }
     void toCanvas(int x, int y, int& cx, int& cy) {
-        const process::Canvas* c = process::canvas(slot);
+        process::CanvasView c(slot);
         int cw = c ? c->w : process::CW, ch = c ? c->h : process::CH;
         int dw = area.w, dh = area.w * ch / cw;
         if (dh > area.h) { dh = area.h; dw = area.h * cw / ch; }
@@ -114,6 +117,25 @@ public:
         if (e.type == MOUSE_DOWN && e.button == BTN_LEFT) process::postEvent(slot, { 3, 0, cx, cy });
         if (e.type == MOUSE_DOWN && e.button == BTN_RIGHT) process::postEvent(slot, { 3, 2, cx, cy });
         if (e.type == MOUSE_WHEEL) process::postEvent(slot, { process::EV_WHEEL, 0, e.wheel, 0 });
+    }
+    void onMouseMoved(int dx, int dy, int buttons, int dz) override {
+        if (!process::slotRunning(slot)) return;
+        u32 btn = ((buttons & BTN_LEFT) ? 1u : 0u) | ((buttons & BTN_RIGHT) ? 2u : 0u);
+        process::CanvasView c(slot);
+        int cx = (c ? c->w : process::CW) / 2, cy = (c ? c->h : process::CH) / 2;
+        if (dx || dy) process::postEvent(slot, { process::EV_MOVE, btn, dx, dy });
+        if (btn & ~lockBtn & 1) process::postEvent(slot, { 3, 0, cx, cy });
+        if (btn & ~lockBtn & 2) process::postEvent(slot, { 3, 2, cx, cy });
+        if (dz) process::postEvent(slot, { process::EV_WHEEL, 0, dz, 0 });
+        lockBtn = btn;
+    }
+    // Программа просит мышь, окно её берёт, когда оно в фокусе. Снял человек - говорим программе.
+    void mouseTurn() {
+        bool want = process::mouseWanted(slot), have = wm::mouseLock() == this;
+        if (want && !have && locked) { locked = false; process::mouseLost(slot); }
+        else if (want && !have) { if (wm::focused() == this) { lockBtn = 0; wm::lockMouse(this); locked = true; } else process::mouseLost(slot); }
+        else if (!want && have) wm::lockMouse(nullptr);
+        if (!want) locked = false;
     }
     bool onKey(const KeyEvent& e) override {
         if (!process::slotRunning(slot)) return false;
@@ -133,12 +155,16 @@ public:
     }
     void onTimer() override {
         // Холст сменил размер: окно подстраивается один раз, дальше его тянет человек.
-        const process::Canvas* c = process::canvas(slot);
+        process::CanvasView c(slot);
         int k = surf.scale > 0 ? surf.scale : 1;
         // Программа сама рисует в размер окна (yg_frame): подгонять окно не надо.
+        // И когда форма та же, а точек меньше: 3D-игра убавила подробность ради скорости.
         bool follows = c && c->w == clientW() * k && c->h == clientH() * k;
+        bool sameShape = c && sized && iabs(c->w * clientH() - c->h * clientW()) <= (clientW() + clientH()) * 4;
+        if (sameShape) follows = true;
         if (c && (c->w != lastW || c->h != lastH) && !follows) {
             lastW = c->w; lastH = c->h;
+            sized = true;
             if (!maximized) {
                 int fit = 1; while (c->w / fit > 1600 || c->h / fit > 960) ++fit;
                 Rect cr = clientRect();
@@ -148,6 +174,7 @@ public:
         if (follows) { lastW = c->w; lastH = c->h; }
         // Размер в настоящих точках: на экране с масштабом 2 программа рисует вдвое крупнее.
         process::reportWindowSize(slot, clientW() * k, clientH() * k);
+        mouseTurn();
         char t[64];
         if (process::takeTitle(slot, t, sizeof(t))) setTitle(t);
         if (process::slotRunning(slot) ? process::takeDirty(slot) : false) invalidate();

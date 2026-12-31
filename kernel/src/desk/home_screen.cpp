@@ -38,7 +38,7 @@ bool endsWithCi(const char* s, const char* ext) {
 int kindOf(const char* name) {
     static const char* const VID[] = { ".mp4", ".mpg", ".mpeg", ".mkv", ".webm", ".avi", ".mov", nullptr };
     static const char* const IMG[] = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", nullptr };
-    static const char* const AUD[] = { ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", nullptr };
+    static const char* const AUD[] = { ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".ykl", nullptr };
     for (int i = 0; VID[i]; ++i) if (endsWithCi(name, VID[i])) return K_VIDEO;
     for (int i = 0; IMG[i]; ++i) if (endsWithCi(name, IMG[i])) return K_IMAGE;
     for (int i = 0; AUD[i]; ++i) if (endsWithCi(name, AUD[i])) return K_AUDIO;

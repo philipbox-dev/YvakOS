@@ -74,7 +74,7 @@ void closeConn(Conn& c) {
     c.tls = nullptr; c.sock = -1;
 }
 
-struct Cookie { char domain[128]; char name[64]; char value[512]; bool used; };
+struct Cookie { char domain[128]; char name[64]; char value[512]; bool used, secure, hidden; };
 Cookie g_cookies[64];
 
 bool domainMatch(const char* host, const char* dom) {
@@ -84,7 +84,8 @@ bool domainMatch(const char* host, const char* dom) {
     return hl == dl || host[hl - dl - 1] == '.';
 }
 
-void setCookie(const char* host, const char* v) {
+// secure - ответ пришёл по HTTPS: только такой сайт может ставить и менять куки с пометкой Secure.
+void setCookie(const char* host, const char* v, bool secure) {
     char name[64] = {}, val[512] = {}, dom[128] = {};
     const char* eq = v; while (*eq && *eq != '=' && *eq != ';') ++eq;
     if (*eq != '=') return;
@@ -94,28 +95,39 @@ void setCookie(const char* host, const char* v) {
     while (*p && *p != ';' && vl < 511) val[vl++] = *p++;
     val[vl] = 0;
     scopy(dom, host, sizeof(dom));
+    bool only = false, hidden = false;
     while (*p) {
         while (*p == ';' || *p == ' ') ++p;
         if (startsCi(p, "domain=")) {
             p += 7; if (*p == '.') ++p;
             int k = 0; while (*p && *p != ';' && k < 127) dom[k++] = *p++;
             dom[k] = 0;
-        } else while (*p && *p != ';') ++p;
+        } else if (startsCi(p, "secure") && (!p[6] || p[6] == ';' || p[6] == ' ')) { only = true; p += 6; }
+        else if (startsCi(p, "httponly")) { hidden = true; p += 8; }
+        else while (*p && *p != ';') ++p;
     }
+    // Чужой домен или целая зона (.ru) - не принимаем: сайт подсовывал бы куки другим.
+    bool dot = false;
+    for (const char* q = dom; *q; ++q) if (*q == '.') dot = true;
+    if (!eqCi(dom, host) && (!dot || !domainMatch(host, dom))) return;
+    if (only && !secure) return;
     Cookie* slot = nullptr;
     for (auto& c : g_cookies) if (c.used && eqCi(c.domain, dom) && !strcmp(c.name, name)) slot = &c;
     if (!slot) for (auto& c : g_cookies) if (!c.used) { slot = &c; break; }
     if (!slot) slot = &g_cookies[0];
+    if (slot->used && slot->secure && !secure && eqCi(slot->domain, dom) && !strcmp(slot->name, name)) return;
     slot->used = true;
+    slot->secure = only;
+    slot->hidden = hidden;
     scopy(slot->domain, dom, sizeof(slot->domain));
     scopy(slot->name, name, sizeof(slot->name));
     scopy(slot->value, val, sizeof(slot->value));
 }
 
-void cookieHeader(const char* host, char* out, int cap) {
+void cookieHeader(const char* host, char* out, int cap, bool secure, bool script = false) {
     out[0] = 0;
     for (auto& c : g_cookies) {
-        if (!c.used || !domainMatch(host, c.domain)) continue;
+        if (!c.used || (c.secure && !secure) || (script && c.hidden) || !domainMatch(host, c.domain)) continue;
         if (!out[0]) scat(out, "Cookie: ", cap); else scat(out, "; ", cap);
         scat(out, c.name, cap); scat(out, "=", cap); scat(out, c.value, cap);
     }
@@ -180,6 +192,7 @@ bool once(const char* url, Response& r, const Options& o, char* redirect, int re
     if (u.secure && !tls::available()) { scopy(r.error, "HTTPS пока не поддерживается", sizeof(r.error)); return false; }
     u32 ip;
     if (!resolve(u.host, ip)) { scopy(r.error, "не найден сервер: ", sizeof(r.error)); scat(r.error, lastError(), sizeof(r.error)); return false; }
+    if (o.noLocal && (ip >> 24) == 127) { scopy(r.error, "страница из сети не может обращаться к этому компьютеру", sizeof(r.error)); return false; }
     Conn* c = static_cast<Conn*>(heap::kmalloc(sizeof(Conn)));
     if (!c) { scopy(r.error, "нет памяти", sizeof(r.error)); return false; }
     *c = Conn{};
@@ -215,7 +228,7 @@ bool once(const char* url, Response& r, const Options& o, char* redirect, int re
     scat(req, "\r\nUser-Agent: ", 8192); scat(req, o.userAgent ? o.userAgent : g_ua, 8192); scat(req, "\r\nAccept: ", 8192);
     scat(req, o.accept, 8192);
     scat(req, "\r\nAccept-Language: ru,en;q=0.7\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n", 8192);
-    char ck[2048]; cookieHeader(u.host, ck, sizeof(ck)); scat(req, ck, 8192);
+    char ck[2048]; cookieHeader(u.host, ck, sizeof(ck), u.secure); scat(req, ck, 8192);
     if (o.headers && strlen(o.headers) < 4096) scat(req, o.headers, 8192);
     if (o.postData) {
         scat(req, "Content-Type: ", 8192); scat(req, o.postType, 8192);
@@ -240,7 +253,7 @@ bool once(const char* url, Response& r, const Options& o, char* redirect, int re
     while (*sp >= '0' && *sp <= '9') r.status = r.status * 10 + (*sp++ - '0');
     bool chunked = false, gzip = false, deflate = false;
     i64 clen = -1;
-    for (;;) {
+    for (int lines = 0; lines < 1000; ++lines) {
         if (!readLine(*c, line, sizeof(line))) break;
         if (!line[0]) break;
         char* colon = line; while (*colon && *colon != ':') ++colon;
@@ -260,7 +273,7 @@ bool once(const char* url, Response& r, const Options& o, char* redirect, int re
             }
             for (char* q = r.contentType; *q; ++q) if (*q == ';') { *q = 0; break; }
         }
-        else if (eqCi(line, "set-cookie")) setCookie(u.host, v);
+        else if (eqCi(line, "set-cookie")) setCookie(u.host, v, u.secure);
         if (o.wantHeader && eqCi(line, o.wantHeader)) scopy(r.header, v, sizeof(r.header));
     }
     if ((r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) && r.location[0]) {
@@ -427,12 +440,23 @@ bool get(const char* url, Response& r, const Options& o) {
         free(r);
         r.status = 0; r.location[0] = 0; r.error[0] = 0; r.contentType[0] = 0; r.charset[0] = 0;
         scopy(r.finalUrl, cur, sizeof(r.finalUrl));
-        klog::f("http: %s\n", cur);
+        if (!o.quiet) klog::f("http: %s\n", cur);
         bool ok = once(cur, r, o, next, sizeof(next));
         if (!ok) return false;
         if (!next[0]) return true;
+        // На другой сайт свои заголовки не несём: в них бывает ключ входа.
+        Url from, to;
+        bool same = parseUrl(cur, from) && parseUrl(next, to) && eqCi(from.host, to.host) && from.port == to.port && from.secure == to.secure;
         scopy(cur, next, sizeof(cur));
-        if (o.postData) { Options o2 = o; o2.postData = nullptr; return get(cur, r, o2); }
+        bool range = o.headers && startsCi(o.headers, "Range:");
+        if (o.postData || (o.headers && !same && !range)) {
+            Options o2 = o;
+            o2.postData = nullptr;
+            if (!same && !range) o2.headers = nullptr;
+            o2.maxRedirects = o.maxRedirects - hop - 1;
+            if (o2.maxRedirects < 0) break;
+            return get(cur, r, o2);
+        }
     }
     scopy(r.error, "слишком много перенаправлений", sizeof(r.error));
     return false;
@@ -446,14 +470,20 @@ void free(Response& r) {
 const char* userAgent() { return g_ua; }
 void setUserAgent(const char* ua) { int k = 0; for (; ua[k] && k < 255; ++k) g_ua[k] = ua[k]; g_ua[k] = 0; }
 
-void cookieString(const char* host, char* out, int cap) {
-    char h[2048]; cookieHeader(host, h, sizeof(h));
+void cookieString(const char* host, char* out, int cap, bool secure) {
+    char h[2048]; cookieHeader(host, h, sizeof(h), secure, true);
     const char* p = h; if (!strncmp(p, "Cookie: ", 8)) p += 8;
     int k = 0;
     for (; p[k] && p[k] != '\r' && p[k] != '\n' && k < cap - 1; ++k) out[k] = p[k];
     out[k] = 0;
 }
-void cookieSet(const char* host, const char* v) { setCookie(host, v); }
+void cookieSet(const char* host, const char* v, bool secure) {
+    // Скрипт не может поменять куку, которую ему не показывают (HttpOnly).
+    int n = 0;
+    while (v[n] && v[n] != '=' && v[n] != ';') ++n;
+    for (auto& c : g_cookies) if (c.used && c.hidden && domainMatch(host, c.domain) && (int)strlen(c.name) == n && !strncmp(c.name, v, (usize)n)) return;
+    setCookie(host, v, secure);
+}
 
 void cookiesClear() { for (auto& c : g_cookies) c.used = false; }
 }

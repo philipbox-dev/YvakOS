@@ -15,6 +15,7 @@
 #include "../lib/lock.hpp"
 
 extern "C" void enter_ring3(yvak::u64 rip, yvak::u64 rsp);
+extern "C" void enter_ring3_arg(yvak::u64 rip, yvak::u64 rsp, yvak::u64 arg);
 
 namespace yvak::process {
 using namespace yvak;
@@ -22,6 +23,21 @@ using namespace yvak;
 namespace {
 constexpr int EVQ = 64;
 constexpr u64 SLOT_SPAN = 0x08000000;
+// Стеки помощников выше главного, между ними пустые страницы: переполнение ловится сразу.
+constexpr u64 HELPER_STACKS = 0x06100000, HELPER_STEP = 0x20000, HELPER_PAGES = 16;
+
+// Ожидание на слове в памяти программы (yv_wait_on). Пробуждение помечает флаг, а не
+// только будит поток: иначе оно терялось бы между проверкой слова и сном.
+struct Waiter { volatile u64 addr = 0; volatile bool woke = false; };
+
+struct Helper {
+    int tid = -1;
+    u64 ip = 0, arg = 0;
+    volatile bool go = false;        // запустить
+    volatile bool parked = true;     // в ядре и память программы не трогает
+    bool stack = false;              // стек уже отображён
+    Waiter wait;
+};
 
 struct Slot {
     bool used = false;
@@ -36,8 +52,15 @@ struct Slot {
     u64 ustack = 0;
     u64 cr3 = 0;
     int tid = -1;
-    Canvas* volatile cv = nullptr;
-    Canvas* retired = nullptr;
+    // Холстов до трёх: в cv программа рисует, front показан, третий нужен, только если
+    // окно ещё дочитывает прежний front.
+    Canvas* buf[3] = {};
+    Canvas* cv = nullptr;
+    Canvas* volatile front = nullptr;
+    Canvas* volatile reading = nullptr;
+    bool stale = false;          // в cv ещё нет содержимого показанного кадра
+    bool flushes = false;        // программа сама говорит, когда кадр готов (yv_flush)
+    bool textNew = false;        // написан текст, а показать не просили
     volatile bool dirty = false;
     char title[64] = {};
     volatile bool titleNew = false;
@@ -46,12 +69,29 @@ struct Slot {
     volatile int eh = 0, et = 0;
     bool mapped = false;
     u64 brk = 0;                 // конец памяти программы: дальше растёт yv_grow
+    Helper helper[MAX_HELPERS];
+    Waiter wait;
+    volatile bool stop = false;  // программу останавливают: всем потокам уйти в ядро
+    volatile bool wantMouse = false;
 };
 
 // Слот весит мегабайт с холстом, поэтому заводится при первой нужде и живёт дальше.
 Slot* g_slot[MAX] = {};
 
 Slot* current() { return reinterpret_cast<Slot*>(sched::currentOwner()); }
+
+Helper* helperOf(Slot* s, int tid) {
+    for (Helper& h : s->helper) if (h.tid == tid) return &h;
+    return nullptr;
+}
+bool helpersParked(Slot* s) {
+    for (Helper& h : s->helper) if (!__atomic_load_n(&h.parked, __ATOMIC_ACQUIRE)) return false;
+    return true;
+}
+void stopHelpers(Slot* s) {
+    __atomic_store_n(&s->stop, true, __ATOMIC_SEQ_CST);
+    for (Helper& h : s->helper) if (h.tid >= 0 && !h.parked) { h.wait.woke = true; sched::wake(h.tid); }
+}
 
 Canvas* newCanvas(int w, int h) {
     u64 bytes = sizeof(Canvas) + (u64)w * (u64)h * 4;
@@ -62,18 +102,39 @@ Canvas* newCanvas(int w, int h) {
     return c;
 }
 
-// Новый холст встаёт на место старого, а старый ждёт следующей замены.
-bool swapCanvas(Slot* s, int w, int h) {
-    Canvas* c = newCanvas(w, h);
-    if (!c) return false;
-    if (s->retired) heap::kfree(s->retired);
-    s->retired = s->cv;
-    __atomic_store_n(&s->cv, c, __ATOMIC_RELEASE);
-    return true;
+// Свободный холст нужного размера: не показанный и не тот, который сейчас читает окно.
+Canvas* spareCanvas(Slot* s, int w, int h) {
+    for (Canvas*& b : s->buf) {
+        if (b && (b == s->front || b == s->reading)) continue;
+        if (b && (b->w != w || b->h != h)) { heap::kfree(b); b = nullptr; }
+        if (!b) b = newCanvas(w, h);
+        return b;
+    }
+    return nullptr;
+}
+
+// Показать нарисованное: холсты меняются местами, ничего не копируется.
+void publish(Slot* s) {
+    if (!s->cv || s->stale) return;
+    Canvas* shown = s->cv;
+    __atomic_store_n(&s->front, shown, __ATOMIC_SEQ_CST);
+    Canvas* next = spareCanvas(s, shown->w, shown->h);
+    s->stale = next != nullptr;
+    s->cv = next ? next : shown;        // памяти нет: рисуем в показанном, как раньше
+}
+
+// Холст для рисования. Программа могла нарисовать не весь кадр, а добавку к прошлому,
+// тогда прошлый сначала переносится. all - закрасит всё сама, переносить незачем.
+Canvas* drawable(Slot* s, bool all = false) {
+    if (s && s->stale) {
+        if (!all) memcpy(s->cv->px, s->front->px, (u64)s->cv->w * (u64)s->cv->h * 4);
+        s->stale = false;
+    }
+    return s ? s->cv : nullptr;
 }
 
 inline void px(Slot* s, int x, int y, u32 c) {
-    Canvas* cv = s->cv;
+    Canvas* cv = drawable(s);
     if (cv && x >= 0 && y >= 0 && x < cv->w && y < cv->h) cv->px[y * cv->w + x] = c;
 }
 
@@ -95,6 +156,7 @@ void mapAndCopy(Slot* s) {
             memcpy(p, s->data + off, n);
         }
     }
+    for (Helper& h : s->helper) h.stack = false;
     if (s->ownsData) { heap::kfree(const_cast<u8*>(s->data)); s->data = nullptr; s->ownsData = false; }
     s->brk = s->base + pages * 4096;
     u64 stackBase = s->base + 0x06000000;
@@ -129,6 +191,42 @@ void runnerEntry() {
         sched::nap();
     }
 }
+
+void helperEntry();
+
+// Поток уходит из кольца 3 насовсем: дальше ждёт в ядре новой работы.
+void leaveRing3(interrupts::Registers* r, void (*entry)()) {
+    sched::setCr3(sched::current(), 0);
+    vmm::loadSpace(0);
+    r->rip    = reinterpret_cast<u64>(entry);
+    r->cs     = gdt::KERNEL_CODE;
+    r->ss     = gdt::KERNEL_DATA;
+    r->rflags = 0x202;
+    // Стек именно этого потока: gdt::kernelStackTop() отвечает только за первое ядро, и
+    // помощник с другого ядра садился на стек главного потока.
+    r->rsp    = sched::kernelStackTop(sched::current()) - 8;
+}
+
+void helperEntry() {
+    for (;;) {
+        Slot* s = current();
+        Helper* h = s ? helperOf(s, sched::current()) : nullptr;
+        if (h && h->go) {
+            h->go = false;
+            sched::setCr3(sched::current(), s->cr3);
+            // Остановить могли, пока поток просыпался: память программы тогда уже не наша.
+            if (__atomic_load_n(&s->stop, __ATOMIC_SEQ_CST)) {
+                sched::setCr3(sched::current(), 0);
+                __atomic_store_n(&h->parked, true, __ATOMIC_RELEASE);
+                continue;
+            }
+            vmm::loadSpace(s->cr3);
+            u64 top = s->base + HELPER_STACKS + (u64)(h - s->helper) * HELPER_STEP + HELPER_PAGES * 4096;
+            enter_ring3_arg(h->ip, top - 8, h->arg);
+        }
+        if (h) sched::napUnless(h->go, 1000); else sched::nap();
+    }
+}
 }
 
 void init() {}
@@ -158,7 +256,7 @@ int launch(const char* name, const u8* data, u64 size, bool takeData) {
     for (int i = 0; i < MAX; ++i) {
         Slot* s = g_slot[i] ? g_slot[i] : makeSlot(i);
         if (!s) return -1;
-        if (s->running || s->launch) continue;
+        if (s->running || s->launch || !helpersParked(s)) continue;
         s->used = true;
         // Имя копирую: зовущий часто держит его на своём стеке.
         int k = 0;
@@ -169,8 +267,13 @@ int launch(const char* name, const u8* data, u64 size, bool takeData) {
         s->size = size;
         s->dirty = false;
         s->title[0] = 0; s->titleNew = false;
-        if (!s->cv || s->cv->w != CW || s->cv->h != CH) { if (!swapCanvas(s, CW, CH)) return -1; }
-        else for (int j = 0; j < CW * CH; ++j) s->cv->px[j] = 0;
+        s->stop = false; s->wantMouse = false;
+        s->flushes = s->textNew = false;
+        s->stale = false;
+        s->cv = spareCanvas(s, CW, CH);
+        if (!s->cv) return -1;
+        for (int j = 0; j < CW * CH; ++j) s->cv->px[j] = 0;
+        publish(s);
         s->launch = true;
         return i;
     }
@@ -186,30 +289,100 @@ void onFault(interrupts::Registers* r) {
             s ? s->name : "?", (u64)r->vector, r->rip, s ? r->rip - s->base : 0, cr2);
     klog::f("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx rsp %llx\n  r8 %llx r9 %llx r10 %llx r11 %llx\n",
             r->rax, r->rbx, r->rcx, r->rdx, r->rsi, r->rdi, r->rsp, r->r8, r->r9, r->r10, r->r11);
+    // Упал помощник - программы больше нет: главный поток снимет ближайший тик.
+    if (s && helperOf(s, sched::current())) { stopHelpers(s); s->wait.woke = true; sched::wake(s->tid); }
     onExit(r);
 }
 
 void onExit(interrupts::Registers* r) {
     Slot* s = current();
-    if (s) s->running = false;
+    if (Helper* h = s ? helperOf(s, sched::current()) : nullptr) {
+        leaveRing3(r, helperEntry);
+        __atomic_store_n(&h->parked, true, __ATOMIC_RELEASE);
+        return;
+    }
+    if (s) { stopHelpers(s); s->running = false; }
+    leaveRing3(r, runnerEntry);
+}
 
-    sched::setCr3(sched::current(), 0);
-    vmm::loadSpace(0);
-    r->rip    = reinterpret_cast<u64>(&runnerEntry);
-    r->cs     = gdt::KERNEL_CODE;
-    r->ss     = gdt::KERNEL_DATA;
-    r->rflags = 0x202;
-    r->rsp    = gdt::kernelStackTop() - 16;
+void onTick(interrupts::Registers* r) {
+    if ((r->cs & 3) != 3) return;
+    int i = slotOfOwner(sched::currentOwner());     // у программ Linux владелец другой
+    if (i >= 0 && g_slot[i]->stop) onExit(r);
+}
+
+bool isHelper() { Slot* s = current(); return s && helperOf(s, sched::current()); }
+
+int startHelper(u64 ip, u64 arg) {
+    Slot* s = current();
+    if (!s || !s->mapped || s->stop || isHelper() || !userRange(reinterpret_cast<void*>(ip), 1)) return -1;
+    for (int i = 0; i < MAX_HELPERS; ++i) {
+        Helper& h = s->helper[i];
+        if (!h.parked) continue;
+        if (h.tid < 0) {
+            int tid = sched::create(helperEntry);
+            if (tid < 0) return -1;
+            sched::setName(tid, "помощник программы");
+            sched::setCpuMask(tid, ~1u);            // первое ядро оставляем столу и главному потоку
+            h.tid = tid;
+            sched::setOwner(tid, s);
+        }
+        if (!h.stack) {
+            u64 at = s->base + HELPER_STACKS + (u64)i * HELPER_STEP;
+            for (u64 k = 0; k < HELPER_PAGES; ++k) if (!vmm::mapUserPageIn(s->cr3, at + k * 4096)) return -1;
+            h.stack = true;
+        }
+        h.ip = ip; h.arg = arg;
+        h.wait.addr = 0; h.wait.woke = false;
+        h.parked = false;
+        __atomic_store_n(&h.go, true, __ATOMIC_SEQ_CST);
+        sched::wake(h.tid);
+        return i + 1;
+    }
+    return -1;
+}
+
+void waitOn(interrupts::Registers* r, const u32* p, u32 value, u32 ms) {
+    Slot* s = current();
+    if (!s) return;
+    Helper* h = helperOf(s, sched::current());
+    Waiter& w = h ? h->wait : s->wait;
+    w.woke = false;
+    __atomic_store_n(&w.addr, (u64)p, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(p, __ATOMIC_SEQ_CST) == value && !s->stop) sched::napUnless(w.woke, ms > 1000 ? 1000 : ms ? ms : 1);
+    w.addr = 0;
+    if (s->stop) onExit(r);
+}
+
+int wakeOn(const u32* p, int n) {
+    Slot* s = current();
+    if (!s) return 0;
+    int k = 0;
+    auto one = [&](Waiter& w, int tid) {
+        if (k >= n || w.addr != (u64)p || w.woke) return;
+        __atomic_store_n(&w.woke, true, __ATOMIC_SEQ_CST);
+        sched::wake(tid);
+        ++k;
+    };
+    one(s->wait, s->tid);
+    for (Helper& h : s->helper) if (h.tid >= 0 && !h.parked) one(h.wait, h.tid);
+    return k;
+}
+
+void wantMouse(bool on) { Slot* s = current(); if (s) s->wantMouse = on; }
+bool mouseWanted(int slot) { return slot >= 0 && slot < MAX && g_slot[slot] && g_slot[slot]->running && g_slot[slot]->wantMouse; }
+void mouseLost(int slot) {
+    if (!mouseWanted(slot)) return;
+    g_slot[slot]->wantMouse = false;
+    postEvent(slot, { EV_UNLOCK, 0, 0, 0 });
 }
 
 void guiClear(u32 color) {
-    Slot* s = current(); if (!s || !s->cv) return;
-    Canvas* c = s->cv;
+    Canvas* c = drawable(current(), true); if (!c) return;
     for (int i = 0; i < c->w * c->h; ++i) c->px[i] = color;
 }
 void guiRect(int x, int y, int w, int h, u32 color) {
-    Slot* s = current(); if (!s || !s->cv) return;
-    Canvas* c = s->cv;
+    Canvas* c = drawable(current()); if (!c) return;
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     int x1 = x + w > c->w ? c->w : x + w, y1 = y + h > c->h ? c->h : y + h;
     for (int yy = y0; yy < y1; ++yy)
@@ -228,10 +401,9 @@ const ui::Face* faceOf(u32 style) {
 }
 
 int guiTextEx(int x, int y, const char* str, u32 color, u32 style) {
-    Slot* s = current(); if (!s || !s->cv) return 0;
+    Canvas* c = drawable(current()); if (!c) return 0;
     const ui::Face* f = faceOf(style);
     if (!f) return 0;
-    Canvas* c = s->cv;
     const auto& fbi = fb::get();
     // y - верх строки высотой lineHeight: как было у yv_text, текст по центру строки.
     int lh = ui::lineHeight(f), asc = ui::ascent(f), desc = ui::descent(f);
@@ -262,7 +434,7 @@ int guiTextEx(int x, int y, const char* str, u32 color, u32 style) {
         pen += g.adv64 ? g.adv64 : ui::advance64(f, cp);
         prev = cp;
     }
-    s->dirty = true;
+    current()->textNew = true;
     return (pen + 32) >> 6;
 }
 
@@ -284,7 +456,7 @@ bool guiBlit(const u32* src, int w, int h, int x, int y) {
     if (!userRange(src, (u64)w * (u64)h * 4)) return false;
     // x = INT_MIN давал -x = INT_MIN, и запись уходила далеко за холст.
     if (x <= -MAX_CW || y <= -MAX_CH || x >= MAX_CW || y >= MAX_CH) return false;
-    Canvas* c = s->cv;
+    Canvas* c = drawable(s, x <= 0 && y <= 0 && x + w >= s->cv->w && y + h >= s->cv->h);
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + w > c->w ? c->w - x : w, y1 = y + h > c->h ? c->h - y : h;
     for (int yy = y0; yy < y1; ++yy) {
@@ -294,7 +466,16 @@ bool guiBlit(const u32* src, int w, int h, int x, int y) {
     }
     return true;
 }
-void flush() { Slot* s = current(); if (s) s->dirty = true; }
+void flush() { Slot* s = current(); if (s) { s->flushes = true; publish(s); s->dirty = true; } }
+// Простая программа может написать текст и ждать, ни разу не вызвав yv_flush: показываем
+// сами. Тем, кто вызывает, не мешаем, у них кадр ещё может быть не дорисован.
+void idleFlush() {
+    Slot* s = current();
+    if (!s || s->flushes || !s->textNew) return;
+    s->textNew = false;
+    publish(s);
+    s->dirty = true;
+}
 
 bool pollEvent(Event* out) {
     Slot* s = current(); if (!s) return false;
@@ -309,17 +490,30 @@ int  maxSlots() { return MAX; }
 bool slotCrashed(int slot) { return slot >= 0 && slot < MAX && g_slot[slot] && g_slot[slot]->crashed; }
 bool slotRunning(int slot) { return slot >= 0 && slot < MAX && g_slot[slot] && (g_slot[slot]->running || g_slot[slot]->launch); }
 const char* slotName(int slot) { return (slot >= 0 && slot < MAX && g_slot[slot]) ? g_slot[slot]->name : ""; }
-const Canvas* canvas(int slot) {
-    return (slot >= 0 && slot < MAX && g_slot[slot]) ? __atomic_load_n(&g_slot[slot]->cv, __ATOMIC_ACQUIRE) : nullptr;
+CanvasView::CanvasView(int n) : slot(n) {
+    Slot* s = slot >= 0 && slot < MAX ? g_slot[slot] : nullptr;
+    if (!s) return;
+    // Сначала объявить, что читаем, потом убедиться, что кадр ещё тот: программа могла
+    // показать новый как раз между этими шагами.
+    Canvas* p;
+    do {
+        p = __atomic_load_n(&s->front, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&s->reading, p, __ATOMIC_SEQ_CST);
+    } while (p != __atomic_load_n(&s->front, __ATOMIC_SEQ_CST));
+    c = p;
 }
-u32* canvasOf(int slot) { const Canvas* c = canvas(slot); return c ? const_cast<u32*>(c->px) : nullptr; }
+CanvasView::~CanvasView() { if (c) __atomic_store_n(&g_slot[slot]->reading, nullptr, __ATOMIC_SEQ_CST); }
 
 bool setCanvasSize(int w, int h) {
     Slot* s = current();
     if (!s || w < 16 || h < 16 || w > MAX_CW || h > MAX_CH) return false;
     if (s->cv && s->cv->w == w && s->cv->h == h) return true;
-    if (!swapCanvas(s, w, h)) return false;
-    s->dirty = true;
+    // Показанный кадр остаётся прежним, пока программа не нарисует новый.
+    Canvas* c = spareCanvas(s, w, h);
+    if (!c) { s->cv = s->front; s->stale = false; return false; }
+    memset(c->px, 0, (u64)w * (u64)h * 4);
+    s->cv = c;
+    s->stale = false;
     return true;
 }
 
@@ -384,6 +578,13 @@ bool takeDirty(int slot) {
 void postEvent(int slot, const Event& e) {
     if (slot < 0 || slot >= MAX || !g_slot[slot]) return;
     Slot* s = g_slot[slot];
+    // Сдвиги мыши складываем: мышь шлёт их чаще, чем игра рисует кадры, и очередь
+    // забилась бы ими вместо клавиш. Первое событие в очереди не трогаем, его могут читать.
+    int last = (s->eh + EVQ - 1) % EVQ;
+    if (e.type == EV_MOVE && s->eh != s->et && last != s->et && s->ev[last].type == EV_MOVE && s->ev[last].code == e.code) {
+        s->ev[last].x += e.x; s->ev[last].y += e.y;
+        return;
+    }
     int nx = (s->eh + 1) % EVQ;
     if (nx == s->et) return;
     s->ev[s->eh] = e;
@@ -397,10 +598,15 @@ bool kill(int slot) {
     if (slot < 0 || slot >= MAX || !g_slot[slot]) return false;
     Slot* s = g_slot[slot];
     if (!s->running && !s->launch) return false;
+    // Помощники считают на других ядрах прямо сейчас: память программы можно освобождать,
+    // только когда все они в ядре. Обычно это один тик.
+    stopHelpers(s);
+    for (int t = 0; t < 200 && !helpersParked(s); ++t) sched::nap();
     s->running = false; s->launch = false; s->eh = 0; s->et = 0;
     sched::setCr3(s->tid, 0);
     bool ok = sched::resetThread(s->tid, runnerEntry);
-    if (s->cr3) { vmm::freeSpace(s->cr3); s->cr3 = 0; }
+    if (!helpersParked(s)) klog::f("программа %s: помощник не остановился, память пока занята\n", s->name);
+    else if (s->cr3) { vmm::freeSpace(s->cr3); s->cr3 = 0; }
     s->mapped = false;
     s->dirty = true;
     return ok;
@@ -409,7 +615,7 @@ bool kill(int slot) {
 void corrupt(int slot) {
     if (slot < 0 || slot >= MAX || !g_slot[slot] || !g_slot[slot]->running) return;
     Slot* s = g_slot[slot];
-    Canvas* c = s->cv;
+    Canvas* c = s->front;
     if (!c) return;
     for (int n = 0; n < 400; ++n) {
         int x = prnd() % c->w, y = prnd() % c->h, w = 4 + prnd() % 40, h = 2 + prnd() % 12;

@@ -18,7 +18,7 @@ namespace {
 constexpr int MAX_DIRTY = 256;
 constexpr u64 QUIET_MS = 1000, CLOSED_MS = 200, MAX_AGE_MS = 3000, RETRY_MS = 10000, IDLE_MS = 30000;
 constexpr u64 BYTES_PER_MS = 4096;          // большой файл пишем реже: не чаще его же времени записи
-constexpr u64 PART = 4u << 20, KEEP_IN_NODE = 1u << 20;
+constexpr u64 PART = 512u << 10, KEEP_IN_NODE = 1u << 20;
 
 // Всё под treeLock.
 struct Dirty {
@@ -92,12 +92,53 @@ bool prepare(Node* f, Dirty*& d) {
     return d != nullptr;
 }
 
-// Снимок файла на том. Данные идут без treeLock: иначе рабочий стол ждал бы флешку.
+// Целиком под общим замком: пустой файл, мало памяти или том не умеет частями (FAT32).
+bool wholeLocked(Node* f, Dirty& d) {
+    Ext* e = f->ext;
+    u64 loc = 0, seq = d.seq;
+    vol::Dir dr = dirOf(f->parent);
+    bool ok = e->v->writeFile(dr, e->slot, loc, f->data, f->size);
+    keepDir(f->parent, dr);
+    d.flushed = pit::ticks();
+    if (ok) { e->loc = loc; e->size = f->size; e->cur = vol::Cursor{}; d.saved = seq; }
+    else d.notBefore = d.flushed + RETRY_MS;
+    return ok;
+}
+bool flushWhole(Node* want, u64 wantId) {
+    MutexGuard fsLock_(treeLock());
+    Dirty* d = findDirty(want);
+    if (!d || d->id != wantId || !d->dirty()) return true;
+    if (!want->ext || !want->ext->v || !want->parent || !want->parent->ext) { *d = Dirty{}; return false; }
+    return wholeLocked(want, *d);
+}
+
+// Данные уже на томе: повесить их на запись в каталоге. Под treeLock.
+bool hang(Node* f, Dirty& d, const BigWrite& b, u64 len, u64 seq, bool written) {
+    d.flushed = pit::ticks();
+    Node* p = f->parent;
+    Ext* e = f->ext;
+    bool ok = written && p && p->ext && e && e->v == b.v;
+    if (ok) {
+        vol::Dir dr = dirOf(p);
+        ok = e->v->commit(dr, e->slot, b.loc, len);
+        keepDir(p, dr);
+    }
+    if (!ok) { d.notBefore = d.flushed + RETRY_MS; return false; }
+    e->loc = b.loc; e->size = len; e->cur = vol::Cursor{};
+    d.saved = seq;
+    if (d.dirty()) d.first = d.flushed;
+    return true;
+}
+
+// Снимок файла на том. Место, данные и карта занятого места идут без treeLock, под ним только
+// запись в каталоге: иначе рабочий стол ждал бы флешку. Куски небольшие: на время куска занят
+// сам том, и чтение с него ждёт.
 bool flushOne(Node* want, u64 wantId) {
     MutexGuard one(g_flushLk);
     BigWrite b;
     char* copy = nullptr;
     u64 len = 0, seq = 0;
+    vol::Volume* local = nullptr;
     {
         MutexGuard fsLock_(treeLock());
         Dirty* d = findDirty(want);
@@ -108,38 +149,32 @@ bool flushOne(Node* want, u64 wantId) {
         len = want->size; seq = d->seq;
         copy = len ? static_cast<char*>(heap::kmalloc(len)) : nullptr;
         if (copy) memcpy(copy, want->data, len);
-        if (!copy || !bigBegin(want, len, b)) {
-            // Пустой файл, мало памяти или том не умеет частями (FAT32): целиком под замком.
+        if (copy && !e->v->remote()) local = e->v;           // место под файл займём уже без общего замка
+        else if (!copy || !bigBegin(want, len, b)) {
             if (copy) heap::kfree(copy);
-            u64 loc = 0;
-            vol::Dir dr = dirOf(p);
-            bool ok = e->v->writeFile(dr, e->slot, loc, want->data, len);
-            keepDir(p, dr);
-            d->flushed = pit::ticks();
-            if (ok) { e->loc = loc; e->size = len; e->cur = vol::Cursor{}; d->saved = seq; }
-            else d->notBefore = d->flushed + RETRY_MS;
-            return ok;
+            return wholeLocked(want, *d);
         }
     }
+    if (local) {
+        if (local->reserve(len, b.loc)) { b.v = local; b.len = len; }
+        else { heap::kfree(copy); return flushWhole(want, wantId); }
+    }
+    auto* v = static_cast<vol::Volume*>(b.v);
+    const u64 part = v->clusterBytes > PART ? v->clusterBytes : PART;
     bool ok = true;
-    for (u64 off = 0; off < len && ok; off += PART) ok = bigPart(b, off, copy + off, len - off < PART ? len - off : PART);
+    for (u64 off = 0; off < len && ok; off += part) ok = bigPart(b, off, copy + off, len - off < part ? len - off : part);
     heap::kfree(copy);
-    MutexGuard fsLock_(treeLock());
-    Dirty* d = findDirty(want);
-    if (!d || d->id != wantId) { bigAbort(b); return true; }     // файл удалили или заменили
-    d->flushed = pit::ticks();
-    Node* p = want->parent;
-    Ext* e = want->ext;
-    if (ok && p && p->ext && e && e->v == b.v) {
-        vol::Dir dr = dirOf(p);
-        ok = e->v->commit(dr, e->slot, b.loc, len);
-        keepDir(p, dr);
-    } else ok = false;
-    if (!ok) { bigAbort(b); d->notBefore = d->flushed + RETRY_MS; return false; }
-    e->loc = b.loc; e->size = len; e->cur = vol::Cursor{};
-    d->saved = seq;
-    if (d->dirty()) d->first = d->flushed;
-    return true;
+    {
+        MutexGuard fsLock_(treeLock());
+        Dirty* d = findDirty(want);
+        const bool ours = d && d->id == wantId;                  // нет - файл удалили или заменили
+        if (ours) ok = hang(want, *d, b, len, seq, ok);
+        if (ours && ok) b.v = nullptr;                           // место теперь у файла
+        else if (!ours) ok = true;
+    }
+    if (b.v) bigAbort(b);
+    v->settle();
+    return ok;
 }
 
 bool due(const Dirty& d, u64 now) {
@@ -182,6 +217,7 @@ bool writeAt(Node* f, u64 off, const char* data, u64 len) {
     if (!writable(f) || off + len < off) return false;
     Dirty* d;
     if (!prepare(f, d)) return false;
+    if (!d || !d->dirty()) keepVersion(f);
     u64 old = f->size, end = off + len;
     if (!room(f, end > old ? end : old)) return false;
     if (off > old) memset(f->data + old, 0, off - old);
@@ -212,7 +248,9 @@ bool resize(Node* f, u64 size) {
     MutexGuard fsLock_(treeLock());
     if (!writable(f)) return false;
     Dirty* d;
-    if (!prepare(f, d) || !room(f, size)) return false;
+    if (!prepare(f, d)) return false;
+    if (!d || !d->dirty()) keepVersion(f);
+    if (!room(f, size)) return false;
     if (size > f->size) memset(f->data + f->size, 0, size - f->size);
     f->size = size;
     noteWrite(f, d);
@@ -243,6 +281,7 @@ void flushWrites() {
         report(flushOne(n, id));
         while (pit::ticks() < start) sched::nap(1);
     }
+    MutexGuard last(g_flushLk);         // поток записи мог ещё дописывать карту занятого места
 }
 
 void forgetWrites(Node* f) {

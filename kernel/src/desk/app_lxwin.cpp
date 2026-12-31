@@ -527,6 +527,7 @@ public:
         rememberPage();
     }
 
+    bool sessionItem(int i, char* out, int cap) override { if (i || !chrome || !url[0]) return false; scopy(out, url, cap); return true; }
     // Журнал общий со старым Ындексом: страница попадает туда, когда догрузилась.
     void rememberPage() {
         if (!chrome || (state & YW_ST_LOADING) || !url[0] || !strcmp(url, remembered)) return;

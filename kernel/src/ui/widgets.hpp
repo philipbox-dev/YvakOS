@@ -29,6 +29,7 @@ public:
     bool visible = true, enabled = true, focusable = false;
     bool hovered = false, pressed = false;
     int tag = 0;
+    int clipTop = 0;             // выше этой строки не рисуется и не нажимается: прокрутка под заголовок
 };
 
 class Form : public Window {
@@ -265,7 +266,8 @@ public:
     void onMouse(const MouseEvent& e) override;
     bool onKey(const KeyEvent& e) override;
     struct Item { char text[48]; char icon[32]; bool header; char badge[12]; };
-    Item items[32];
+    static constexpr int MAX = 64;
+    Item items[MAX];
     int n = 0;
     int selected = 0;
     int hoverIdx = -1;
@@ -328,6 +330,13 @@ bool empty();
 // отдавала бы то, что скопировали давно. Поверхность переходит буферу.
 void setImage(Surface& s);
 const Surface* image();
+// Пароль и прочее, чему не место в истории (desk/cliphist): лежит только до следующей записи.
+void setSecret(const char* s, int len);
+// Меняется, когда скопировали новый текст. secret - в буфере пароль, наружу его не отдавать.
+u32 serial();
+bool secret();
+// Что скопировали: текст или картинка (тогда s пустая).
+void setHook(void (*hook)(const char* s, int len, const Surface* img));
 }
 
 Color roleColor(int role);

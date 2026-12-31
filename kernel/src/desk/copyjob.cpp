@@ -17,6 +17,7 @@
 #include "copyjob.hpp"
 #include "applist.hpp"
 #include "fileutil.hpp"
+#include "fileundo.hpp"
 #include "../fs/mount.hpp"
 #include "../mem/heap.hpp"
 #include "../lib/mutex.hpp"
@@ -54,6 +55,7 @@ struct Job {
     volatile int state = J_WAIT;
     // Что сделать в потоке стола после удачи.
     bool moveSource = false;
+    bool quiet = false;           // едет по Ctrl+Z: в журнал отмены не писать
     char replaceName[256] = "";   // заменить этот файл копией
     Fn<void()> after;
 
@@ -286,14 +288,20 @@ void retire(fs::Node* old) {
 void finishReplace(fs::Node* made, const char* name) {
     if (!made || !name[0] || !made->parent) return;
     fs::Node* old = fs::find(made->parent, name);
-    if (old && old != made) retire(old);
+    if (old && old != made) { fs::keepVersion(old); retire(old); }
     fs::rename(made, name);
 }
 
 void finishJob(Job& j) {
     fs::Node* made = fs::lookup(j.dst, nullptr);
+    if (j.quiet) {
+        if (j.moveSource) if (fs::Node* s = fs::lookup(j.src, nullptr)) fs::remove(s);
+        return;
+    }
+    UndoGroup g(j.replaceName[0] ? "Замена" : j.moveSource ? "Перенос" : "Копирование");
     if (j.replaceName[0]) finishReplace(made, j.replaceName);
     if (j.moveSource) if (fs::Node* s = fs::lookup(j.src, nullptr)) fs::remove(s);
+    undoMoved("Копирование", j.moveSource ? j.src : "", made);
 }
 
 // --- окошко хода ---
@@ -381,10 +389,14 @@ fs::Node* startCopy(fs::Node* src, fs::Node* dstDir, const char* name, bool move
                     Fn<void()> after) {
     u64 size = src->isDir ? fs::subtreeBytes(src) : fs::sizeOf(src);
     if (size < ASYNC_FROM) {
+        char from[PATH_CAP] = "";
+        if (moveSource) fs::pathOf(src, from, sizeof from);
         fs::Node* got = fs::copy(src, dstDir, name);
         if (!got) return nullptr;
+        UndoGroup g(replaceName && replaceName[0] ? "Замена" : moveSource ? "Перенос" : "Копирование");
         if (replaceName && replaceName[0]) { finishReplace(got, replaceName); got = fs::find(dstDir, replaceName); }
         if (moveSource) fs::remove(src);
+        undoMoved("Копирование", from, got);
         if (after) after();
         return got;
     }
@@ -396,6 +408,7 @@ fs::Node* startCopy(fs::Node* src, fs::Node* dstDir, const char* name, bool move
     if (!root) { delete j; return nullptr; }
     fs::pathOf(root, j->dst, sizeof(j->dst));
     j->moveSource = moveSource;
+    j->quiet = undoMuted();
     if (replaceName) scopyN(j->replaceName, replaceName, sizeof(j->replaceName));
     j->after = after;
     CopyWindow* w = new CopyWindow(j);
@@ -498,19 +511,19 @@ void sameNameAsk(Window* owner, fs::Node* f, fs::Node* dest, fs::Node* have, boo
             char nm[256];
             fs::uniqueName(dir, src->name, nullptr, nm, sizeof nm);
             bool cheapMove = a->move && sameDisk(src, dir) && fs::canChange(src, fs::UID_USER);
+            UndoGroup g(r == 0 ? "Замена" : "Перенос");
             if (r == 0) {
                 char keep[256]; scopyN(keep, src->name, sizeof keep);
                 if (cheapMove) {
                     fs::Node* old = fs::find(dir, keep);
                     if (old && old != src) retire(old);
-                    fs::move(src, dir);
+                    if (fs::move(src, dir)) undoMoved("Перенос", a->src, src);
                     if (a->after) a->after();
                 } else {
                     startCopy(src, dir, nm, a->move, keep, a->after);
                 }
             } else if (cheapMove) {
-                fs::rename(src, nm);
-                fs::move(src, dir);
+                if (relocate(src, dir, nm)) undoMoved("Перенос", a->src, src);
                 if (a->after) a->after();
             } else {
                 startCopy(src, dir, nm, a->move, nullptr, a->after);
@@ -538,7 +551,10 @@ fs::Node* transfer(Window* owner, fs::Node* f, fs::Node* dest, bool move, Fn<voi
         return startCopy(f, dest, nm, false, nullptr, after);
     }
     if (move && sameDisk(f, dest)) {
+        char from[PATH_CAP];
+        fs::pathOf(f, from, sizeof from);
         bool ok = fs::move(f, dest);
+        if (ok) undoMoved("Перенос", from, f);
         if (after) after();
         return ok ? f : nullptr;
     }
@@ -553,7 +569,9 @@ void renameAsk(Window* owner, fs::Node* f, const char* name, Fn<void(fs::Node*)>
     }
     fs::Node* have = fs::find(f->parent, name);
     if (!have || have == f) {
-        if (fs::rename(f, name)) { if (after) after(f); }
+        char was[PATH_CAP];
+        fs::pathOf(f, was, sizeof was);
+        if (fs::rename(f, name)) { undoMoved("Переименование", was, f); if (after) after(f); }
         else messageBox(owner, "Не получилось", "Это имя здесь нельзя: диск только для чтения или нет прав.", "ОК", DLG_WARN, nullptr);
         return;
     }
@@ -579,8 +597,11 @@ void renameAsk(Window* owner, fs::Node* f, const char* name, Fn<void(fs::Node*)>
     messageBox(owner, "Такое имя уже есть", text, "Заменить тот|Взять свободное|Отмена", DLG_QUESTION, [a](int r) {
         fs::Node* n = fs::lookup(a->path, nullptr);
         if (n && n->parent && r < 2) {
+            UndoGroup g("Переименование");
             if (r == 0) { fs::Node* old = fs::find(n->parent, a->name); if (old && old != n) retire(old); }
-            if (fs::rename(n, r == 0 ? a->name : a->free) && a->after) a->after(n);
+            bool ok = fs::rename(n, r == 0 ? a->name : a->free);
+            if (ok) undoMoved("Переименование", a->path, n);
+            if (ok && a->after) a->after(n);
         }
         delete a;
     });

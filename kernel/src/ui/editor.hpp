@@ -72,6 +72,7 @@ public:
     bool highlightLine = false;
     bool autoIndent = true;
     bool indentGuides = false;      // тонкие линии по ступеням отступа
+    bool spell = false;             // волна под словами с ошибкой (ui/spell.hpp)
     bool matchBrackets = false;     // рамка у скобки под курсором и у её пары
     int tabSize = 4;
     const Face* font = nullptr;
@@ -128,6 +129,8 @@ private:
     void changed();
     void moveCaret(int off, bool select);
     void indentSelection(bool back);
+    void paintSpelling(Painter& p, int s, int e, int x, int y);
+    void contextMenu(int x, int y);
 };
 
 void highlightGeneric(const char* s, int n, u8* cls, const char* const* kw, const char* const* types,

@@ -24,6 +24,12 @@ bool g_acpiReady = false;
 u16 g_sci = 0;
 u16 g_gpe0 = 0;
 u8 g_gpe0Len = 0;
+u16 g_smiCmd = 0;
+u8 g_acpiEnable = 0;
+constexpr u16 SCI_EN = 1;              // в PM1_CNT: событиями ведает система, а не прошивка
+constexpr int MODE_WAIT_MS = 1000;
+enum AcpiMode { MODE_NONE, MODE_ALREADY, MODE_ENTERED, MODE_REFUSED };
+AcpiMode g_mode = MODE_NONE;
 // Очередь по кругу: индексы берём по модулю. Раньше u8 бежал до 255 при 32 местах, и опрос
 // 20 раз в секунду вылезал за массив уже через пару секунд (паника "интерфейс" на стенде).
 constexpr u8 SCI_Q = 32;
@@ -122,6 +128,8 @@ void parseFadt(u64 fadtPa) {
         u16 en = (u16)(g_pm1aEvt + evtLen / 2);
         io::outw(en, (u16)(io::inw(en) | PWRBTN_STS));
     }
+    g_smiCmd = (u16)rd32(fadt + 48);
+    g_acpiEnable = fadt[52];
     g_pm1aCnt = (u16)rd32(fadt + 64);
     g_pm1bCnt = (u16)rd32(fadt + 68);
     g_pmTmr = (u16)rd32(fadt + 76);
@@ -248,6 +256,29 @@ void pollEvents() {
         }
     }
     if (clear || gpe) queueSci(clear, gpe, -1);
+}
+
+// Передача событий питания от прошивки системе: команда в SMI_CMD, дальше прошивка сама
+// ставит SCI_EN. Делать это надо до того, как мы заберём у неё контроллеры USB: её
+// обработчик SMI обходит и их. На UEFI режим обычно уже включён.
+void enterAcpiMode() {
+    if (!g_smiCmd || !g_acpiEnable || !g_pm1aCnt) return;
+    if (io::inw(g_pm1aCnt) & SCI_EN) { g_mode = MODE_ALREADY; return; }
+    io::outb(g_smiCmd, g_acpiEnable);
+    for (int ms = 0; ms < MODE_WAIT_MS; ++ms) {
+        if (io::inw(g_pm1aCnt) & SCI_EN) { g_mode = MODE_ENTERED; return; }
+        if (!pmDelayUs(1000)) for (int i = 0; i < 1000; ++i) io::inb(0x80);
+    }
+    g_mode = MODE_REFUSED;
+}
+
+const char* acpiModeText() {
+    switch (g_mode) {
+        case MODE_ALREADY: return "включён прошивкой";
+        case MODE_ENTERED: return "включили до USB";
+        case MODE_REFUSED: return "прошивка не ответила";
+        default: return "переключать нечем";
+    }
 }
 
 void init(u64 rsdpAddr) {

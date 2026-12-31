@@ -3,6 +3,7 @@
 #include "fileclip.hpp"
 #include "fileutil.hpp"
 #include "copyjob.hpp"
+#include "fileundo.hpp"
 #include "applist.hpp"
 #include "../apps/shell.hpp"
 #include "../ui/dialogs.hpp"
@@ -70,6 +71,7 @@ fs::Node* clipPaste(Window* owner, fs::Node* dir) {
     fs::Node* got = nullptr;
     int n = g_count;
     if (g_cut) g_count = 0;
+    UndoGroup undo(g_cut ? "Перенос" : "Копирование");
     for (int i = 0; i < n; ++i) {
         fs::Node* c = g_clip[i];
         bool cut = g_cut && fs::canChange(c, fs::UID_USER);

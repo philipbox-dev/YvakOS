@@ -11,7 +11,7 @@ using yvak::u64;
 using yvak::i64;
 
 // Netif::kind
-constexpr int NIF_USB = 1;
+constexpr int NIF_USB = 1, NIF_BT = 3;
 
 struct Netif {
     char name[16] = {};
@@ -19,6 +19,7 @@ struct Netif {
     u8   mac[6] = {};
     int  mtu = 1500;
     bool link = false;
+    bool loop = false;   // петля: пакеты самому себе
     int  kind = 0;       // NIF_USB - сеть через USB (телефон, адаптер, плата панели)
 
     u32  ip = 0, mask = 0, gw = 0, dns = 0, dns2 = 0;
@@ -74,6 +75,10 @@ const Netif* route(u32 dst, u32& nextHop);  // через что пойдёт п
 // Один ответ UDP: отправить запрос и подождать датаграмму от того же адреса. Длина или -1.
 int  udpAsk(u32 ip, u16 port, const void* req, int reqLen, void* out, int cap, int timeoutMs);
 
+// Вопрос всем (mDNS): got зовётся на каждый ответ, пришедший за ms, уже без сетевого замка.
+using UdpAnswer = void (*)(void* ctx, u32 ip, const u8* data, int len);
+bool udpAskAll(u32 ip, u16 port, const void* req, int reqLen, int ms, UdpAnswer got, void* ctx);
+
 // viaTcp - спросить 1.1.1.1 по TCP, как при включённом VPN (для проверки командой host).
 bool resolve(const char* host, u32& ip, int timeoutMs = 5000, bool viaTcp = false);
 
@@ -91,7 +96,11 @@ int  tcpConnectDirect(u32 ip, u16 port, int timeoutMs = 10000);
 bool tcpOriginalDst(u16 clientPort, u32* ip, u16* port);
 int  tcpConnectState(int s);
 // Сервер: слушать порт (ip 0 - любой адрес). Номер слушателя или <0 (порт занят, мест нет).
-int  tcpListen(u32 ip, u16 port, int backlog);
+int  tcpListen(u32 ip, u16 port, int backlog, bool guest = false);
+// guest - слушает программа Linux. Пока не разрешено, из сети к ней не достучаться, только с этого
+// же компьютера: многие серверы открывают порт на все адреса, не спросив человека.
+void setGuestLan(bool on);
+bool guestLan();
 void tcpUnlisten(int lid);
 int  tcpAccept(int lid, u32* ip, u16* port);      // готовое соединение или -1, если очередь пуста
 int  tcpListenPending(int lid);
@@ -113,8 +122,10 @@ int  tcpPoll(int s);
 
 // UDP для чужих потребителей (сокеты программ Linux): перехват входящих датаграмм.
 // Обработчик возвращает true, если датаграмма его (порт занят им).
-using UdpHook = bool (*)(u32 src, u16 srcPort, u16 dstPort, const u8* data, int len);
+using UdpHook = bool (*)(u32 src, u32 dst, u16 srcPort, u16 dstPort, const u8* data, int len);
 void setUdpHook(UdpHook h);
+// Датаграммы на один порт ядра (поиск компьютера телефоном), раньше сокетов программ.
+void setUdpService(u16 port, UdpHook h);
 bool udpSendTo(u32 dst, u16 srcPort, u16 dstPort, const void* data, int len);
 void tcpClose(int s);
 

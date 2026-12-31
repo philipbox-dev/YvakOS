@@ -86,3 +86,10 @@ int sem_post (sem_t* s) { if (s) s->count++; return 0; }
 int sem_wait (sem_t* s) { if (s && s->count > 0) s->count--; return 0; }
 int sem_timedwait (sem_t* s, const struct timespec*) { return s && s->count > 0 ? (s->count--, 0) : -1; }
 }
+
+// Кодировщик делит кадр на полосы по корню: в ядре математика без библиотеки.
+extern "C" float sqrtf (float x) {
+  float r;
+  __asm__ ("sqrtss %1, %0" : "=x" (r) : "x" (x));
+  return r;
+}

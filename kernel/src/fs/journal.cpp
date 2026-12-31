@@ -13,6 +13,8 @@
 namespace yvak::journal {
 namespace {
 constexpr u32 FLUSH_MS = 3000;
+// После запуска пишем чаще: если машина замрёт, последние строки уже на флешке.
+constexpr u32 START_MS = 500, START_FLUSHES = 60;
 constexpr u32 CHUNK = 16 * 1024;
 
 Mutex g_lock;
@@ -36,11 +38,21 @@ void partPath(int part, char* out, int cap) {
     out[k] = 0;
 }
 
+// Данные идут на флешку без общего замка ФС: под ним их ждал бы рабочий стол, а журнал пишется
+// каждые несколько секунд. Том так не умеет (FAT32) - обычная запись.
+bool rewrite(fs::Node* f) {
+    fs::BigWrite b;
+    if (!g_len || !fs::bigBegin(f, g_len, b)) return fs::write(f, g_part_buf, g_len, false);
+    if (fs::bigPart(b, 0, g_part_buf, g_len)) return fs::bigCommit(f, b);
+    fs::bigAbort(b);
+    return false;
+}
+
 // Файл ищется по пути каждый раз: его могли удалить руками, и старый узел уже не жив.
 bool writePart() {
-    fs::Node* f = fs::resolve(g_path, nullptr);
+    fs::Node* f = fs::lookup(g_path, nullptr);           // прежнее содержимое читать незачем
     if (!f) f = fs::writePath(g_path, g_part_buf, g_len);
-    else if (!fs::write(f, g_part_buf, g_len, false)) f = nullptr;
+    else if (!rewrite(f)) f = nullptr;
     if (f) g_dirty = false;
     // Один раз за загрузку: иначе каждая неудачная запись сама плодила бы строки журнала.
     static bool noted = false;
@@ -102,8 +114,8 @@ void flushLocked() {
 }
 
 [[noreturn]] void thread() {
-    for (;;) {
-        sched::nap(FLUSH_MS);
+    for (u32 n = 0;; ++n) {
+        sched::nap(n < START_FLUSHES ? START_MS : FLUSH_MS);
         MutexGuard g(g_lock);
         flushLocked();
     }

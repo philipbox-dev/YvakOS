@@ -17,7 +17,15 @@ DateTime now();
 const char* monthNameNom(int m);
 const char* weekdayShort(int w);
 
+// Секунды и миллисекунды UTC от 2000 года. Часы на плате читаются раз в пять минут,
+// между чтениями идёт счётчик тиков.
 yvak::u64 epoch();
+yvak::u64 utcMs();
+// Точное время из сети (net/ntp): дальше часы идут от него. На плату не записывается.
+void correct(yvak::u64 trueUtcMs);
+// На сколько часы переводили с загрузки. Кто запомнил время старта и считает от него сам
+// (программы Linux, JavaScript), прибавляет это, иначе после перевода отстанет.
+yvak::i64 shiftMs();
 DateTime fromEpoch(yvak::u64 secs);
 yvak::u64 toEpoch(const DateTime& t);
 // тик-так

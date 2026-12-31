@@ -368,7 +368,7 @@ void clockTick() {
     u64 now = wm::nowMs();
     if (g_timerRun && now >= g_timerEnd) {
         g_timerRun = false; g_timerLeft = 0;
-        notify("Таймер", "Время вышло!", "app-clock", N_WARN);
+        notifyUrgent("Таймер", "Время вышло!", "app-clock", N_WARN);
         audio::play(audio::SND_DONE);
     }
     if (now - last < 1000) return;
@@ -383,7 +383,7 @@ void clockTick() {
         if (!a.on || a.minute != minute || a.lastFiredDay == day) continue;
         if (a.days && !(a.days & (1 << dow))) continue;
         a.lastFiredDay = day;
-        notify("Будильник", a.label[0] ? a.label : "Пора!", "app-clock", N_WARN);
+        notifyUrgent("Будильник", a.label[0] ? a.label : "Пора!", "app-clock", N_WARN);
         audio::play(audio::SND_START);
     }
 }

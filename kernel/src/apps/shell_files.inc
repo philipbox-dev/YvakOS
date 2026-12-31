@@ -140,6 +140,7 @@ void spareName(fs::Node* dir, char* out, int cap) { for (int i = 1; i < 10000; +
 bool putInPlace(fs::Node* fresh, fs::Node* old, const char* name) {
     char aside[64]; spareName(old->parent, aside, sizeof(aside));
     char keep[fs::NAME_MAX + 1]; strcpyN(keep, old->name, sizeof(keep));
+    fs::keepVersion(old);
     if (!fs::rename(old, aside)) return false;
     if (!fs::rename(fresh, name)) { fs::rename(old, keep); return false; }
     fs::remove(old);

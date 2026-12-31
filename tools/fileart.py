@@ -256,6 +256,15 @@ def disk(p):
     return s + p.circle(32, 32, 9.5, STEEL, True, p.w * 0.7) + p.circle(32, 32, 3.8, PAPER, True, p.w * 0.6)
 
 
+def safe(p):
+    s = p.shape("M10 52H20V59H10ZM44 52H54V59H44Z", STEEL)
+    s += p.shape("M4 11Q4 6 9 6H55Q60 6 60 11V50Q60 55 55 55H9Q4 55 4 50Z", TEAL)
+    if p.fine:
+        s += p.shape("M11 13H53V48H11Z", "#ffffff33", p.w * 0.6)
+    s += p.circle(32, 30.5, 11, PAPER, True, p.w * 0.8)
+    return s + p.line("M26 24.500L38 36.500M38 24.500L26 36.500", NAVY, max(3.2, p.w * 0.8)) + p.circle(32, 30.5, 4, AMBER, True, p.w * 0.6)
+
+
 def link(p):
     s = p.shape("M8 14Q8 8 14 8H50Q56 8 56 14V50Q56 56 50 56H14Q8 56 8 50Z", BLUE)
     return s + p.line("M21 43L42 22M26.500 21.500H42.500V37.500", PAPER, max(5.5, p.w * 1.2))
@@ -294,7 +303,7 @@ ART = {
     "art-text": text, "art-md": markdown, "art-doc": document, "art-pdf": pdf, "art-table": table,
     "art-conf": config, "art-font": font, "art-file": unknown,
     "art-image": image, "art-audio": audio, "art-video": video, "art-archive": archive,
-    "art-code": code, "art-web": web, "art-program": program, "art-disk": disk, "art-link": link,
+    "art-code": code, "art-web": web, "art-program": program, "art-disk": disk, "art-safe": safe, "art-link": link,
     "art-trash": trash, "art-trash-full": trash_full,
 }
 

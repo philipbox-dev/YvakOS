@@ -1,6 +1,7 @@
 // ЫвакОС - DHCP-клиент (RFC 2131): DISCOVER -> OFFER -> REQUEST -> ACK.
 
 #include "internal.hpp"
+#include "tls.hpp"
 #include "../lib/klog.hpp"
 #include "../lib/string.h"
 #include "../cpu/pit.hpp"
@@ -26,7 +27,7 @@ int buildBase(Netif* nif, u8* b, u8 type) {
 
 void sendDiscover(Netif* nif) {
     u8 b[320];
-    nif->dhcpXid = (u32)(nowMs() * 2654435761u) ^ (u32)(nif->mac[5] << 8 | nif->mac[4]);
+    tls::randomBytes(&nif->dhcpXid, sizeof(nif->dhcpXid));
     int o = buildBase(nif, b, 1);
     b[o++] = 255;
     udpSend(0xFFFFFFFFu, 68, 67, b, o < 300 ? 300 : o, nif, 0);
@@ -66,6 +67,9 @@ void dhcpInput(Netif* nif, const u8* d, int len) {
         }
         i += 2 + l;
     }
+    // Адрес из ответа чужой, проверяем: петля и рассылочные адреса сетевой карте не годятся.
+    u8 top = (u8)(yi >> 24);
+    if ((type == 2 || type == 5) && (!top || top == 127 || top >= 224)) return;
     if (type == 2 && nif->dhcpState == 1) {
         nif->dhcpOffer = yi;
         nif->dhcpServer = server;

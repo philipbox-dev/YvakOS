@@ -8,6 +8,7 @@
 #include "../drivers/keyboard.hpp"
 #include "../drivers/rtc.hpp"
 #include "../fs/ramfs.hpp"
+#include "../fs/guest.hpp"
 #include "../lib/lock.hpp"
 #include "../lib/string.h"
 #include "../mem/heap.hpp"
@@ -265,15 +266,23 @@ void absPath(const char* p, char* out, int cap) {
     scat(out, p, cap);
 }
 
+// Своя папка открыта, только если это папка приложения. Скрипт в /etc или прямо в .ывак
+// от этого прав не получает.
+const char* ownDir() {
+    const char* d = g_job.dir;
+    for (const char* s = d; *s; ++s) if (!strncmp(s, "/приложения/", strlen("/приложения/"))) return d;
+    return nullptr;
+}
 struct FileArgs { const char* path; int kind; char* data; u64 len; const void* in; bool ok; };
 void doKind(void* a) {
     FileArgs& f = *(FileArgs*)a;
-    fs::Node* n = fs::lookup(f.path, nullptr);
+    fs::Node* n = fs::guestMay(f.path, false, ownDir()) ? fs::lookup(f.path, nullptr) : nullptr;
     f.kind = !n ? 0 : n->isDir ? 2 : 1;
 }
 void doLoad(void* a) {
     FileArgs& f = *(FileArgs*)a;
     f.data = nullptr;
+    if (!fs::guestMay(f.path, false, ownDir())) return;
     fs::Node* n = fs::lookup(f.path, nullptr);
     if (!n || n->isDir || !fs::load(n)) return;
     u64 sz = fs::sizeOf(n);
@@ -287,7 +296,7 @@ void doLoad(void* a) {
 }
 void doSave(void* a) {
     FileArgs& f = *(FileArgs*)a;
-    f.ok = fs::writePath(f.path, (const char*)f.in, f.len) != nullptr;
+    f.ok = fs::guestMay(f.path, true, ownDir()) && fs::writePath(f.path, (const char*)f.in, f.len) != nullptr;
 }
 
 // --- поток Python ---

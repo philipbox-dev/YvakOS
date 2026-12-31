@@ -459,7 +459,7 @@ i64 doRename(Proc* p, int ofd, u64 opath, int nfd, u64 npath) {
     if (r) return r;
     fs::Node* n = static_cast<fs::Node*>(lookupLinux(p, a, false));
     if (!n) return -E_NOENT;
-    if (fs::Node* old = static_cast<fs::Node*>(lookupLinux(p, b, false))) { if (old == n) return 0; if (!old->isDir) detachOpen(old); fileCacheDrop(old); fs::remove(old); }
+    if (fs::Node* old = static_cast<fs::Node*>(lookupLinux(p, b, false))) { if (old == n) return 0; if (!old->isDir) { fs::keepVersion(old); detachOpen(old); } fileCacheDrop(old); fs::remove(old); }
     const char* name;
     fs::Node* d = static_cast<fs::Node*>(parentOf(p, b, name));
     if (!d) return -E_NOENT;
@@ -726,7 +726,7 @@ u64 outPush(Tty* y, const char* s, u64 n) {
 
 i64 ttyWrite(Task* t, Tty* y, const char* s, u64 n) {
     if (!y) return (i64)n;
-    if (!y->pty) { ttyOut(y, s, n); return (i64)n; }
+    if (!y->pty && !y->lossless) { ttyOut(y, s, n); return (i64)n; }
     // Псевдотерминал: \n в \r\n по termios, а когда окно не успевает - ждём, а не теряем.
     u64 done = 0;
     int spins = 0;
@@ -736,7 +736,8 @@ i64 ttyWrite(Task* t, Tty* y, const char* s, u64 n) {
         u64 used = 0;
         {
             Guard g(y->lk);
-            if ((u64)(OUT_CAP - y->outLen) >= take * 2) {
+            if (!y->pty) used = outPush(y, s + done, n - done);
+            else if ((u64)(OUT_CAP - y->outLen) >= take * 2) {
                 Out o{tmp, (int)sizeof(tmp)};
                 outputProcess(y->tio, s + done, (int)take, o);
                 outPush(y, tmp, (u64)o.len);

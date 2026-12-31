@@ -43,7 +43,7 @@ ui::Rect widgetPlayBtn(const DeskWidget& w);
 enum PlayerMode { PM_ICON, PM_STRIP, PM_BIG };
 int playerMode(const DeskWidget& w);
 // Перемотка на 10 с назад (dir < 0) или вперёд; есть только у большого вида.
-ui::Rect widgetSeekBtn(const DeskWidget& w, int dir);
+ui::Rect widgetSkipBtn(const DeskWidget& w, int dir);
 void paintDeskWidget(ui::Painter& p, const DeskWidget& w);
 
 // Оформление экземпляра по его id: читается из конфига один раз и держится в памяти.

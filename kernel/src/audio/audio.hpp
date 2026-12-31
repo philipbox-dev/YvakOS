@@ -62,7 +62,10 @@ void mix(yvak::i16* out, yvak::u32 frames);
 
 // Куда идёт звук: в HDA (плата, HDMI видеокарты) или в USB-гарнитуру. Микшер крутит
 // только выбранный вывод, второй получает тишину.
-enum Output { OUT_HDA = 0, OUT_USB = 1 };
+enum Output { OUT_HDA = 0, OUT_USB = 1, OUT_BT = 2 };
+// Наушники Bluetooth пришли (звук переходит на них) или ушли (возвращается на прежнее место).
+void setBluetooth(bool present);
+bool bluetoothPresent();
 void setOutput(int out);
 int output();
 // Звук для вывода out: смесь, если он выбран, иначе тишина.

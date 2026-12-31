@@ -123,6 +123,7 @@ void Form::paint(Painter& p) {
         if (!p.visible(w->r.inset(-4))) continue;
         Painter::State st = p.save();
         p.setAlpha(w->enabled ? 255 : 110);
+        if (w->clipTop > w->r.y - 8) p.clipRect(Rect(w->r.x - 8, w->clipTop, w->r.w + 16, imax(0, w->r.bottom() + 8 - w->clipTop)));
         w->paint(p);
         p.restore(st);
     }
@@ -134,7 +135,7 @@ void Form::onMouse(const MouseEvent& e) {
     if (!target) {
         for (int i = nw_ - 1; i >= 0; --i) {
             Widget* w = widgets_[i];
-            if (w->visible && w->r.contains(e.x, e.y)) { target = w; break; }
+            if (w->visible && w->r.contains(e.x, e.y) && e.y >= w->clipTop) { target = w; break; }
         }
     }
     if (e.type == MOUSE_LEAVE) {
@@ -903,7 +904,7 @@ bool ListView::onKey(const KeyEvent& e) {
 NavList::NavList() { focusable = true; }
 
 int NavList::add(const char* text, const char* ic, bool header) {
-    if (n >= 32) return -1;
+    if (n >= MAX) return -1;
     Item& it = items[n];
     scopy(it.text, locale::tr(text), sizeof(it.text));
     scopy(it.icon, ic, sizeof(it.icon));
@@ -1203,15 +1204,28 @@ namespace {
 char* g_buf = nullptr;
 int g_len = 0;
 Surface g_image;
+void (*g_hook)(const char*, int, const Surface*) = nullptr;
 }
+void setHook(void (*hook)(const char*, int, const Surface*)) { g_hook = hook; }
 void setImage(Surface& s) {
     g_image.release();
     g_image = s;
     s = Surface{};
-    set("", 0);
+    setSecret("", 0);
+    if (g_hook && g_image.px) g_hook("", 0, &g_image);
 }
 const Surface* image() { return g_image.px ? &g_image : nullptr; }
+namespace { u32 g_serial = 0; bool g_secret = false; }
+u32 serial() { return g_serial; }
+bool secret() { return g_secret; }
 void set(const char* s, int len) {
+    setSecret(s, len);
+    g_secret = false;
+    ++g_serial;
+    if (g_hook && g_len > 0) g_hook(g_buf, g_len, nullptr);
+}
+void setSecret(const char* s, int len) {
+    g_secret = true;
     if (len) g_image.release();
     if (g_buf) freeBytes(g_buf);
     g_buf = (char*)allocBytes((u64)len + 1);

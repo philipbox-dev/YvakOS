@@ -35,11 +35,15 @@ u32 upcaseChecksum() {
     return c;
 }
 
+bool same(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; }
+
 struct Layout {
     u32 spc, shift;              // секторов в кластере и его степень двойки
     u32 fatLength, heapOffset, clusterCount;
     u32 bitmapClusters, upcaseClusters;
     u32 bitmapCluster, upcaseCluster, rootCluster;
+    u32 dirCluster[MAX_SEEDS], seedCluster[MAX_SEEDS];     // идут подряд сразу за корнем
+    u32 end;                                               // первый свободный кластер
     u64 bitmapBytes;
 };
 
@@ -68,6 +72,19 @@ bool plan(const Params& p, Layout& l) {
     l.bitmapCluster = FIRST_CLUSTER;
     l.upcaseCluster = l.bitmapCluster + l.bitmapClusters;
     l.rootCluster = l.upcaseCluster + l.upcaseClusters;
+    if (p.nseeds < 0 || p.nseeds > MAX_SEEDS) return false;
+    u64 next = (u64)l.rootCluster + 1;
+    for (int i = 0; i < p.nseeds; ++i) {
+        const Seed& s = p.seeds[i];
+        l.dirCluster[i] = 0;
+        for (int k = 0; s.dir && k < i; ++k) if (p.seeds[k].dir && same(p.seeds[k].dir, s.dir)) l.dirCluster[i] = l.dirCluster[k];
+        if (s.dir && !l.dirCluster[i]) l.dirCluster[i] = (u32)next++;
+        if (s.size / clusterBytes > l.clusterCount) return false;
+        l.seedCluster[i] = s.size ? (u32)next : 0;
+        next += (s.size + clusterBytes - 1) / clusterBytes;
+        if (next > (u64)FIRST_CLUSTER + l.clusterCount) return false;
+    }
+    l.end = (u32)next;
     return true;
 }
 
@@ -142,7 +159,7 @@ bool writeFat(WriteFn w, void* ctx, const Layout& l, u8* buf) {
 }
 
 bool writeBitmap(WriteFn w, void* ctx, const Layout& l, u8* buf) {
-    u32 used = l.rootCluster + 1 - FIRST_CLUSTER;         // занятые кластеры с начала кучи
+    u32 used = l.end - FIRST_CLUSTER;                     // занятые кластеры с начала кучи
     u64 bytes = (u64)l.bitmapClusters * l.spc * SECTOR;
     u64 lba = clusterLba(l, l.bitmapCluster);
     for (u64 off = 0; off < bytes; off += SECTOR) {
@@ -164,10 +181,64 @@ bool writeUpcase(WriteFn w, void* ctx, const Layout& l, u8* buf) {
     return w(ctx, lba, buf, 1);
 }
 
+// Набор записей об одном файле или папке: 0x85, 0xC0 и имя по 15 знаков в 0xC1. Возвращает длину.
+u32 entrySet(u8* e, const char* name, bool dir, u32 cluster, u64 size) {
+    constexpr u32 DAY = (46u << 9 | 12u << 5 | 29u) << 16;   // 29.12.2026
+    u32 len = 0;
+    while (name[len]) ++len;
+    u32 names = (len + 14) / 15, total = (2 + names) * 32;
+    zero(e, total);
+    e[0] = 0x85; e[1] = (u8)(1 + names);
+    put16(e + 4, dir ? 0x10 : 0x20);
+    for (int k = 0; k < 3; ++k) put32(e + 8 + k * 4, DAY);
+    u8* s = e + 32;
+    s[0] = 0xC0; s[1] = size ? 3 : 1;                        // место есть, цепочки в FAT нет: лежит подряд
+    s[3] = (u8)len;
+    u16 hash = 0;
+    for (u32 i = 0; i < len; ++i) {
+        u8 c = (u8)name[i], up = c >= 'a' && c <= 'z' ? (u8)(c - 32) : c;
+        hash = (u16)((hash << 15 | hash >> 1) + up);
+        hash = (u16)(hash << 15 | hash >> 1);              // старший байт UTF-16 всегда ноль
+        put16(e + 64 + i / 15 * 32 + 2 + i % 15 * 2, c);
+    }
+    for (u32 i = 0; i < names; ++i) e[64 + i * 32] = 0xC1;
+    put16(s + 4, hash);
+    put64(s + 8, size); put32(s + 20, cluster); put64(s + 24, size);
+    u16 sum = 0;
+    for (u32 i = 0; i < total; ++i) if (i != 2 && i != 3) sum = (u16)((sum << 15 | sum >> 1) + e[i]);
+    put16(e + 2, sum);
+    return total;
+}
+
+// Содержимое файлов и их папок. Записи в корне делает writeRoot.
+bool writeSeeds(WriteFn w, void* ctx, const Params& p, const Layout& l, u8* buf) {
+    for (int i = 0; i < p.nseeds; ++i) {
+        const Seed& s = p.seeds[i];
+        u64 lba = l.seedCluster[i] ? clusterLba(l, l.seedCluster[i]) : 0;
+        for (u64 off = 0; off < s.size; off += CHUNK_SECTORS * SECTOR) {
+            u32 n = s.size - off < CHUNK_SECTORS * SECTOR ? (u32)(s.size - off) : CHUNK_SECTORS * SECTOR;
+            u32 sectors = (n + SECTOR - 1) / SECTOR;
+            if (!s.read(s.ctx, off, buf, n)) return false;
+            zero(buf + n, sectors * SECTOR - n);
+            if (!w(ctx, lba + off / SECTOR, buf, sectors)) return false;
+        }
+        bool first = s.dir;
+        for (int k = 0; k < i; ++k) if (l.dirCluster[k] == l.dirCluster[i]) first = false;
+        if (!first) continue;
+        if (!writeZeros(w, ctx, clusterLba(l, l.dirCluster[i]), l.spc, buf)) return false;
+        zero(buf, 2 * SECTOR);
+        u32 at = 0;
+        for (int k = i; k < p.nseeds; ++k)
+            if (l.dirCluster[k] == l.dirCluster[i]) at += entrySet(buf + at, p.seeds[k].name, false, l.seedCluster[k], p.seeds[k].size);
+        if (!w(ctx, clusterLba(l, l.dirCluster[i]), buf, 2)) return false;
+    }
+    return true;
+}
+
 bool writeRoot(WriteFn w, void* ctx, const Params& p, const Layout& l, u8* buf) {
     u64 lba = clusterLba(l, l.rootCluster);
     if (!writeZeros(w, ctx, lba, l.spc, buf)) return false;
-    zero(buf, SECTOR);
+    zero(buf, 4 * SECTOR);
     u8* e = buf;
     e[0] = 0x83;                                           // метка тома
     int n = 0;
@@ -182,7 +253,15 @@ bool writeRoot(WriteFn w, void* ctx, const Params& p, const Layout& l, u8* buf) 
     put32(e + 4, upcaseChecksum());
     put32(e + 20, l.upcaseCluster);
     put64(e + 24, UPCASE_BYTES);
-    return w(ctx, lba, buf, 1);
+    e += 32;
+    for (int i = 0; i < p.nseeds; ++i) {
+        const Seed& s = p.seeds[i];
+        bool seen = false;
+        for (int k = 0; s.dir && k < i; ++k) if (l.dirCluster[k] == l.dirCluster[i]) seen = true;
+        if (!s.dir) e += entrySet(e, s.name, false, l.seedCluster[i], s.size);
+        else if (!seen) e += entrySet(e, s.dir, true, l.dirCluster[i], (u64)l.spc * SECTOR);
+    }
+    return w(ctx, lba, buf, 4);
 }
 }
 
@@ -191,6 +270,12 @@ u32 clusterSectors(u64 sectors) {
     if (sectors <= 256 * MB) return 8;                     // 4 КБ
     if (sectors <= 32 * 1024 * MB) return 64;              // 32 КБ
     return 256;                                            // 128 КБ
+}
+
+u64 seedLba(const Params& p, int i) {
+    Layout l;
+    if (!plan(p, l) || i < 0 || i >= p.nseeds || !l.seedCluster[i]) return 0;
+    return clusterLba(l, l.seedCluster[i]);
 }
 
 bool format(const Params& p, WriteFn write, void* ctx) {
@@ -209,6 +294,7 @@ bool format(const Params& p, WriteFn write, void* ctx) {
     if (!writeFat(write, ctx, l, buf)) return false;
     if (!writeBitmap(write, ctx, l, buf)) return false;
     if (!writeUpcase(write, ctx, l, buf)) return false;
+    if (!writeSeeds(write, ctx, p, l, buf)) return false;
     if (!writeRoot(write, ctx, p, l, buf)) return false;
     if (!writeZeros(write, ctx, BOOT_REGION * 2, FAT_OFFSET - BOOT_REGION * 2, buf)) return false;
     if (!write(ctx, BOOT_REGION, region, BOOT_REGION)) return false;

@@ -2,6 +2,7 @@
 #include "fs/mkexfat.hpp"
 #include "lang.hpp"
 #include "sha256.hpp"
+#include "update/sign.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -237,6 +238,7 @@ class Job {
     static void check(const uint8_t* p, size_t n, const Item& it) {
         Sha256 s; s.add(p, n); same(s, it, broken());
     }
+    static std::string faulty() { return L("Диск вернул не то, что на него записали. Он неисправен или подделка с завышенным объёмом", "The disk returned something else than was written. It is faulty or a fake with inflated capacity"); }
     static std::string broken() { return L("Образ повреждён, скачайте его ещё раз", "The image is damaged, download it again"); }
     static void same(Sha256& s, const Item& it, const std::string& why) {
         uint8_t h[32]; s.done(h);
@@ -295,7 +297,7 @@ public:
     }
 
     void verifyEsp() {
-        std::string bad = L("Диск вернул не то, что на него записали. Он неисправен или подделка с завышенным объёмом", "The disk returned something else than was written. It is faulty or a fake with inflated capacity");
+        std::string bad = faulty();
         for (size_t i = 1; i < esp->blocks.size(); ++i) compare(esp->blocks[i].off, esp->blocks[i].data, bad);
         for (auto& f : esp->files) {
             Sha256 s;
@@ -320,13 +322,56 @@ public:
         return h;
     }
 
-    void installAll() {
+    // Файл раздела данных: при записи считается сумма, при проверке она же ждётся с диска.
+    struct Seeded { Job* job; Reader* src; Sha256 sum; };
+    static bool readSeed(void* c, yvak::u64 off, void* to, yvak::u32 n) {
+        auto* s = static_cast<Seeded*>(c);
+        s->job->tell(S_DATA);
+        s->src->read(off, to, n);
+        s->sum.add(static_cast<uint8_t*>(to), n);
+        s->job->done += n;
+        return true;
+    }
+    struct Text : Reader {
+        std::string s;
+        explicit Text(std::string t) : s(std::move(t)) {}
+        uint64_t size() const override { return s.size(); }
+        void read(uint64_t off, void* out, size_t n) override { memcpy(out, s.data() + off, n); }
+    };
+    void verifySeed(uint64_t first, Seeded& s) {
+        uint8_t want[32], got[32];
+        s.sum.done(want);
+        Sha256 sum;
+        eachPiece(s.src->size(), [&](uint64_t off, size_t n, size_t padded) {
+            tell(S_VERIFY);
+            disk.read(first * SECTOR + off, buf.data(), padded);
+            sum.add(buf.data(), n);
+        });
+        sum.done(got);
+        if (memcmp(want, got, 32)) throw Error(faulty());
+    }
+
+    void installAll(const Extra& extra) {
         uint64_t last = disk.size() / SECTOR - 1, espCount = espSectors(image);
         uint64_t snapshot = ESP_FIRST + espCount, dataFirst = snapshot + SNAPSHOT_COUNT;
         uint64_t dataEnd = (last - GPT_SECTORS) / 2048 * 2048;              // первый сектор после данных
         bool data = dataEnd > dataFirst && dataEnd - dataFirst >= DATA_MIN;
+        std::vector<std::pair<yvak::mkexfat::Seed, std::shared_ptr<Reader>>> files;
+        auto put = [&](const char* dir, const char* name, std::shared_ptr<Reader> r) { files.push_back({ { dir, name, r->size(), readSeed, nullptr }, r }); };
+        if (!extra.setup.empty()) put(nullptr, "ustanovka.txt", std::make_shared<Text>(extra.setup));
+        if (extra.linux) { put("linux", "root.ylx", extra.linux); put("linux", "root.version", std::make_shared<Text>(extra.linuxVersion)); }
+        uint64_t extraBytes = 0;
+        for (auto& f : files) extraBytes += f.first.size;
+        if (!files.empty() && (!data || (dataEnd - dataFirst) * SECTOR < extraBytes + 64 * MB))
+            throw Error(L("На диске не хватит места для выбранных возможностей", "The disk is too small for the chosen options"));
+        std::vector<Seeded> seeded;
+        std::vector<yvak::mkexfat::Seed> seeds;
+        for (auto& f : files) seeded.push_back({ this, f.second.get(), {} });
+        for (size_t i = 0; i < files.size(); ++i) { seeds.push_back(files[i].first); seeds.back().ctx = &seeded[i]; }
+        yvak::mkexfat::Params p;
         Bytes boot = head();
         buildEsp(ESP_FIRST, espCount);
+        total += extraBytes * 2;
         tell(S_PREPARE);
         zero(0, ESP_FIRST);
         zero(last + 1 - 2048, 2048);
@@ -337,7 +382,7 @@ public:
         if (data) {
             tell(S_DATA);
             struct Ctx { Target* d; uint64_t first; } ctx{ &disk, dataFirst };
-            yvak::mkexfat::Params p;
+            p.seeds = seeds.data(); p.nseeds = int(seeds.size());
             p.sectors = dataEnd - dataFirst; p.partitionOffset = dataFirst; p.serial = std::random_device{}();
             bool ok = yvak::mkexfat::format(p, [](void* c, yvak::u64 lba, const void* b, yvak::u32 n) {
                 Ctx* x = static_cast<Ctx*>(c);
@@ -348,6 +393,7 @@ public:
         }
         disk.flush();
         verifyEsp();
+        for (size_t i = 0; i < seeds.size(); ++i) verifySeed(dataFirst + yvak::mkexfat::seedLba(p, int(i)), seeded[i]);
         tell(S_FINISH);
         sealEsp();
         disk.write(STAGE2_FIRST * SECTOR, &boot[STAGE2_FIRST * SECTOR], size_t((ESP_FIRST - STAGE2_FIRST) * SECTOR));
@@ -451,6 +497,7 @@ Image openImage(std::shared_ptr<Reader> src) {
     Image i;
     i.src = std::move(src);
     i.list = std::make_unique<List>();
+    i.trusted = signedBy(text.data(), text.size(), RELEASE_KEY);
     if (!parse(text.data(), text.size(), *i.list) || !first(*i.list, K_CONF) || !first(*i.list, K_HEAD)) throw bad;
     return i;
 }
@@ -480,9 +527,41 @@ Installed inspect(Reader& disk) {
 
 uint64_t minimumDisk(const Image& image) { return (ESP_FIRST + Job::espSectors(image) + SNAPSHOT_COUNT + 2048) * SECTOR; }
 
-void install(const Image& image, Target& disk, const Progress& progress) {
+namespace {
+// Кусок другого файла.
+struct Slice : Reader {
+    std::shared_ptr<Reader> src;
+    uint64_t from, len;
+    Slice(std::shared_ptr<Reader> s, uint64_t f, uint64_t l) : src(std::move(s)), from(f), len(l) {}
+    uint64_t size() const override { return len; }
+    void read(uint64_t off, void* out, size_t n) override {
+        if (off > len || n > len - off) throw Error(L("Слой Linux обрывается", "The Linux layer is cut short"));
+        src->read(from + off, out, n);
+    }
+};
+}
+
+std::shared_ptr<Reader> openLinux(const std::string& path) {
+    Error bad(L("Это не слой Linux для ЫвакОС", "This is not a YvakOS Linux layer"));
+    auto f = openFile(path);
+    uint8_t h[30], magic[4];
+    if (f->size() < 4096) throw bad;
+    f->read(0, h, sizeof h);
+    uint64_t from = 0, len = f->size();
+    if (!memcmp(h, "PK\3\4", 4)) {                       // в архиве он лежит первым и без сжатия
+        uint64_t size = r32(h + 18);
+        from = 30 + uint64_t(h[26] | h[27] << 8) + uint64_t(h[28] | h[29] << 8);
+        if ((h[6] & 8) || h[8] || h[9] || size < 4096 || from > len || size > len - from) throw bad;
+        len = size;
+    }
+    f->read(from, magic, 4);
+    if (memcmp(magic, "YLX1", 4)) throw bad;
+    return std::make_shared<Slice>(f, from, len);
+}
+
+void install(const Image& image, Target& disk, const Progress& progress, const Extra& extra) {
     if (disk.size() < minimumDisk(image)) throw Error(L("Диск слишком маленький для этой сборки", "The disk is too small for this edition"));
-    Job(image, disk, progress).installAll();
+    Job(image, disk, progress).installAll(extra);
 }
 
 void update(const Image& image, Target& disk, const Progress& progress) {

@@ -76,6 +76,7 @@ public:
         compose = add(new TextEditor());
         scopy(compose->placeholder, "Написать сообщение", sizeof(compose->placeholder));
         compose->border = true;
+        compose->spell = true;
         compose->autoIndent = false;
         compose->padding = 10;
         compose->onChange = [self]() { self->composeChanged(); };

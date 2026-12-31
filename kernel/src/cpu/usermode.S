@@ -14,3 +14,22 @@ enter_ring3:
     pushq $0x1B             /* cs (user code, RPL=3) */
     pushq %rdi              /* rip */
     iretq
+
+/* void enter_ring3_arg(uint64_t rip [rdi], uint64_t rsp [rsi], uint64_t arg [rdx]) */
+.global enter_ring3_arg
+enter_ring3_arg:
+    mov $0x23, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    pushq $0x23
+    pushq %rsi
+    pushq $0x202
+    pushq $0x1B
+    pushq %rdi
+    mov %rdx, %rdi          /* аргумент потока */
+    xor %eax, %eax
+    xor %edx, %edx
+    xor %esi, %esi
+    iretq

@@ -5,7 +5,17 @@
 
 namespace yvak::desk::player {
 bool play(fs::Node* f);
+// Что играть следом без паузы. play() это забывает: очередь задаёт тот, кто запустил.
 void setNext(fs::Node* f);
+// Кто запустил, тот и листает: кнопки виджета и клавиши "следующий/предыдущий" зовут его.
+using Step = void (*)(int dir);
+void setStep(Step s);
+Step stepper();
+bool step(int dir);                              // false - листать некому
+// Звук поверх музыки (голосовое): hold() перед play() запоминает, что играло, resume()
+// возвращает с того же места. false - возвращать нечего.
+void hold();
+bool resume();
 void stop();
 void pause(bool p);
 bool paused();

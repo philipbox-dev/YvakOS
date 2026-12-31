@@ -1,3 +1,6 @@
+#include "newyear.hpp"
+#include "../drivers/layouts.hpp"
+#include "safe.hpp"
 #include "../update/update.hpp"
 #include "../ui/locale.hpp"
 // ЫвакОС - экран блокировки/входа и мастер первого запуска.
@@ -6,6 +9,9 @@
 #include "../cpu/idle.hpp"
 #include "../version.hpp"
 #include "applist.hpp"
+#include "connect.hpp"
+#include "network.hpp"
+#include "fileundo.hpp"
 #include "scene.hpp"
 #include "frost.hpp"
 #include "winter_desk.hpp"
@@ -22,18 +28,22 @@
 #include "../mem/pmm.hpp"
 #include "../lib/string.h"
 #include "fileutil.hpp"
+#include "sshd.hpp"
 #include "../ui/image.hpp"
 #include "../ui/boxblur.hpp"
 #include "../ui/glow.hpp"
 #include "../ai/service.hpp"
 #include "../lib/klog.hpp"
+#include "../lib/passhash.hpp"
+#include "../net/tls.hpp"
 #include "../ui/dialogs.hpp"
 
 namespace yvak::desk {
 namespace {
 void scopy(char* d, const char* s, int cap) { int i = 0; if (s) for (; s[i] && i < cap - 1; ++i) d[i] = s[i]; d[i] = 0; }
 
-void hashPass(const char* s, char* out) {
+// Сумма паролей до 2.1. Слабая, поэтому только проверяется: после верного входа заменяется новой.
+void oldHash(const char* s, char* out) {
     u64 h = 1469598103934665603ull;
     const char* salt = "ывак-соль";
     for (const char* p = salt; *p; ++p) { h ^= (u8)*p; h *= 1099511628211ull; }
@@ -72,6 +82,22 @@ bool isPrimaryUser() {
 }
 
 namespace {
+constexpr int FREE_TRIES = 5;
+constexpr u64 WAIT_MS = 5000, WAIT_MAX_MS = 60000;
+int g_wrong = 0;
+u64 g_waitUntil = 0;
+
+void storeSum(const char* sum) { char k[48]; passKey(k, sizeof(k)); setCfg(k, sum); }
+
+// scrypt просит 32 МБ на долю секунды.
+template <typename F> bool withWork(F f) {
+    u64 n = passhash::workSize();
+    u8* w = static_cast<u8*>(allocBytes(n));
+    if (!w) { klog::f("пароль: не хватает памяти\n"); return false; }
+    bool ok = f(w);
+    freeBytes(w);
+    return ok;
+}
 const char* passHash() { char k[48]; passKey(k, sizeof(k)); return cfg(k, ""); }
 bool hasPassword() { return passHash()[0] != 0; }
 
@@ -176,6 +202,8 @@ public:
     }
     void blankTick() {
         u64 now = wm::nowMs();
+        // Телефон смотрит экран: погашенный он увидел бы чёрным.
+        if ((connect::busy() & connect::SCREEN_OUT) || newyearBusy()) { if (blanked()) wake(); lastInput = now; return; }
         if (blankState == BLANK_LIT) {
             u64 off = screenOffMs();
             if (off && now - lastInput >= off) startBlank();
@@ -489,9 +517,8 @@ public:
         if (liftAt) return;
         if (inGrace() && !thenLogout) { leave(); return; }
         if (pass->visible) {
-            char h[20]; hashPass(pass->value(), h);
-            if (strcmp(h, passHash()) != 0) {
-                err->setText("Неверный пароль");
+            if (!checkPassword(pass->value())) {
+                err->setText(passwordWait() ? "Много ошибок подряд, подождите немного" : "Неверный пароль");
                 pass->setText("");
                 audio::play(audio::SND_ERROR);
                 shookAt = wm::nowMs();
@@ -587,13 +614,15 @@ public:
 
         // Плакат версии в правом нижнем углу: на маленьком экране он налез бы на карточку.
         // Стоит над кнопками питания, бумажный: на красном круге сцены красный терялся.
-        constexpr int PLATE_W = 250, PLATE_H = 176, ABOVE_BUTTONS = 40 + 46 + 28;
+        constexpr int PLATE_H = 176, ABOVE_BUTTONS = 40 + 46 + 28, RELEASE = 96, INSET = 26;
+        // Ширина по номеру: "2.0.5" в прежние 250 не помещался.
+        const int PLATE_W = imax(250, textWidth(font(RELEASE, 800), YVAK_VERSION) + INSET * 2 + 12);
         Rect plate(area().right() - 40 - PLATE_W, area().bottom() - ABOVE_BUTTONS - PLATE_H, PLATE_W, PLATE_H);
         if (plate.x > cardR.right() + 40 && plate.y > area().y + area().h / 2) {
             p.fillRound(plate.offset(6, 6), RADIUS, t.hardShadow);
             p.fillRound(plate, RADIUS, t.window);
             p.strokeRound(plate, RADIUS, 3, t.ink);
-            drawRelease(p, plate.x + 26, plate.y + 4, 96, t.accent, t.ink);
+            drawRelease(p, plate.x + INSET, plate.y + 4, RELEASE, t.accent, t.ink);
             p.textIn(Rect(plate.x + 30, plate.bottom() - 52, plate.w - 40, 36), "ЫвакОС " YVAK_CODENAME, F.sub, t.text, AL_LEFT | AL_VCENTER);
         }
 
@@ -601,8 +630,9 @@ public:
         p.fillRound(lr.offset(4, 4), RADIUS_S, t.hardShadow);
         p.fillRound(lr, RADIUS_S, t.window);
         p.strokeRound(lr, RADIUS_S, 2, t.ink);
-        p.textIn(lr, (lastLayout = (int)keyboard::layout()) == (int)keyboard::Layout::RU ? "RU" : "EN", F.bold, t.text, AL_CENTER | AL_VCENTER);
+        p.textIn(lr, keyboard::layout().code, F.bold, t.text, AL_CENTER | AL_VCENTER);
         p.text(lr.right() + 16, lr.y + 13, "Win+Пробел - раскладка", F.small, t.textDim);
+        lastLayout = keyboard::layoutIndex();
     }
     void onTimer() override {
         if (liftAt && wm::nowMs() - liftAt >= (u64)LIFT_MS) { leave(); return; }
@@ -622,7 +652,7 @@ public:
             if (timerMs != pace) setTimer(pace);
         } else if (timerMs != 33) setTimer(33);
         Form::onTimer();
-        if (rtc::local().minute != lastMin || (int)keyboard::layout() != lastLayout) invalidate();
+        if (rtc::local().minute != lastMin || keyboard::layoutIndex() != lastLayout) invalidate();
         else if (frost.ready()) return;
         else if (cfgInt("lock.bg", 0) == 0 || (cfgInt("lock.bg", 0) == 2 && !bgImg.px && bgTriedK)) {
             LockScreen* self = this;
@@ -821,7 +851,7 @@ public:
     void finish() {
         shell::createProfile(name->value(), login->length() ? login->value() : name->value(), avs[avSel]);
         shell::setAvatar(avs[avSel]);
-        if (pass1->length()) { char h[20]; hashPass(pass1->value(), h); char k[48]; passKey(k, sizeof(k)); setCfg(k, h); }
+        if (pass1->length()) setPassword(pass1->value());
         setCfgInt("tz", TZS[tz->selected].min);
         rtc::setTzOffset(TZS[tz->selected].min);
         // У сборки со своей темой (Ывак-95, Кружок) вид уже выбран профилем,
@@ -912,6 +942,16 @@ public:
             for (int i = 0; i < 5; ++i) {
                 static const char* IC[] = { "app-files", "app-tasks", "app-terminal", "app-calendar", "app-razum" };
                 p.icon(IC[i], 64, x + i * 92, y + 190);
+            }
+            if (presetBadLine()) {
+                char b[160];
+                scopy(b, ui::locale::tr("Файл ustanovka.txt не принят, ошибка в строке "), sizeof(b));
+                int k = (int)strlen(b), v = presetBadLine();
+                char t2[12]; int q = 0;
+                do { t2[q++] = (char)('0' + v % 10); v /= 10; } while (v);
+                while (q) b[k++] = t2[--q];
+                b[k] = 0;
+                p.textWrap(Rect(x, y + 330, w - 170, 44), b, F.small, t.danger, 20);
             }
             p.textWrap(Rect(x, y + 290, w, 60), "Win открывает Пуск, Alt+Tab переключает окна, Win+стрелки прижимают окно к краю.", F.small, t.textDim, 20);
             break;
@@ -1023,18 +1063,42 @@ bool alive(Window* w) {
 
 bool checkPassword(const char* p) {
     if (!hasPassword()) return true;
-    char h[20]; hashPass(p, h);
-    return strcmp(h, passHash()) == 0;
+    if (passwordWait()) return false;
+    bool ok;
+    if (passhash::valid(passHash())) ok = withWork([&](u8* w) { return passhash::check(p, passHash(), w); });
+    else {
+        char h[20]; oldHash(p, h);
+        ok = strcmp(h, passHash()) == 0;
+        if (ok) setPassword(p);
+    }
+    if (ok) { g_wrong = 0; return true; }
+    if (++g_wrong >= FREE_TRIES) {
+        int over = g_wrong - FREE_TRIES;
+        u64 w = over > 3 ? WAIT_MAX_MS : WAIT_MS << over;
+        g_waitUntil = wm::nowMs() + w;
+        klog::f("пароль: %d ошибок подряд, жду %llu с\n", g_wrong, w / 1000);
+    }
+    return false;
 }
 
+int passwordWait() {
+    u64 t = wm::nowMs();
+    return t < g_waitUntil ? (int)((g_waitUntil - t + 999) / 1000) : 0;
+}
+
+void setPasswordSum(const char* sum) { if (passhash::valid(sum)) storeSum(sum); }
+
 void setPassword(const char* p) {
-    char k[48]; passKey(k, sizeof(k));
-    if (!p || !p[0]) { setCfg(k, ""); return; }
-    char h[20]; hashPass(p, h);
-    setCfg(k, h);
+    if (!p || !p[0]) { storeSum(""); return; }
+    u8 salt[passhash::SALT];
+    net::tls::randomBytes(salt, sizeof(salt));
+    char sum[passhash::CAP];
+    if (withWork([&](u8* w) { return passhash::make(p, salt, w, sum); })) storeSum(sum);
+    else notify("Пароль", "Не хватило памяти, пароль остался прежним.", "app-settings", N_ERROR);
 }
 
 bool passwordSet() { return hasPassword(); }
+void passwordSum(char* out, int cap) { scopy(out, passHash(), cap); }
 
 bool profileAutologin();
 
@@ -1126,6 +1190,7 @@ void showLoginWithUsers() {
 // Клиент Ывакграма остановить начисто нельзя (у его потока нет пути назад), поэтому
 // если он поднят, выход идёт через перезагрузку.
 void logoutUser() {
+    sessionEnd();
     if (telegramRunning()) {
         messageBox(nullptr, "Выйти",
                    "Ывакграм работает от имени текущего пользователя, остановить его можно только перезагрузкой. "
@@ -1145,7 +1210,12 @@ void logoutUser() {
         w->destroy();
     }
     clipboard::set("", 0);                 // чужой буфер обмена новому пользователю ни к чему
+    clipHistoryReset();
+    undoFilesReset();
     resetAutostart();
+    safeCloseAll();
+    sshd::userLeft();
+    networkLogout();
     fs::sync();
     klog::f("пользователь: %s вышел\n", shell::userLogin());
     showLoginWithUsers();

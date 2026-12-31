@@ -495,6 +495,7 @@ int spawnTop(const char* ourPath, const char* root, const char* cwd, int argc, c
     scopy(p->cwd, cwd, PATH_CAP);
     setMounts(p, mounts, nmounts);
     p->tty = make<Tty>();
+    if (p->tty && ptyCols == LOSSLESS) p->tty->lossless = true;
     if (p->tty && ptyCols > 0 && ptyRows > 0) {
         p->tty->pty = true;
         p->tty->cols = (u16)ptyCols;

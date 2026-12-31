@@ -19,6 +19,8 @@ bool clipIsCut();
 fs::Node* clipPaste(Window* owner, fs::Node* dir);
 // Путь узла в системный буфер обмена и уведомление.
 void copyPathOf(fs::Node* n);
+// Переименовать пачкой (rename_many.cpp): все файлы из одной папки.
+void renameMany(Window* owner, fs::Node* const* files, int n, Fn<void()> after);
 // Окно со сведениями: путь, тип, размер, даты, права.
 void showProperties(Window* owner, fs::Node* f);
 }

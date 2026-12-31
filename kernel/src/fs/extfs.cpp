@@ -305,7 +305,7 @@ public:
         e.dir = t == T_DIR;
         e.hidden = name[0] == '.' || (x->dir == 2 && !strcmp(e.name, "lost+found"));
         e.size = e.dir ? 0 : in.size();
-        e.mtime = le32(in.raw + 0x10);
+        e.mtime = fromUnix(le32(in.raw + 0x10));
         return x->fn(x->ctx, e);
     }
 

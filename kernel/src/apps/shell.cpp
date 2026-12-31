@@ -1,4 +1,6 @@
 // ЫвакОС - реализация командного шелла.
+#include "../drivers/layouts.hpp"
+#include "../desk/settings_keys.hpp"
 #include "../version.hpp"
 #include "shell.hpp"
 #include "term.hpp"
@@ -32,6 +34,12 @@
 #include "../desk/api.hpp"
 #include "../desk/desk.hpp"
 #include "../desk/applist.hpp"
+#include "../desk/backups.hpp"
+#include "../desk/versions.hpp"
+#include "../desk/ssh_client.hpp"
+#include "../desk/sshd.hpp"
+#include "../net/bt/service.hpp"
+#include "../desk/fileutil.hpp"
 #include "../desk/settings_pages.hpp"
 #include "../desk/themes.hpp"
 #include "../lib/string.h"
@@ -46,6 +54,7 @@
 #include "../fs/journal.hpp"
 #include "../vpn/vpn.hpp"
 #include "../net/net.hpp"
+#include "../net/ntp.hpp"
 #include "../net/http.hpp"
 #include "../net/iwlwifi.hpp"
 #include "../net/wificard.hpp"
@@ -142,8 +151,9 @@ void sbPrompt(const char* prompt) {
     m[1] = '0'; sbAppend(m, 2);
 }
 
-struct Sink { char* d = nullptr; u64 n = 0, cap = 0; bool null = false; };
+struct Sink { char* d = nullptr; u64 n = 0, cap = 0; bool null = false; Remote* tee = nullptr; bool err = false; };   // tee: сразу по сети
 Sink* g_out = nullptr;
+Remote* volatile g_remote = nullptr;              // команда по сети: выполняется сейчас, вывод уходит туда
 Sink* g_err = nullptr;
 bool  g_errLine = false;
 int   g_status = 0;
@@ -153,6 +163,7 @@ int   g_depth = 0;
 
 void sinkAdd(Sink* k, const char* s, u64 n) {
     if (k->null || !n) return;
+    if (k->tee) { k->tee->out(k->tee->ctx, s, n, k->err); return; }
     if (k->n + n + 1 > k->cap) {
         u64 nc = k->cap ? k->cap * 2 : 4096;
         while (nc < k->n + n + 1) nc *= 2;
@@ -462,12 +473,15 @@ void cmdUpdate() {
     else update::check();
     int last = -1;
     for (;;) {
+        // Esc отпускает терминал. Начатое доделает служба, его видно в окне "Обновление".
+        if (g_cancel) return;
         update::Status s = update::status();
         if (s.phase == update::P_FAILED) { pr("не вышло: "); pr(s.error); pr("\n"); return; }
         if (s.phase == update::P_LATEST) { pr("стоит последняя версия, " YVAK_VERSION "\n"); return; }
         if (s.phase == update::P_READY) { pr("готово, перезагрузитесь: reboot\n"); return; }
         if (s.phase == update::P_FOUND) {
             pr("есть "); pr(s.version); pr(s.fromFile ? ", скопировать " : ", скачать "); prU64(s.need >> 20); pr(" МиБ. Поставить: update install\n");
+            if (!s.trusted) pr("Подписи Ывак Inc. у этого образа нет: ставьте, только если знаете, откуда он.\n");
             return;
         }
         if (s.phase == update::P_IDLE) { pr("сначала проверьте: update или update файл.iso\n"); return; }
@@ -580,7 +594,10 @@ void trimTo(char* d, const char* s, int max) {
 
 void firstTokenSafe(char* d, const char* s, int max) {
     while (*s == ' ') ++s;
-    int i = 0; for (; s[i] && s[i] != ' ' && i < max - 1; ++i) d[i] = (s[i] == '/') ? '_' : s[i]; d[i] = 0;
+    // '/' и ':' сломали бы путь и /etc/passwd, а ".." и "linux" - чужие папки в /home.
+    int i = 0; for (; s[i] && s[i] != ' ' && i < max - 1; ++i) d[i] = s[i] == '/' || s[i] == ':' || (u8)s[i] < 32 || (!i && s[i] == '.') ? '_' : s[i];
+    d[i] = 0;
+    if (streq(d, "linux") && max > 6) { d[5] = '_'; d[6] = 0; }
 }
 
 void onboardApply() {
@@ -987,8 +1004,9 @@ void runCommandAs() {
         if (g_argc < 2) pr("cfg ключ [значение]\n");
         // Пароли меняются в Настройках или через passwd, хэши в терминал не выводим.
         else if (!strncmp(g_argv[1], "pass", 4) && !g_root) pr("cfg: пароли только через passwd или sudo cfg\n");
+        else if (g_argc > 2 && !strncmp(g_argv[1], "admin.", 6) && !g_root) pr("cfg: это меняет только администратор, sudo cfg\n");
         else if (g_argc == 2) { pr(desk::cfg(g_argv[1], "(нет)")); pr("\n"); }
-        else { desk::setCfg(g_argv[1], g_argv[2]); desk::applyLookSettings(); pr("ok\n"); }
+        else { desk::setCfg(g_argv[1], g_argv[2]); desk::applyOff(); desk::applyLookSettings(); pr(streq(g_argv[1], "admin.off") ? "ok, меню программ сменится после перезагрузки\n" : "ok\n"); }
     } else if (streq(c, "claude")) {
         if (!desk::launchClaudeCode(g_argc - 1, g_argv + 1)) pr("claude: окно не открылось (подробности в уведомлении)\n");
     } else if (streq(c, "lxterm")) {
@@ -1589,7 +1607,13 @@ void askSudo(const char* cmd) {
     // Без пароля sudo пускал любого. Пока пользователь на компьютере один, так и было
     // задумано, но с соседями это ключ от чужих папок.
     char us[USERS_MAX][USER_LOGIN_MAX];
-    if (!deskapi::passwordSet() && listUsers(us, USERS_MAX) > 1) {
+    bool many = listUsers(us, USERS_MAX) > 1;
+    // Свой пароль есть у каждого, а администратор один: кто завёл компьютер.
+    if (many && !desk::isPrimaryUser()) {
+        prc(term::C_ERROR, "sudo: права администратора только у первого пользователя компьютера\n");
+        return;
+    }
+    if (!deskapi::passwordSet() && many) {
         prc(term::C_ERROR, "sudo: на компьютере несколько пользователей, сначала поставьте себе пароль (passwd)\n");
         return;
     }
@@ -1629,10 +1653,10 @@ bool sessionCommand(const char* line) {
 }
 
 bool isSlowLine(const char* line) {
-    static const char* SLOW[] = { "ping", "wget", "curl", "host", "nslookup", "wifi", "python", "py", "питон", "linux",
-        "traceroute", "tracepath", "nc", "netcat", "dig", "nslookup", "whois", "top", "htop", "vmstat", "watch", "timeout", "time",
+    static const char* SLOW[] = { "ping", "update", "wget", "curl", "host", "nslookup", "wifi", "python", "py", "питон", "linux",
+        "traceroute", "tracepath", "nc", "netcat", "dig", "nslookup", "whois", "ntpdate", "top", "htop", "vmstat", "watch", "timeout", "time",
         "sleep", "yes", "factor", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "dd", "gzip", "gunzip",
-        "zcat", "zstd", "unzstd", "unzip", "diff", "strings",
+        "zcat", "zstd", "unzstd", "unzip", "diff", "strings", "ssh", "scp", "bt", "bluetooth",
         "sh", "source", ".", "for", "while", "until", "if", "case" };
     const char* p = line;
     while (*p) {
@@ -1649,10 +1673,11 @@ bool isSlowLine(const char* line) {
     for (;;) {
         if (g_jobPending) {
             g_jobPending = false;
-            runLine(g_line);
+            bool far = g_remote;
+            if (far) remoteRun(g_remote); else runLine(g_line);
             g_jobActive = false;
             g_scriptActive = false;
-            if (g_cancel) { term::setColor(term::C_DIM); term::print("^C\n"); term::setColor(0); }
+            if (g_cancel && !far) { term::setColor(term::C_DIM); term::print("^C\n"); term::setColor(0); }
             g_cancel = false;
             printPrompt();
         }
@@ -1773,6 +1798,62 @@ void onKey(u32 cp, u16 key, u8 mods) {
     }
 }
 
+void remoteQueue(Remote* r) {
+    MutexGuard g(g_remoteLock);
+    if (r->state == R_QUEUED && !g_remoteNext) g_remoteNext = r;
+}
+void remoteTick() {
+    if (Remote* r = g_remote) { if (r->cancel) g_cancel = true; return; }
+    Remote* r;
+    {
+        if (!g_remoteNext || g_jobActive || g_scriptActive || g_ask) {
+            // Местная команда ещё идёт. Отменённую не держим.
+            MutexGuard g(g_remoteLock);
+            r = g_remoteNext;
+            if (r && r->cancel) { g_remoteNext = nullptr; r->state = R_DONE; }
+            return;
+        }
+        MutexGuard g(g_remoteLock);
+        r = g_remoteNext;
+        g_remoteNext = nullptr;
+    }
+    if (r->cancel) { r->status = 130; r->state = R_DONE; return; }
+    static const char* const LOCAL[] = { "sudo", "su", "passwd", "clear" };
+    char w[16]; int k = 0;
+    for (const char* c = r->line; *c && *c != ' ' && k < 15; ++c) w[k++] = *c;
+    w[k] = 0;
+    for (const char* l : LOCAL) if (streq(w, l)) {
+        remoteText(r, w, true); remoteText(r, ": по сети не работает, только за самим компьютером\n", true);
+        r->status = 1; r->state = R_DONE;
+        return;
+    }
+    r->state = R_RUNNING;
+    g_cancel = false;
+    r->ownThread = (isSlowLine(r->line) || g_nfuncs) && ensureJobThread();
+    g_remote = r;
+    if (!r->ownThread) { remoteRun(r); return; }
+    g_jobActive = true;
+    g_scriptActive = true;
+    asm volatile("" ::: "memory");
+    g_jobPending = true;
+}
+
+bool remoteNotice() {
+    static Remote* told = nullptr;
+    static u64 when = 0;
+    Remote* r = g_remote;
+    if (!r) return false;
+    if (told == r && pit::ticks() - when < 5ull * pit::hz()) return true;       // не на каждую букву
+    told = r; when = pit::ticks();
+    char line[120]; int k = 0;
+    for (const char* c = r->line; *c && k < 100; ++c) line[k++] = *c;
+    while (k && ((u8)line[k - 1] & 0xC0) == 0x80 && k >= 100) --k;
+    line[k] = 0;
+    const char* parts[] = { "[по сети выполняется: ", line, ". Ctrl+C прервёт]\n" };
+    for (const char* p : parts) feed(p, strlen(p));
+    return true;
+}
+
 const char* prompt() { return g_ask ? g_askPrompt : g_prompt; }
 void input(char* out, int cap) {
     if (!g_ask) { inputUtf8(out, cap); return; }
@@ -1802,6 +1883,14 @@ void render() {
     term::setColor(term::C_NORMAL);
 }
 
+// Ни одна карта не ответила. Это не то же, что "карты нет": в ноутбуке она может спать.
+static const char* noCardReason(const nvidia::Info* cards, int n) {
+    if (n <= 0) return "Видеокарта NVIDIA не найдена";
+    for (int i = 0; i < n; ++i)
+        if (nvidia::adaDevice(cards[i].pci.device)) return "Видеокарта NVIDIA есть, но не отвечает: похоже, она выключена. Будить её система пока не умеет";
+    return "Видеокарта NVIDIA есть, но драйвер пока умеет только RTX 40";
+}
+
 const char* enableSecondMonitor() {
     nvidia::Info cards[nvidia::MAX_CARDS];
     int n = nvidia::probe(cards, nvidia::MAX_CARDS);
@@ -1812,7 +1901,7 @@ const char* enableSecondMonitor() {
         g_prMuted = false;
         return problem;
     }
-    return "Видеокарта NVIDIA не найдена";
+    return noCardReason(cards, n);
 }
 
 const char* enableCopyEngine() {
@@ -1825,7 +1914,7 @@ const char* enableCopyEngine() {
         g_prMuted = false;
         return problem;
     }
-    return "Видеокарта NVIDIA не найдена";
+    return noCardReason(cards, n);
 }
 
 bool hasUser() {

@@ -2,10 +2,14 @@
 // повторяет Kate, а рисует всё тема, так что выглядит он как остальная система.
 // Файл чуть за 800 строк сознательно: окно, его меню и раскладка держат одно
 // состояние, и резать их на части ради счётчика значит раздать поля наружу.
+#include "ownfonts.hpp"
+#include "printing.hpp"
+#include "../ui/spell.hpp"
 #include "../ui/locale.hpp"
 #include "applist.hpp"
 #include "fileutil.hpp"
 #include "notepad_parts.hpp"
+#include "pdfexport.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../ui/dialogs.hpp"
 #include "../lib/string.h"
@@ -41,11 +45,11 @@ void parentOf(char* dir, const char* path, int cap) {
 }
 
 enum Action {
-    A_NEW = 1, A_OPEN, A_SAVE, A_SAVEAS, A_SAVEALL, A_CLOSE, A_QUIT,
+    A_NEW = 1, A_OPEN, A_SAVE, A_SAVEAS, A_PDF, A_PRINT, A_SAVEALL, A_CLOSE, A_QUIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL, A_GOTO,
-    A_WRAP, A_LINES, A_MINI, A_CURLINE, A_MONO, A_INDENT, A_ZOOMIN, A_ZOOMOUT, A_ZOOM0, A_LEFT, A_BOTTOM,
+    A_WRAP, A_LINES, A_MINI, A_CURLINE, A_MONO, A_SPELL, A_INDENT, A_ZOOMIN, A_ZOOMOUT, A_ZOOM0, A_LEFT, A_BOTTOM,
     A_FIND, A_REPLACE, A_NEXT, A_PREV, A_FINDDOCS, A_TERMINAL,
-    A_TAB2, A_TAB4, A_TAB8, A_RECENT, A_ENCODING, A_SCHEMES,
+    A_TAB2, A_TAB4, A_TAB8, A_RECENT, A_ENCODING, A_SCHEMES, A_FONTS,
     A_LANG0 = 100, A_RECENT0 = 200, A_ENC0 = 230, A_SCHEME0 = 240
 };
 constexpr int MAX_RECENT_MENU = 10;
@@ -223,7 +227,7 @@ public:
 
     void applyPrefs(Doc& d) {
         TextEditor* e = d.ed;
-        e->font = mono ? font(fontSize, REGULAR, MONO) : font(fontSize, REGULAR);
+        e->font = font(fontSize, REGULAR, fontChosen("editor.family", mono ? MONO : SANS));
         e->wrap = wrap;
         e->lineNumbers = lines;
         e->highlightLine = curLine;
@@ -233,6 +237,7 @@ public:
         HighlightFn hl = npLangAt(d.lang)->highlight;
         if (hl) e->highlighter = hl;
         else e->highlighter = nullptr;
+        e->spell = !hl || npLangAt(d.lang)->outline == OUT_MD;
         setupCodePalette(e);
         e->scheme = npScheme(scheme, schemeTheme, e) ? &schemeTheme : nullptr;
         e->setRect(e->r);
@@ -294,6 +299,10 @@ public:
         docChanged();
     }
 
+    bool sessionItem(int i, char* out, int cap) override { if (i >= nd) return false; scopy(out, docs[i].path, cap); return true; }
+    int sessionCurrent() override { return cur; }
+    void sessionOpen(const char* item) override { open(item); }
+    void sessionSelect(int i) override { if (i >= 0 && i < nd) switchTo(i); }
     void open(const char* p, int enc = -1) {
         fs::Node* f = fs::resolve(p, nullptr);
         if (!f || f->isDir) { messageBox(this, "Не открылось", "Файл не найден.", "ОК", DLG_ERROR, nullptr); return; }
@@ -480,6 +489,8 @@ public:
         case A_OPEN: openDlg(); break;
         case A_SAVE: save(false, nullptr); break;
         case A_SAVEAS: save(true, nullptr); break;
+        case A_PRINT: { Doc& d = docs[cur]; printPlain(this, d.ed->text(), d.ed->length(), baseName(d.path)); break; }
+        case A_PDF: { Doc& d = docs[cur]; savePlainPdfDialog(this, d.ed->text(), d.ed->length(), d.path, baseName(d.path)); break; }
         case A_SAVEALL: saveAll(); break;
         case A_CLOSE: closeDoc(cur); break;
         case A_QUIT: close(); break;
@@ -491,6 +502,7 @@ public:
         case A_SELALL: ed()->selectAll(); break;
         case A_GOTO: gotoDlg(); break;
         case A_WRAP: toggleCfg(wrap, "editor.wrap"); break;
+        case A_SPELL: spelling::enabled = !spelling::enabled; setCfgInt("spell.on", spelling::enabled); applyAll(); break;
         case A_LINES: toggleCfg(lines, "editor.lines"); break;
         case A_MINI: toggleCfg(showMini, "editor.mini"); layout(); break;
         case A_CURLINE: toggleCfg(curLine, "editor.curline"); break;
@@ -513,6 +525,7 @@ public:
         case A_RECENT: recentMenu(); break;
         case A_ENCODING: encodingMenu(menuX, menuY); break;
         case A_SCHEMES: schemeMenu(); break;
+        case A_FONTS: fontMenu(); break;
         default: break;
         }
         invalidate();
@@ -534,6 +547,8 @@ public:
             sep();
             item("Сохранить", "save", "Ctrl+S", A_SAVE);
             item("Сохранить как…", "save", "Ctrl+Shift+S", A_SAVEAS);
+            item("Сохранить в PDF…", "file-text", "", A_PDF);
+            item("Печать…", "printer", "Ctrl+P", A_PRINT);
             item("Сохранить все", "save", "Ctrl+L", A_SAVEALL);
             sep();
             item("Закрыть документ", "x", "Ctrl+W", A_CLOSE);
@@ -554,6 +569,7 @@ public:
             item("Миникарта", nullptr, nullptr, A_MINI, showMini);
             item("Подсветка текущей строки", nullptr, nullptr, A_CURLINE, curLine);
             item("Моноширинный шрифт", nullptr, nullptr, A_MONO, mono);
+            item("Проверка орфографии", nullptr, nullptr, A_SPELL, spelling::enabled);
             sep();
             item("Боковая панель", nullptr, "F9", A_LEFT, sideOpen);
             item("Нижняя панель", nullptr, "F8", A_BOTTOM, bottomOpen);
@@ -574,6 +590,7 @@ public:
             item("Отступ 8", nullptr, nullptr, A_TAB8, tabSize == 8);
             item("Автоотступ", nullptr, nullptr, A_INDENT, autoIndent);
             item("Цветовая схема", "palette", nullptr, A_SCHEMES);
+            item("Шрифт…", "type", nullptr, A_FONTS);
             sep();
             item("Открыть терминал", "terminal", nullptr, A_TERMINAL);
         }
@@ -622,6 +639,13 @@ public:
         Editor* self = this;
         Point sp = toScreen(x, y);
         showMenu(this, sp.x, sp.y, mi, codepage::ENCODING_COUNT, [self](int id) { self->run(id); });
+    }
+    void fontMenu() {
+        MenuItem mi[MAX_FONT_MENU];
+        int k = fontMenuItems(mi, MAX_FONT_MENU, 1, fontChosen("editor.family", 0), false);
+        Editor* self = this;
+        Point sp = toScreen(menuX, menuY);
+        showMenu(this, sp.x, sp.y, mi, k, [self](int id) { fontChoose("editor.family", fontFromMenu(id, 1)); self->applyAll(); });
     }
     void schemeMenu() {
         static MenuItem mi[16];
@@ -1099,6 +1123,7 @@ public:
         case 's': return shift ? A_SAVEAS : A_SAVE;
         case 'o': return A_OPEN;
         case 'n': return A_NEW;
+        case 'p': return A_PRINT;
         case 'w': return A_CLOSE;
         case 'q': return A_QUIT;
         case 'l': return A_SAVEALL;

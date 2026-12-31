@@ -6,7 +6,7 @@
 
 namespace yvak::desk {
 // Сколько страниц: настройки ставят их в своё перечисление сразу за Оформлением.
-constexpr int EXTRA_PAGES = 12;
+constexpr int EXTRA_PAGES = 17;
 int extraPageCount();
 const char* extraPageTitle(int page);
 const char* extraPageIcon(int page);

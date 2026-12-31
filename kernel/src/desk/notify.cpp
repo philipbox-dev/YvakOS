@@ -1,3 +1,10 @@
+#include "newyear.hpp"
+#include "../drivers/layouts.hpp"
+#include "settings_keys.hpp"
+#include "dnd_time.hpp"
+#include "applist.hpp"
+#include "../vpn/vpn.hpp"
+#include "../drivers/backlight.hpp"
 #include "../ui/locale.hpp"
 // ЫвакОС - уведомления и всплывающие панели трея (громкость, календарь, центр
 
@@ -127,7 +134,7 @@ VolOsd* g_vol = nullptr;
 class LayoutOsd : public Window {
 public:
     u64 until;
-    LayoutOsd() : Window("", 260, 84, WF_POPUP | WF_TOPMOST | WF_NOFOCUS | WF_NOTASKBAR) {
+    LayoutOsd() : Window("", 420, 84, WF_POPUP | WF_TOPMOST | WF_NOFOCUS | WF_NOTASKBAR) {
         until = wm::nowMs() + OSD_MS;
         Rect wa = wm::workArea();
         moveTo(wa.x + (wa.w - frame.w) / 2, wa.y + wa.h * 3 / 4);
@@ -138,8 +145,7 @@ public:
         Rect r(0, 0, frame.w, frame.h);
         p.fillRound(r, (float)radius, t.card);
         p.strokeRound(r, (float)radius, 2, t.ink);
-        bool ru = keyboard::layout() == keyboard::Layout::RU;
-        p.textIn(r, ru ? "Русская" : "English", fonts().title, t.text, AL_CENTER | AL_VCENTER);
+        p.textIn(r.inset(12), keyboard::layout().name, fonts().title, t.text, AL_CENTER | AL_VCENTER);
     }
     void onTimer() override { if (wm::nowMs() > until) destroy(); }
 };
@@ -444,13 +450,13 @@ public:
         for (int i = 0; i < net::ifCount() && ci < 6; ++i) {
             net::Netif* n = net::ifAt(i);
             if (n->kind == 2) continue;
-            const char* ic = n->kind == 1 ? "smartphone" : "ethernet-port";
+            const char* ic = n->kind == 1 || n->kind == net::NIF_BT ? "smartphone" : "ethernet-port";
             Rect card(14, y, frame.w - 28, 80);
             p.fillRound(card, RADIUS_S, n == pr ? t.selected : t.card);
             p.strokeRound(card, RADIUS_S, 2, t.ink);
             p.icon(ic, 24, card.x + 14, card.y + 14, n->link ? t.text : t.textDim);
             char head[96]; int k = 0;
-            const char* kn = n->kind == 1 ? "USB-модем" : "Ethernet";
+            const char* kn = n->kind == net::NIF_BT ? "Bluetooth" : n->kind == 1 ? "USB-модем" : "Ethernet";
             for (const char* c = kn; *c; ++c) head[k++] = *c;
             head[k++] = ' '; head[k++] = '(';
             for (const char* c = n->name; *c; ++c) head[k++] = *c;
@@ -626,42 +632,132 @@ public:
     void norm() { if (m < 1) { m = 12; --y; } if (m > 12) { m = 1; ++y; } }
 };
 
+// Уведомления и быстрые переключатели одним окном (Win+A или колокольчик).
 class NotesFly : public Flyout {
 public:
-    Button* clear;
-    NotesFly() : Flyout("Уведомления", 400, 520) {
-        clear = add(new Button("Очистить", BTN_SECONDARY));
-        clear->r = Rect(frame.w - 130, 14, 110, 34);
+    NotesFly() : Flyout("Уведомления", WIN_W, WIN_H) {
+        int h = imin(WIN_H, wm::workArea().h - 24);
+        if (h < frame.h) frame = panelPopup(WIN_W, h, true);
         NotesFly* self = this;
-        clear->onClick = [self]() { clearNotifications(); self->invalidate(); };
+        clear_ = add(new Button("Очистить", BTN_SECONDARY));
+        clear_->r = Rect(frame.w - 126, listTop() - 44, 110, 34);
+        clear_->onClick = [self]() { clearNotifications(); self->invalidate(); };
+        // Яркость подсветкой, а где её нет (монитор, а не ноутбук) - затемнением картинки.
+        bright_ = add(new Slider(10, 100, backlight::available() ? iclamp(backlight::get(), 10, 100) : 100 - iclamp(cfgInt("display.dim", 0), 0, 90)));
+        bright_->r = Rect(60, slidersTop(), frame.w - 80, 32);
+        bright_->onChange = [self]() {
+            int v = self->bright_->value;
+            if (backlight::available()) { setCfgInt("display.backlight", v); backlight::set(v); }
+            else { setCfgInt("display.dim", 100 - v); applyDisplayPrefs(); }
+        };
+        vol_ = add(new Slider(0, volumeCap(), audio::volume()));
+        vol_->r = Rect(60, slidersTop() + 40, frame.w - 80, 32);
+        vol_->onChange = [self]() { audio::setMuted(false); audio::setVolume(self->vol_->value); saveVolume(); };
+        setTimer(500);
     }
+
+    void onTimer() override { Form::onTimer(); invalidate(Rect(0, 0, frame.w, slidersTop())); }
+
+    void onMouseContent(const MouseEvent& e) override {
+        int h = -1;
+        for (int i = 0; i < TILES; ++i) if (tile(i).contains(e.x, e.y)) h = i;
+        if (h != hover_) { hover_ = h; invalidate(); }
+        if (e.type == MOUSE_WHEEL) { scroll_ = imax(0, scroll_ - e.wheel); invalidate(); return; }
+        if (e.type != MOUSE_DOWN || h < 0) return;
+        if (e.button == BTN_LEFT) press(h);
+        else if (e.button == BTN_RIGHT) { const char* page = info(h).page; destroy(); launch(h == T_VPN ? "vpn" : "settings", h == T_VPN ? nullptr : page); }
+    }
+
     void paintContent(Painter& p) override {
         const Theme& t = theme();
         const Fonts& F = fonts();
-        p.text(20, 18, "Уведомления", F.sub, t.text);
-        p.fill(Rect(0, 62, frame.w, 2), t.ink);
+        for (int i = 0; i < TILES; ++i) {
+            Tile q = info(i);
+            Rect r = tile(i);
+            p.fillRound(r.offset(2, 2), RADIUS_S, t.hardShadow);
+            p.fillRound(r, RADIUS_S, q.on ? t.accent : hover_ == i ? t.hover : t.card);
+            p.strokeRound(r, RADIUS_S, 2, t.ink);
+            Color c = q.on ? t.onAccent : q.can ? t.text : t.textFaint;
+            p.iconCentered(q.icon, 24, Rect(r.x, r.y + 8, r.w, 28), c);
+            p.textIn(Rect(r.x + 4, r.y + 38, r.w - 8, 22), q.name, F.small, c, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
+        }
+        p.iconCentered("sun", 20, Rect(20, slidersTop(), 32, 32), t.text);
+        p.iconCentered(audio::muted() ? "volume-x" : "volume-2", 20, Rect(20, slidersTop() + 40, 32, 32), t.text);
+        int top = listTop();
+        p.text(20, top - 38, "Уведомления", F.sub, t.text);
+        p.fill(Rect(0, top, frame.w, 2), t.ink);
         if (!g_nh) {
-            p.iconCentered("bell", 32, Rect(0, 180, frame.w, 40), t.textFaint);
-            p.textIn(Rect(0, 230, frame.w, 24), "Новых уведомлений нет", F.body, t.textDim, AL_CENTER | AL_VCENTER);
+            p.iconCentered(dndActive() ? "bell-off" : "bell", 32, Rect(0, top + 50, frame.w, 40), t.textFaint);
+            p.textIn(Rect(0, top + 96, frame.w, 24), "Новых уведомлений нет", F.body, t.textDim, AL_CENTER | AL_VCENTER);
             return;
         }
-        int y = 78;
-        for (int i = g_nh - 1; i >= 0 && y < frame.h - 20; --i) {
-            Note& n = g_hist[i];
-            int th = measureWrap(frame.w - 100, n.text, F.small);
-            Rect r(16, y, frame.w - 32, imax(64, th + 40));
-            p.fillRound(r.offset(3, 3), RADIUS_S, t.hardShadow);
-            p.fillRound(r, RADIUS_S, t.card);
-            p.strokeRound(r, RADIUS_S, 2, t.ink);
-            p.fillRound4(Rect(r.x, r.y, 8, r.h), RADIUS_S, 0, 0, RADIUS_S, kindColor(n.kind));
-            p.icon(n.icon[0] ? n.icon : "app-welcome", 24, r.x + 18, r.y + 12);
-            rtc::DateTime d = rtc::localFromEpoch(n.epoch);
-            char tm[8] = { (char)('0' + d.hour / 10), (char)('0' + d.hour % 10), ':', (char)('0' + d.minute / 10), (char)('0' + d.minute % 10), 0 };
-            p.textIn(Rect(r.x + 52, r.y + 8, r.w - 110, 20), n.title, F.bold, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
-            p.textIn(Rect(r.right() - 60, r.y + 8, 50, 20), tm, F.caption, t.textFaint, AL_RIGHT | AL_VCENTER);
-            p.textWrap(Rect(r.x + 52, r.y + 30, r.w - 64, r.h - 34), n.text, F.small, t.textDim);
-            y = r.bottom() + 12;
+        Painter::State st = p.save();
+        p.clipRect(Rect(0, top + 2, frame.w, frame.h - top - 2));
+        scroll_ = iclamp(scroll_, 0, g_nh - 1);
+        int y = top + 14;
+        for (int i = g_nh - 1 - scroll_; i >= 0 && y < frame.h; --i) y = note(p, g_hist[i], y);
+        p.restore(st);
+    }
+
+private:
+    static constexpr int WIN_W = 420, WIN_H = 680, TILES = 6, TILE_H = 66;
+    enum { T_WIFI, T_VPN, T_NIGHT, T_DND, T_LENS, T_CONTRAST };
+    struct Tile { const char* name; const char* icon; bool on; bool can; const char* page; };
+    Button* clear_;
+    Slider *bright_, *vol_;
+    int hover_ = -1, scroll_ = 0;
+
+    int slidersTop() const { return 16 + 2 * (TILE_H + 12) + 4; }
+    int listTop() const { return slidersTop() + 80 + 54; }
+    Rect tile(int i) const {
+        int w = (frame.w - 32 - 2 * 12) / 3;
+        return Rect(16 + (i % 3) * (w + 12), 16 + (i / 3) * (TILE_H + 12), w, TILE_H);
+    }
+    static Tile info(int i) {
+        switch (i) {
+            case T_WIFI: { bool on = net::wifi::available() && net::wifi::radioOn(); return { "Wi-Fi", on ? "wifi" : "wifi-off", on, net::wifi::available(), "network" }; }
+            case T_VPN: return { "VPN", "globe-lock", vpn::enabled(), vpn::subCount() > 0, nullptr };
+            case T_NIGHT: return { "Ночной свет", "moon", cfgInt("display.night", 0) != 0, true, "display" };
+            case T_DND: return { "Не беспокоить", "bell-off", dndActive(), true, "access" };
+            case T_LENS: return { "Лупа", "zoom-in", magnifierOn(), true, "access" };
+            default: return { "Контраст", "eye", highContrast(), true, "access" };
         }
+    }
+    void press(int i) {
+        Tile q = info(i);
+        if (!q.can) {
+            if (i == T_VPN) { destroy(); launch("vpn"); }
+            return;
+        }
+        switch (i) {
+            case T_WIFI: net::wifi::setRadio(!q.on); break;
+            case T_VPN: vpn::setEnabled(!q.on); break;
+            case T_NIGHT: setCfgInt("display.night", !q.on); applyDisplayPrefs(); break;
+            // Включено часами или полным экраном: выключать надо их, а не ручной режим.
+            case T_DND:
+                if (q.on && !cfgInt("notify.dnd", 0)) { destroy(); launch("settings", q.page); return; }
+                setCfgInt("notify.dnd", !q.on); taskbarChanged(); break;
+            case T_LENS: magnifierSet(!q.on); break;
+            default: setCfgInt("a11y.contrast", !q.on); applyContrast(); break;
+        }
+        invalidate();
+    }
+    int note(Painter& p, const Note& n, int y) {
+        const Theme& t = theme();
+        const Fonts& F = fonts();
+        int th = measureWrap(frame.w - 100, n.text, F.small);
+        Rect r(16, y, frame.w - 32, imax(64, th + 40));
+        p.fillRound(r.offset(3, 3), RADIUS_S, t.hardShadow);
+        p.fillRound(r, RADIUS_S, t.card);
+        p.strokeRound(r, RADIUS_S, 2, t.ink);
+        p.fillRound4(Rect(r.x, r.y, 8, r.h), RADIUS_S, 0, 0, RADIUS_S, kindColor(n.kind));
+        p.icon(n.icon[0] ? n.icon : "app-welcome", 24, r.x + 18, r.y + 12);
+        rtc::DateTime d = rtc::localFromEpoch(n.epoch);
+        char tm[8] = { (char)('0' + d.hour / 10), (char)('0' + d.hour % 10), ':', (char)('0' + d.minute / 10), (char)('0' + d.minute % 10), 0 };
+        p.textIn(Rect(r.x + 52, r.y + 8, r.w - 110, 20), n.title, F.bold, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+        p.textIn(Rect(r.right() - 60, r.y + 8, 50, 20), tm, F.caption, t.textFaint, AL_RIGHT | AL_VCENTER);
+        p.textWrap(Rect(r.x + 52, r.y + 30, r.w - 64, r.h - 34), n.text, F.small, t.textDim);
+        return r.bottom() + 12;
     }
 };
 
@@ -691,6 +787,28 @@ void notifyQuiet(const char* title, const char* text, const char* icon) {
     g_quietNote = false;
 }
 
+static bool g_urgent = false;
+void notifyUrgent(const char* title, const char* text, const char* icon, int kind) {
+    g_urgent = true;
+    notify(title, text, icon, kind);
+    g_urgent = false;
+}
+
+// Программа на весь экран: видео, игра, показ. Обычное развёрнутое окно панель не закрывает.
+static bool fullScreenNow() {
+    const Window* w = wm::active();
+    if (!w || w->dead || w->minimized || (w->flags & (WF_DESKTOP | WF_SHELL | WF_POPUP))) return false;
+    return w->frame == wm::outputArea(w->frame.x + w->frame.w / 2, w->frame.y + w->frame.h / 2);
+}
+bool dndActive() {
+    if (newyearScreen()) return true;
+    if (cfgInt("notify.dnd", 0)) return true;
+    if (cfgInt("notify.dndFull", 1) && fullScreenNow()) return true;
+    if (!cfgInt("notify.dndTime", 0)) return false;
+    rtc::DateTime d = rtc::local();
+    return dnd::quietAt(d.hour * 60 + d.minute, iclamp(cfgInt("notify.dndFrom", 22), 0, 23), iclamp(cfgInt("notify.dndTo", 8), 0, 23));
+}
+
 static const char* g_nextButton = nullptr;
 static Fn<void()> g_nextAction;
 
@@ -717,7 +835,7 @@ void notify(const char* title, const char* text, const char* icon, int kind) {
     if (g_nh == HIST) { for (int i = 1; i < HIST; ++i) g_hist[i - 1] = g_hist[i]; --g_nh; }
     g_hist[g_nh++] = n;
 
-    if (!cfgInt("notify.popup", 1)) { taskbarChanged(); return; }
+    if (!cfgInt("notify.popup", 1) || (dndActive() && !g_urgent)) { g_noteSound = -1; taskbarChanged(); return; }
     int slot = -1;
     for (int i = 0; i < 4; ++i) if (!alive(g_toasts[i])) { slot = i; break; }
     if (slot < 0) { g_toasts[0]->destroy(); for (int i = 1; i < 4; ++i) g_toasts[i - 1] = g_toasts[i]; slot = 3; }
@@ -759,8 +877,9 @@ void quickNotifications() { toggleFly<NotesFly>(2); }
 
 void notifyTick() {
     layoutToasts();
+    layoutPerWindowTick();
     static int last = -1;
-    int cur = (int)keyboard::layout();
+    int cur = keyboard::layoutIndex();
     if (last >= 0 && cur != last && cfgInt("osd.layout", 1)) {
         if (alive(g_layoutOsd)) { g_layoutOsd->until = wm::nowMs() + OSD_MS; g_layoutOsd->invalidate(); }
         else { g_layoutOsd = new LayoutOsd(); wm::add(g_layoutOsd, false); }

@@ -27,6 +27,7 @@ fs::Node* appDataDir(const char* app);
 char* readAll(fs::Node* f, int* lenOut);
 bool  writeAll(fs::Node* dir, const char* name, const char* data, int len);
 
+// В Корзину (fileundo.cpp), запоминая прежнее место. false - не вышло, файл на месте.
 bool moveToTrash(fs::Node* n);
 
 // Заполненность диска для того, что рисуется каждый кадр (виджеты, строка Файлов): прошлое

@@ -78,12 +78,14 @@ void clockPaint(Painter& p, Rect r, void*) {
 }
 
 // --- Aurora: приборы процессора и памяти ---------------------------------------
-struct Gauges { float cpu, ram; };
+struct Gauges { float cpu, ram; bool shown; };
 
 void gaugesTick(void* st) {
     Gauges& g = *(Gauges*)st;
     u64 total = meminfo::total();
-    float cpu = (float)hw::loadNow(), ram = total ? (float)(meminfo::used() * 100 / total) : 0;
+    float cpu = (float)hw::loadNow(), ram = total ? (float)(meminfo::used() * 1000 / total) / 10 : 0;
+    // Память сразу настоящая: с нуля прибор первые секунды показывал бы неправду.
+    if (!g.shown) { g.shown = true; g.ram = ram; }
     // Стрелка тяжёлая: догоняет значение за секунду, а не прыгает.
     g.cpu += (cpu - g.cpu) * 0.22f;
     g.ram += (ram - g.ram) * 0.22f;
@@ -106,8 +108,13 @@ void gauge(Painter& p, float cx, float cy, float R, float pct, const char* name)
     disc(p, cx, cy, f * 0.16f, rgb(0xE8EFF3), rgb(0x6F818D));
     char s[8]; numToText((int)(pct + 0.5f), s);
     int k = (int)strlen(s); s[k++] = '%'; s[k] = 0;
-    p.textIn(Rect((int)(cx - f), (int)(cy + f * 0.3f), (int)(f * 2), (int)(f * 0.34f)), s, font(iclamp((int)(f * 0.27f), 11, 28), 700), rgb(0xEFFBFF), AL_CENTER | AL_VCENTER);
-    p.textIn(Rect((int)(cx - f), (int)(cy + f * 0.62f), (int)(f * 2), 16), name, fonts().caption, rgba(0xBFE9FA, 220), AL_CENTER | AL_VCENTER);
+    // Обе строки стоят выше нижнего блика стекла (dome): на малом приборе подпись на него налезала.
+    auto line = [&](float at, const char* text, const Face* face, Color c) {
+        constexpr int H = 30;
+        p.textIn(Rect((int)(cx - f), (int)(cy + f * at) - H / 2, (int)(f * 2), H), text, face, c, AL_CENTER | AL_VCENTER);
+    };
+    line(0.33f, s, font(iclamp((int)(f * 0.27f), 11, 28), 700), rgb(0xEFFBFF));
+    line(0.6f, name, font(iclamp((int)(f * 0.21f), 9, 14), 500), rgba(0xBFE9FA, 220));
     dome(p, cx, cy, f);
 }
 

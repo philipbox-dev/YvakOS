@@ -160,6 +160,10 @@ inline bool needsGsp(yvak::u16 chipset) { return chipset >= FIRST_GSP_CHIPSET; }
 // Остальным картам незачем читать с флешки 70 МБ прошивки: на M6400 (G92, USB 2.0)
 // это держало загрузку до сторожа.
 constexpr yvak::u16 FIRST_ADA_CHIPSET = 0x190, LAST_ADA_CHIPSET = 0x19F;
+// Поколение по номеру PCI: видно, даже когда карта спит и регистры молчат (ноутбуки с двумя
+// видеокартами). Ada, то есть RTX 40, занимает 26xx-28xx.
+inline bool adaDevice(yvak::u16 device) { return device >= 0x2600 && device <= 0x28FF; }
+
 inline bool driverSupports(yvak::u16 chipset) { return chipset >= FIRST_ADA_CHIPSET && chipset <= LAST_ADA_CHIPSET; }
 
 // Заголовок образа VBIOS: сигнатура 55 AA, по смещению 0x18 ссылка на структуру

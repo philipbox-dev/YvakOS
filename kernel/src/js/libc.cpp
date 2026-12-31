@@ -299,11 +299,12 @@ struct tm_ { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_
 static const i64 UNIX_2000 = 946684800;
 
 static u64 g_bootUnix = 0, g_bootTicks = 0;
+static i64 g_bootShift = 0;
 static i64 unixNowUs() {
     u64 hz = pit::hz() ? pit::hz() : 1000;
-    if (!g_bootUnix) { g_bootUnix = (u64)(rtc::epoch() + UNIX_2000); g_bootTicks = pit::ticks(); }
+    if (!g_bootUnix) { g_bootUnix = (u64)(rtc::epoch() + UNIX_2000); g_bootTicks = pit::ticks(); g_bootShift = rtc::shiftMs(); }
     u64 dt = pit::ticks() - g_bootTicks;
-    return (i64)g_bootUnix * 1000000 + (i64)(dt * 1000000 / hz);
+    return (i64)g_bootUnix * 1000000 + (i64)(dt * 1000000 / hz) + (rtc::shiftMs() - g_bootShift) * 1000;
 }
 
 long time(long* t) { long v = (long)(unixNowUs() / 1000000); if (t) *t = v; return v; }

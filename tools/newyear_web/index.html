@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090c16">
+<title>ЫвакОС • Новый год 2027</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffce68;--muted:#b3b6c4}
+body{margin:0;color:#fffbef;background:#090c16 radial-gradient(ellipse at 22% 43%,#31191b,transparent 58%);font:16px/1.45 system-ui,sans-serif}
+main{width:min(1200px,93%);min-height:100vh;min-height:100dvh;margin:auto;display:grid;align-content:center;grid-template-columns:1.55fr 1fr;gap:clamp(24px,4vw,70px);padding:30px 0}
+#stage{align-self:center;aspect-ratio:16/9;overflow:hidden;border-radius:20px;box-shadow:0 12px 64px #0006,0 0 0 1px #ffffff20;background:#070910}
+canvas{display:block;width:100%;height:100%}
+h1{font-size:clamp(24px,2.4vw,36px);letter-spacing:-.04em;margin:8px 0 0}
+#clock{display:block;font-size:clamp(46px,5.5vw,82px);font-weight:750;line-height:1.2;letter-spacing:-.055em;font-variant-numeric:tabular-nums}
+small{font-size:13px;font-weight:650;letter-spacing:.11em;text-transform:uppercase;color:var(--gold)}
+button{cursor:pointer;background:#ffffff0b;border:1px solid #ffffff24;border-radius:12px;padding:12px 6px;font:inherit;font-weight:650;color:inherit;touch-action:manipulation}
+button:hover{filter:brightness(1.16);border-color:#ffffff6b}
+button:active{transform:translateY(1px)}
+button:disabled{opacity:.5}
+#arm{width:100%;background:var(--gold);color:#251403;font-size:18px;padding:15px;margin-top:20px}
+#trials{display:flex;gap:8px;margin:9px 0 14px}
+#trials button{flex:1;font-size:14px}
+label{display:flex;align-items:center;gap:10px;padding:6px 0}
+input{width:20px;height:20px;accent-color:var(--gold);margin:0}
+p{margin:14px 0 0;color:var(--muted);font-size:14px}
+#note{color:var(--gold)}
+#wait{text-align:center;padding:0 16px}
+#cancel{margin-top:24px;padding:12px 20px}
+#wait strong{display:block;font-size:clamp(40px,10vw,128px);font-variant-numeric:tabular-nums;letter-spacing:-.05em}
+#exit{position:fixed;right:max(16px,env(safe-area-inset-right));top:max(16px,env(safe-area-inset-top));padding:10px 20px;background:#090c16e6}
+body.active{overflow:hidden}
+.active main{padding:0;display:block}
+.active section{display:none}
+.active #stage{position:fixed;inset:0;width:100%;height:100%;align-self:stretch;aspect-ratio:auto;border-radius:0;display:grid;place-items:center;touch-action:none}
+.active canvas{position:absolute;inset:0}
+[hidden]{display:none!important}
+@media(max-width:850px) and (orientation:portrait){
+ main{width:min(92%,520px);display:flex;flex-direction:column;justify-content:center;gap:22px;padding:24px 0}
+ #stage{width:100%}
+ #clock{font-size:55px}
+ #arm{margin-top:12px}
+}
+@media(orientation:landscape) and (max-height:520px){
+ main{grid-template-columns:1fr 1fr;padding:12px 0;gap:20px}
+ #clock{font-size:38px}h1{font-size:20px;margin-top:0}
+ #arm,#trials button{padding:9px 3px;font-size:14px}
+ #arm,p{margin-top:7px}label,p{font-size:13px;padding:2px 0}
+}
+</style>
+<main>
+ <div id="stage">
+  <canvas aria-label="Новогоднее шоу ЫвакОС и Ывак Inc."></canvas>
+  <div id="wait" hidden>
+   <small>До старта в 23:40 МСК</small>
+   <strong></strong>
+   <p>Оставьте вкладку открытой. Нажмите дважды для выхода.</p>
+   <p id="awake"></p>
+   <button id="cancel">Отменить таймер</button>
+  </div>
+  <button id="exit" hidden>Выйти</button>
+ </div>
+ <section>
+  <small>31 декабря · Москва · UTC+3</small>
+  <h1>До Нового года</h1>
+  <time id="clock">00:00:00</time>
+  <button id="arm" disabled>Загрузка…</button>
+  <p>Проверить заранее</p>
+  <div id="trials">
+   <button data-mode="final" disabled>Финал 12 с</button>
+   <button data-mode="minute" disabled>Минута</button>
+   <button data-mode="fast" disabled>Всё за 2 мин</button>
+  </div>
+  <label><input id="sound" type="checkbox">Музыка на этом устройстве</label>
+  <label><input id="side" type="checkbox">Второй экран с часами</label>
+  <p>Для выхода нажмите Esc или дважды коснитесь экрана. В шоу есть яркие вспышки.</p>
+  <p id="note" role="status"></p>
+ </section>
+</main>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const canvas = $('canvas'), ctx = canvas.getContext('2d', {alpha:false});
+const midnight = Date.parse('2027-01-01T00:00:00+03:00');
+const wallTime = () => (Date.now() - midnight) / 1000;
+const clock = seconds => {
+    const s = Math.max(0, Math.ceil(seconds));
+    return [Math.floor(s/3600), Math.floor(s/60)%60, s%60].map(n => String(n).padStart(2,'0')).join(':');
+};
+function bytes(base64) {
+    const str = atob(base64), data = new Uint8Array(str.length);
+    for (let i=0; i<data.length; ++i) data[i] = str.charCodeAt(i);
+    return data;
+}
+
+let engine, size, frame, mode = '', origin, frozen, wake, audio, track, source, hit;
+let budget = 1280*720, slow = 0, lastPaint = -Infinity, lastTick = -Infinity;
+const stage = $('#stage');
+const sound = $('#sound');
+sound.checked = matchMedia('(pointer:fine)').matches;
+function resize() {
+    frame = null;
+}
+function setup() {
+    const ratio = Math.min(2, devicePixelRatio, Math.sqrt((mode ? budget : 360000) / (stage.clientWidth * stage.clientHeight)));
+    const w = canvas.width = Math.max(4, Math.floor(stage.clientWidth * ratio / 2) * 2);
+    const h = canvas.height = Math.max(4, Math.floor(stage.clientHeight * ratio / 2) * 2);
+    const ptr = engine.setup(w, h, +$('#side').checked, budget < 300000 ? 1 : 2, size);
+    if (!ptr) throw Error('Не удалось подготовить экран');
+    frame = new ImageData(new Uint8ClampedArray(engine.memory.buffer, ptr, w*h*4), w, h);
+}
+function stopAudio() {
+    if (source) { source.stop(); source.disconnect(); source = null; }
+}
+async function prepareAudio() {
+    if (!sound.checked) return;
+    try {
+        audio ??= new AudioContext();
+        await audio.resume();
+        if (track) return;
+        track = await audio.decodeAudioData(bytes('@MUSIC@').buffer);
+        const pcm = track.getChannelData(0), rate = track.sampleRate;
+        hit = 34.51525;
+        for (let i=Math.floor(34.3*rate); i<35*rate; ++i) {
+            if (Math.abs(pcm[i]) > 9000/32768) { hit = i/rate; break; }
+        }
+    } catch {
+        $('#note').textContent = 'Браузер не включил звук. Запустите пробу ещё раз.';
+        sound.checked = false;
+    }
+}
+function music(t) {
+    if (!sound.checked || !track || source || t < -55 || audio.state !== 'running') return;
+    const pos = t + hit + (audio.outputLatency || 0);
+    if (pos >= track.duration) return;
+    source = audio.createBufferSource();
+    source.buffer = track;
+    source.connect(audio.destination);
+    source.start(audio.currentTime + Math.max(0,-pos), Math.max(0,pos));
+}
+async function stayAwake() {
+    if (!mode || document.hidden || wake) return;
+    try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (!mode) { lock.release(); return; }
+        wake = lock;
+        $('#awake').textContent = 'Экран останется включённым.';
+        lock.onrelease = () => { if (wake === lock) { wake = null; warnSleep(); } };
+    } catch { warnSleep(); }
+}
+function warnSleep() {
+    $('#awake').textContent = 'Отключите автоблокировку в настройках устройства.';
+}
+function start(choice) {
+    if (mode) return;
+    mode = choice;
+    origin = performance.now();
+    frozen = null;
+    tapped = -Infinity;
+    document.body.classList.add('active');
+    $('#note').textContent = '';
+    if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
+    stayAwake();
+    prepareAudio();
+    resize();
+    update();
+}
+function stop() {
+    if (!mode) return;
+    mode = '';
+    stopAudio();
+    if (wake) { wake.release(); wake = null; }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    document.body.classList.remove('active');
+    $('#wait').hidden = $('#exit').hidden = true;
+    canvas.hidden = false;
+    resize();
+    lastTick = -Infinity;
+}
+let hideExit, tapped = -Infinity;
+stage.addEventListener('pointerup', e => {
+    if (!mode || e.target.closest('button')) return;
+    const now = performance.now();
+    if (now - tapped < 400) { stop(); tapped = -Infinity; return; }
+    tapped = now;
+    $('#exit').hidden = false;
+    clearTimeout(hideExit);
+    hideExit = setTimeout(() => $('#exit').hidden = true, 2500);
+});
+$('#exit').onclick = $('#cancel').onclick = stop;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') stop(); });
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) stop(); });
+document.addEventListener('visibilitychange', () => {
+    if (!mode || document.hidden) return;
+    stayAwake();
+    if (mode === 'live') frozen = null;
+    stopAudio();
+    if (audio && sound.checked) audio.resume().catch(() => {});
+});
+addEventListener('resize',resize);
+new ResizeObserver(resize).observe(stage);
+$('#side').onchange = () => {
+    if ($('#side').checked) sound.checked = false;
+    resize();
+};
+
+function update() {
+    const now = performance.now(), elapsed = (now-origin)/1000;
+    let t = wallTime();
+    if (!mode) {
+        if (now-lastTick > 200) {
+            $('h1').textContent = t < 0 ? 'До Нового года' : 'С Новым годом!';
+            $('#clock').textContent = clock(-t);
+            $('#arm').textContent = t < -1200 ? 'Ждать 23:40 и начать' : 'Начать сейчас';
+            lastTick = now;
+        }
+        if (frame && now-lastPaint < 65) return;
+        t = 3 + now/1000 % 36;
+    } else {
+        if (mode === 'live') {
+            if (frozen === null && t < -1200) {
+                canvas.hidden = true;
+                $('#wait').hidden = false;
+                $('#wait strong').textContent = clock(-1200-t);
+                return;
+            }
+            if (frozen === null && t >= -60) frozen = now - t*1000;
+            if (frozen !== null) t = (now-frozen)/1000;
+        } else if (mode === 'fast') t = engine.fast(elapsed);
+        else t = elapsed - ({final:12,minute:60,replay:0})[mode];
+        if (t >= 3600) { stop(); return; }
+        canvas.hidden = false;
+        $('#wait').hidden = true;
+        music(t);
+    }
+    if (!frame && (!stage.clientWidth || !stage.clientHeight)) return;
+    if (!frame) setup();
+    lastPaint = now;
+    engine.draw(t);
+    ctx.putImageData(frame,0,0);
+    if (mode && budget > 140000 && (t < -6 || t > 5)) {
+        slow = performance.now()-now > 30 ? slow+1 : Math.max(0,slow-1);
+        if (slow >= 6) { budget = Math.floor(budget*.65); slow = 0; resize(); }
+    }
+}
+function loop() {
+    update();
+    requestAnimationFrame(loop);
+}
+async function init() {
+    engine = (await WebAssembly.instantiate(bytes('@WASM@'))).instance.exports;
+    const data = bytes('@ASSETS@');
+    size = data.length;
+    const ptr = engine.buffer(size);
+    if (!ptr) throw Error('Не удалось загрузить ресурсы');
+    new Uint8Array(engine.memory.buffer,ptr,size).set(data);
+    $('#arm').onclick = () => start(wallTime() >= 3600 ? 'replay' : 'live');
+    for (const button of document.querySelectorAll('[data-mode]')) button.onclick = () => start(button.dataset.mode);
+    loop();
+    for (const button of document.querySelectorAll('button')) button.disabled = false;
+}
+init().catch(e => $('#note').textContent = 'Ошибка запуска. ' + e.message);
+</script>
+</html>

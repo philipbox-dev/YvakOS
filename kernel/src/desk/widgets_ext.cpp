@@ -2,8 +2,10 @@
 // отрывной календарь, помидор, Луна, поговорка, Жизнь и обратный отсчёт.
 #include "applist.hpp"
 #include "fileutil.hpp"
+#include "now_playing.hpp"
 #include "player.hpp"
 #include "widgets_ext.hpp"
+#include "weather.hpp"
 #include "edition.hpp"
 #include "custom_widget.hpp"
 #include "../drivers/hwinfo.hpp"
@@ -454,14 +456,17 @@ void mediaPaint(Painter& p, Rect r, void*) {
     const Theme& t = theme();
     const Fonts& F = fonts();
     bool act = player::active();
-    fs::Node* cur = player::current();
+    const NowPlaying& now = nowPlaying();
     Rect art(r.x + r.w / 2 - 56, r.y + 28, 112, 112);
     p.fillRound(art.offset(5, 5), RADIUS, t.hardShadow);
-    p.fillRound(art, RADIUS, act ? t.accent : t.hover);
+    if (now.art.px) p.blitScaledRound(now.art, art, RADIUS);
+    else {
+        p.fillRound(art, RADIUS, act ? t.accent : t.hover);
+        p.iconCentered("disc-3", 64, art, act ? t.onAccent : t.textDim);
+    }
     p.strokeRound(art, RADIUS, 2, t.ink);
-    p.iconCentered("disc-3", 64, art, act ? t.onAccent : t.textDim);
-    p.textIn(Rect(r.x + 16, r.y + 152, r.w - 32, 24), act && cur ? cur->name : "Ничего не играет", F.bodySemi, t.text, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
-    p.textIn(Rect(r.x + 16, r.y + 176, r.w - 32, 20), act ? player::format() : "Открой файл в Audias", F.caption, t.textDim, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
+    p.textIn(Rect(r.x + 16, r.y + 152, r.w - 32, 24), act && now.title[0] ? now.title : "Ничего не играет", F.bodySemi, t.text, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
+    p.textIn(Rect(r.x + 16, r.y + 176, r.w - 32, 20), act ? now.artist[0] ? now.artist : player::format() : "Открой файл в Audias", F.caption, t.textDim, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
     u64 dur = player::durMs();
     Rect bar(r.x + 24, r.bottom() - 80, r.w - 48, 8);
     p.fillRound(bar, 4, t.hover);
@@ -481,7 +486,7 @@ bool mediaClick(Rect r, int x, int y, void*) {
     for (int i = 0; i < 3; ++i) {
         if (!mediaBtn(r, i).contains(x, y)) continue;
         if (i == 1 && player::active()) player::pause(!player::paused());
-        else launch("audias");
+        else if (i == 1 || !player::step(i - 1)) launch("audias");
         return true;
     }
     return false;
@@ -674,6 +679,7 @@ const ExtWidget TABLE[] = {
     { { 116, "Луна", "moon", 210, 240 }, "Фаза Луны сегодня", 600000, false, 0, nullptr, nullptr, moonPaint, nullptr },
     { { 117, "Поговорка", "sticky-note", 300, 140 }, "Каждый день новая", 3600000, false, sizeof(int), nullptr, nullptr, sayPaint, sayClick },
     { { 118, "Жизнь", "hash", 300, 240 }, "Клеточный автомат на столе", 300, false, sizeof(Life), lifeInit, lifeTick, lifePaint, lifeClick },
+    { { 131, "Погода", "cloud-sun", 300, 190 }, "Сейчас и на четыре дня", 30000, false, 0, nullptr, weatherWidgetTick, weatherPaint, weatherClick },
     { { 119, "До Нового года", "star", 220, 170 }, "Сколько дней осталось", 3600000, false, 0, nullptr, nullptr, countPaint, nullptr },
 };
 constexpr int COUNT = sizeof(TABLE) / sizeof(TABLE[0]);

@@ -313,7 +313,7 @@ Session* open(int sock, const char* host, char* err, int errCap, bool* retry) {
     br_ssl_engine_inject_entropy(&s->cc.eng, seed, sizeof seed);
     for (int i = 0; i < 32; ++i) g_pool[i] ^= (u8)(t >> ((i % 8) * 8)) + (u8)i;
 
-    rtc::DateTime now = rtc::now();
+    rtc::DateTime now = rtc::fromEpoch(rtc::epoch());   // с поправкой из сети, а не прямо с платы
     u32 days = daysFromCivil(now.year, now.month, now.day);
     u32 secs = (u32)now.hour * 3600 + (u32)now.minute * 60 + (u32)now.second;
     br_x509_minimal_set_time(&s->xc, days, secs);

@@ -70,6 +70,11 @@ public:
 
     void press() {
         if (st.phase == up::P_READY) { desk::reboot(); return; }
+        if (st.phase == up::P_FOUND && !st.trusted) {
+            messageBox(this, "Образ без подписи", "Его собрали не в Ывак Inc. или изменили по дороге. Ставьте, только если знаете, откуда он.", "Поставить|Отмена", DLG_WARN,
+                       [](int b) { if (b == 0) up::install(); });
+            return;
+        }
         if (st.phase == up::P_FOUND && st.otherEdition) {
             messageBox(this, "Это другая сборка", "Вид системы и набор программ станут как в ней. Ваши файлы останутся.", "Поставить|Отмена", DLG_QUESTION,
                        [](int b) { if (b == 0) up::install(); });

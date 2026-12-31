@@ -3,6 +3,7 @@
 // у sing-box (clash_api), какой сервер сейчас и какие задержки.
 #include "vpn.hpp"
 #include "clash_json.hpp"
+#include "../net/tls.hpp"
 #include "singbox_conf.hpp"
 #include "userinfo.hpp"
 #include "../drivers/rtc.hpp"
@@ -340,12 +341,23 @@ bool findBinary(char* root, int rootCap, char* path, int pathCap) {
     return false;
 }
 
+// Новый при каждом включении компьютера.
+const char* apiSecret() {
+    static char s[33] = "";
+    if (s[0]) return s;
+    u8 r[16];
+    net::tls::randomBytes(r, sizeof r);
+    for (int i = 0; i < 32; ++i) s[i] = "0123456789abcdef"[r[i / 2] >> (i & 1 ? 0 : 4) & 15];
+    return s;
+}
+
 bool writeConfig() {
     char* conf = static_cast<char*>(heap::kmalloc(CONF_CAP));
     if (!conf) return false;
     ConfOptions o;
     o.redirectPort = REDIRECT_PORT;
     o.apiPort = API_PORT;
+    o.secret = apiSecret();
     char sel[STR];
     char cache[64];
     join(cache, sizeof cache, INNER, "/cache.db");
@@ -372,6 +384,11 @@ bool apiGet(const char* path, net::http::Response& r, const char* method = "GET"
     o.postData = body;
     o.postType = "application/json";
     o.maxRedirects = 0;
+    o.quiet = true;                 // своя служба на этом же компьютере, четыре раза в секунду
+    char auth[80];
+    join(auth, sizeof auth, "Authorization: Bearer ", apiSecret());
+    join(auth + strlen(auth), (int)(sizeof auth - strlen(auth)), "\r\n", "");
+    o.headers = auth;
     r = net::http::Response{};
     return net::http::get(url, r, o) && r.status >= 200 && r.status < 300;
 }

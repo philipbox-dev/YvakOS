@@ -133,8 +133,8 @@ struct Docx {
                 else if (!inPPr && x.is("u")) { if (x.on()) run.flags |= F_UNDER; }
                 else if (!inPPr && (x.is("strike") || x.is("dstrike"))) { if (x.on()) run.flags |= F_STRIKE; }
                 else if (!inPPr && x.is("sz")) { int s = x.attrInt("val", 0); if (s) run.size = ptSize(s); }
-                else if (!inPPr && x.is("color")) { if (x.attr("val", v, sizeof(v)) && strcmp(v, "auto")) run.color = nearColor(hexColor(v)); }
-                else if (!inPPr && x.is("rFonts")) { x.attr("ascii", v, sizeof(v)); if (!strncmp(v, "Courier", 7) || !strncmp(v, "Consolas", 8) || strHas(v, "Mono")) run.flags |= F_MONO; }
+                else if (!inPPr && x.is("color")) { if (x.attr("val", v, sizeof(v)) && strcmp(v, "auto")) run.color = (u8)((run.color & ~7) | nearColor(hexColor(v))); }
+                else if (!inPPr && x.is("rFonts")) { v[0] = 0; x.attr("ascii", v, sizeof(v)); run.color = (u8)((run.color & 7) | fontBits(v)); if (!strncmp(v, "Courier", 7) || !strncmp(v, "Consolas", 8) || strHas(v, "Mono")) run.flags |= F_MONO; }
                 else if (x.is("tab") && inP && !inPPr) { o->f = run; o->put("\t"); }
                 else if ((x.is("br") || x.is("cr")) && inP) { o->f = run; o->nl(); }
                 else if (x.is("noBreakHyphen")) { o->f = run; o->put("-"); }

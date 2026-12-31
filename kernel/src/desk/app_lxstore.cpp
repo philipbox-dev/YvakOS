@@ -85,7 +85,8 @@ public:
         const Theme& t = theme();
         const Fonts& F = fonts();
         const store::App& a = shown[i];
-        Color main = sel ? t.selText : t.text, dim = sel ? t.selText : t.textDim;
+        Color main = t.text, dim = t.textDim;
+        if (sel) p.fillRound(r.inset(4), RADIUS_S, t.selected);
         char ic[32] = "lx-";
         int k = 3;
         for (const char* c = a.id; *c && k < 31; ++c) ic[k++] = *c;

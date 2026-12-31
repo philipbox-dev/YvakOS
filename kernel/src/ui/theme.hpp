@@ -162,6 +162,9 @@ const char* accentName(int i);
 Color accentColor(int i);
 
 void setTheme(bool dark, int accent);
+// Чёрный с белым вместо цветов темы, толстые рамки. Тема при этом не меняется.
+void setHighContrast(bool on);
+bool highContrast();
 bool themeDark();
 int  themeAccent();
 
@@ -196,6 +199,8 @@ struct Fonts {
 };
 const Fonts& fonts();
 void fontsSetup();
+// Шрифт надписей системы, выбранный человеком (семейство vecface.hpp), 0 - из темы.
+void setUiFont(int family);
 
 // Скругления и заголовок меняются вместе с темой, поэтому это не константы.
 extern int RADIUS;

@@ -12,6 +12,7 @@ struct Status {
     char edition[16] = {};
     u64 build = 0, need = 0;                 // need - сколько качать
     bool fromFile = false, otherEdition = false;
+    bool trusted = false;                    // подписано Ывак Inc.
     const char* stage = "";
     u64 done = 0, total = 0;
     char error[160] = {};

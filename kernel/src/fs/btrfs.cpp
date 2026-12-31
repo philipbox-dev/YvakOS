@@ -180,7 +180,7 @@ public:
     bool inode(u64 tree, u64 ino, Ino& o) {
         u8 b[160]; u32 n;
         if (!find(tree, Key{ ino, K_INODE, 0 }, b, sizeof(b), n) || n < 160) return false;
-        o.size = le64(b + 16); o.mode = le32(b + 52); o.mtime = (u32)le64(b + 136);
+        o.size = le64(b + 16); o.mode = le32(b + 52); o.mtime = fromUnix((i64)le64(b + 136));
         return true;
     }
 

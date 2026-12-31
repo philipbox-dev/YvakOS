@@ -16,6 +16,16 @@ struct DiskInfo {
 std::vector<DiskInfo> disks();
 void addFileDisk(std::vector<DiskInfo>& v);
 
+// Всё, что нужно сделать с диском, одним вызовом: им пользуются и окно, и строка.
+struct Order {
+    std::string image, disk;
+    bool update = false;
+    bool unsignedOk = false;           // образ без подписи Ывак Inc. человек выбрал сам
+    std::string setup;                 // готовый текст ustanovka.txt
+    std::string linux, linuxVersion = "1";     // путь к слою, пусто - не класть
+};
+void carryOut(const Order& o, const Progress& progress);
+
 // Открыть для записи: тома закрываются, чужих записей в это время нет.
 std::unique_ptr<Target> openDisk(const std::string& id);
 // Только посмотреть разметку. nullptr - прав нет.

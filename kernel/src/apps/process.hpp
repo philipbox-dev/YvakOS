@@ -10,13 +10,14 @@ constexpr int CH = 400;
 constexpr int MAX_CW = 3840, MAX_CH = 2160;
 constexpr int MAX = 32;
 
-// Холст одним куском: размеры рядом с точками, поэтому окно, читая его с другого ядра,
-// никогда не видит новые размеры со старыми точками. Старый холст освобождается при
-// следующей смене размера, к тому времени окно его давно дорисовало.
+// Холст одним куском: размеры рядом с точками, поэтому окно никогда не видит новые
+// размеры со старыми точками.
 struct Canvas { int w, h; yvak::u32 px[1]; };
 constexpr int EV_RESIZE = 5;    // окно поменяло размер: x, y - новые ширина и высота
 constexpr int EV_KEYUP = 6;     // клавишу отпустили (code - тот же, что был при нажатии)
 constexpr int EV_WHEEL = 7;     // колесо: x - шаги, плюс от себя
+constexpr int EV_MOVE = 8;      // мышь захвачена: x, y - сдвиг
+constexpr int EV_UNLOCK = 9;    // захват мыши снят
 
 struct Event { int type; yvak::u32 code; int x; int y; };
 
@@ -25,6 +26,22 @@ void init();
 int  launch(const char* name, const yvak::u8* data, yvak::u64 size, bool takeData = false);
 void onExit(yvak::interrupts::Registers* r);
 void onFault(yvak::interrupts::Registers* r);
+// Тик таймера: программу останавливают, а её поток считает в кольце 3 на другом ядре -
+// здесь он оттуда и уходит.
+void onTick(yvak::interrupts::Registers* r);
+
+// Потоки-помощники программы: считают на свободных ядрах в её памяти. Окно, файлы и
+// события остаются за главным потоком, поэтому вызовов у помощника всего несколько.
+constexpr int MAX_HELPERS = 15;
+bool isHelper();
+int  startHelper(yvak::u64 ip, yvak::u64 arg);          // номер или -1
+void waitOn(yvak::interrupts::Registers* r, const yvak::u32* p, yvak::u32 value, yvak::u32 ms);
+int  wakeOn(const yvak::u32* p, int n);
+
+// Захват мыши: программа просит, окно выполняет и сообщает, если захват сняли.
+void wantMouse(bool on);
+bool mouseWanted(int slot);
+void mouseLost(int slot);
 
 void guiClear(yvak::u32 color);
 void guiRect(int x, int y, int w, int h, yvak::u32 color);
@@ -38,14 +55,27 @@ void guiPixel(int x, int y, yvak::u32 color);
 // Один вызов вместо сотни тысяч guiPixel: на этом держатся 3D-игры.
 bool guiBlit(const yvak::u32* src, int w, int h, int x, int y);
 void flush();
+void idleFlush();     // программа ждёт: показать написанный текст, если yv_flush она не зовёт
 bool pollEvent(Event* out);
 
 int  maxSlots();
 bool slotRunning(int slot);
 bool slotCrashed(int slot);      // последняя программа слота закончилась исключением
 const char* slotName(int slot);
-yvak::u32* canvasOf(int slot);
-const Canvas* canvas(int slot);
+// Последний показанный кадр программы. Пока окно его читает, программа рисует в другом
+// холсте: половины старого и половины нового кадра на экране не бывает.
+class CanvasView {
+public:
+    explicit CanvasView(int slot);
+    ~CanvasView();
+    CanvasView(const CanvasView&) = delete;
+    CanvasView& operator=(const CanvasView&) = delete;
+    const Canvas* operator->() const { return c; }
+    explicit operator bool() const { return c != nullptr; }
+private:
+    int slot;
+    const Canvas* c = nullptr;
+};
 // Из системных вызовов текущей программы.
 bool setCanvasSize(int w, int h);
 void setTitle(const char* s, yvak::u64 len);

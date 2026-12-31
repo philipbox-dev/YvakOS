@@ -1,6 +1,8 @@
 // ЫвакОС - контроллер EHCI (USB 2.0). Ведёт только устройства высокой скорости:
-// флешки, диски. Мыши и клавиатуры (низкая и полная скорость) отдаются компаньону UHCI,
+// флешки, диски, хабы. Мыши и клавиатуры (низкая и полная скорость) отдаются компаньону UHCI,
 // как и положено на чипсетах Intel до 5-й серии (ICH9 в Dell Precision M6400 и т.п.).
+// Дальше компаньонов нет: порты за внутренним хабом, и с медленными устройствами говорит
+// переводчик хаба (раздельные передачи: начать, потом забрать ответ).
 // Очередь асинхронная: у каждой точки свой QH в кольце, передачи идут по одной.
 #include "usb2_hc.hpp"
 #include "pci.hpp"
@@ -18,23 +20,24 @@ struct Qtd { u32 next, alt, token, buf[5], bufHi[5]; };
 struct Qh  { u32 horiz, epChar, epCap, cur; u32 next, alt, token, buf[5], bufHi[5]; };
 
 constexpr int MAX_EHCI = 4;
-constexpr int QH_POOL = 32, QH_STRIDE = 128;     // одна страница
+constexpr int QH_POOL = 64, QH_STRIDE = 128;     // две страницы
 constexpr int TD_POOL = 63, TD_STRIDE = 64;      // последняя ячейка - пустышка
 constexpr int TD_DUMMY = TD_POOL;
+constexpr int HEAD = QH_POOL - 1;                // голова опроса
 constexpr u32 BOUNCE = 64 * 1024;
 constexpr u32 TD_BYTES = 16 * 1024;              // на один qTD (4 страницы из 5 возможных)
 constexpr u32 XFER_MAX = 32 * 1024;
 constexpr int SOFT_RETRIES = 32;                 // столько же терпит Linux (QH_XACTERR_MAX)
 
 constexpr u32 TOK_ACTIVE = 0x80, TOK_HALTED = 0x40, TOK_BUFERR = 0x20, TOK_BABBLE = 0x10,
-              TOK_XACT = 0x08, TOK_MISSED = 0x04;
+              TOK_XACT = 0x08, TOK_MISSED = 0x04, TOK_SPLIT = 0x02;
 constexpr u32 PID_OUT = 0, PID_IN = 1, PID_SETUP = 2;
 
 // Регистры (смещения от начала операционных).
-constexpr u32 R_CMD = 0x00, R_STS = 0x04, R_INTR = 0x08, R_SEG = 0x10, R_ASYNC = 0x18,
+constexpr u32 R_CMD = 0x00, R_STS = 0x04, R_INTR = 0x08, R_SEG = 0x10, R_PERIODIC = 0x14, R_ASYNC = 0x18,
               R_CONFIG = 0x40, R_PORT = 0x44;
 constexpr u32 STS_IAA = 1u << 5, STS_HALTED = 1u << 12;
-constexpr u32 CMD_RUN = 1, CMD_RESET = 2, CMD_ASE = 1u << 5, CMD_IAAD = 1u << 6;
+constexpr u32 CMD_RUN = 1, CMD_RESET = 2, CMD_PSE = 1u << 4, CMD_ASE = 1u << 5, CMD_IAAD = 1u << 6;
 constexpr u32 PS_CCS = 1, PS_CSC = 2, PS_PE = 4, PS_PEC = 8, PS_OCC = 0x20, PS_RESET = 1u << 8,
               PS_POWER = 1u << 12, PS_OWNER = 1u << 13;
 constexpr u32 PS_W1C = PS_CSC | PS_PEC | PS_OCC;
@@ -48,6 +51,11 @@ struct Ehci {
     u8* bounce = nullptr; u32 bouncePhys = 0;
     bool qhUsed[QH_POOL] = {};
     u32 asked[TD_POOL + 1] = {};  // сколько байт просили у каждого qTD
+    u32* frames = nullptr; u32 framesPhys = 0;
+    u8* listen = nullptr; u32 listenPhys = 0;   // приём без ожидания: буферы, за ними qTD
+    int listenQh[MAX_INTR] = {};                // 0 - место свободно
+    u16 listenLen[MAX_INTR] = {};
+    bool listenBulk[MAX_INTR] = {};
 };
 Ehci g_e[MAX_EHCI];
 
@@ -115,10 +123,12 @@ bool initOne(Ehci& e, const pci::Device& d) {
     wr(e, R_CMD, CMD_RESET);
     if (!waitBit(e, R_CMD, CMD_RESET, false, 250)) { klog::f("ehci: сброс не прошёл\n"); return false; }
 
-    e.qhMem = static_cast<u8*>(dmaPages(1, e.qhPhys));
+    e.qhMem = static_cast<u8*>(dmaPages(QH_POOL * QH_STRIDE / 4096, e.qhPhys));
+    e.frames = static_cast<u32*>(dmaPages(1, e.framesPhys));
+    e.listen = static_cast<u8*>(dmaPages(2, e.listenPhys));
     e.tdMem = static_cast<u8*>(dmaPages(1, e.tdPhys));
     e.bounce = static_cast<u8*>(dmaPages(BOUNCE / 4096, e.bouncePhys));
-    if (!e.qhMem || !e.tdMem || !e.bounce) { klog::f("ehci: нет памяти ниже 4 ГиБ\n"); return false; }
+    if (!e.qhMem || !e.tdMem || !e.bounce || !e.frames || !e.listen) { klog::f("ehci: нет памяти ниже 4 ГиБ\n"); return false; }
 
     // Голова кольца: сама ничего не передаёт, только замыкает кольцо (бит H).
     Qh& h = qh(e, 0);
@@ -130,11 +140,22 @@ bool initOne(Ehci& e, const pci::Device& d) {
     Qtd& dummy = td(e, TD_DUMMY);
     dummy.next = 1; dummy.alt = 1; dummy.token = 0;
 
+    // Опрос: каждый кадр начинается с одной и той же головы, за ней цепочка точек.
+    e.qhUsed[HEAD] = true;
+    Qh& ph = qh(e, HEAD);
+    ph.horiz = 1;
+    ph.epChar = (2u << 12) | (64u << 16);
+    ph.epCap = (1u << 30) | 1;
+    ph.next = 1; ph.alt = 1; ph.token = TOK_HALTED;
+    for (int i = 0; i < 1024; ++i) e.frames[i] = qhAddr(e, HEAD) | 2;
+
     if (hcc & 1) wr(e, R_SEG, 0);
     wr(e, R_INTR, 0);
     wr(e, R_STS, 0x3F);
     wr(e, R_ASYNC, qhAddr(e, 0));
-    wr(e, R_CMD, (8u << 16) | CMD_ASE | CMD_RUN);
+    wr(e, R_PERIODIC, e.framesPhys);
+    wr(e, 0x0C, 0);              // FRINDEX
+    wr(e, R_CMD, (8u << 16) | CMD_ASE | CMD_PSE | CMD_RUN);
     if (!waitBit(e, R_STS, STS_HALTED, false, 50)) { klog::f("ehci: контроллер не запустился\n"); return false; }
     wr(e, R_CONFIG, 1);          // все порты теперь наши, лишние отдадим компаньонам
     sleepMs(5);
@@ -154,15 +175,21 @@ int allocQh(Ehci& e) {
     return -1;
 }
 
+// Кому и как слать: скорость, а для медленных - адрес и порт хаба-переводчика.
+void describe(Qh& q, const Pipe& p, bool control) {
+    const u32 eps = p.speed == SPEED_HIGH ? 2 : p.speed == SPEED_LOW ? 1 : 0;
+    q.epChar = p.addr | ((u32)(p.ep & 0xF) << 8) | (eps << 12) | (control ? (1u << 14) : 0) |
+               ((u32)(p.mps & 0x7FF) << 16) | (control && eps != 2 ? 1u << 27 : 0);
+    q.epCap = (1u << 30) | (eps == 2 ? 0 : ((u32)(p.ttPort & 0x7F) << 23) | ((u32)(p.ttAddr & 0x7F) << 16));
+}
+
 int openQh(Ehci& e, Pipe& p, bool control) {
     if (p.hcData > 0) return p.hcData;
     int i = allocQh(e);
     if (i < 0) return -1;
     Qh& q = qh(e, i);
     memset(&q, 0, sizeof(Qh));
-    q.epChar = p.addr | ((u32)(p.ep & 0xF) << 8) | (2u << 12) | (control ? (1u << 14) : 0) |
-               ((u32)(p.mps & 0x7FF) << 16);
-    q.epCap = 1u << 30;
+    describe(q, p, control);
     q.next = 1; q.alt = 1; q.token = 0;
     mb();
     Qh& h = qh(e, 0);
@@ -228,7 +255,7 @@ int runChain(Ehci& e, int qi, int n, int first, int last, bool stopOnShort, u32 
             if ((tok & (TOK_HALTED | TOK_XACT | TOK_BABBLE | TOK_BUFERR)) == (TOK_HALTED | TOK_XACT) &&
                 !((tok >> 10) & 3) && retries < SOFT_RETRIES) {
                 ++retries; ++g_softRetries;
-                u32 again = (tok & ~(TOK_HALTED | TOK_XACT)) | TOK_ACTIVE | (3u << 10);
+                u32 again = (tok & ~(TOK_HALTED | TOK_XACT | TOK_SPLIT)) | TOK_ACTIVE | (3u << 10);
                 td(e, i).token = again;
                 mb();
                 q.token = again;
@@ -335,10 +362,91 @@ int opBulk(void* c, Pipe& p, void* data, u32 len) {
     return r;
 }
 
-// Высокоскоростные мыши и клавиатуры за EHCI нам не попадаются: им место на UHCI.
-bool opIntrOpen(void*, int, Pipe&, u16) { return false; }
-int  opIntrPoll(void*, int, u8*) { return X_ERR; }
-void opIntrClose(void*, int) {}
+// --- Приём без ожидания ---
+
+constexpr u32 LISTEN_TD = INTR_BYTES * MAX_INTR;
+static_assert(LISTEN_TD + 64 * MAX_INTR <= 8192);
+Qtd& listenTd(Ehci& e, int s) { return *reinterpret_cast<Qtd*>(e.listen + LISTEN_TD + 64 * (u32)s); }
+
+void arm(Ehci& e, int s) {
+    Qtd& t = listenTd(e, s);
+    const u32 phys = e.listenPhys + INTR_BYTES * (u32)s;
+    t.next = 1; t.alt = 1;
+    t.buf[0] = phys;
+    for (int k = 1; k < 5; ++k) t.buf[k] = 0;
+    for (int k = 0; k < 5; ++k) t.bufHi[k] = 0;
+    t.token = ((u32)e.listenLen[s] << 16) | (3u << 10) | (PID_IN << 8) | TOK_ACTIVE;
+    mb();
+    Qh& q = qh(e, e.listenQh[s]);
+    q.alt = 1;
+    q.next = e.listenPhys + LISTEN_TD + 64 * (u32)s;
+    mb();
+    if (q.token & TOK_HALTED) { q.token &= 1u << 31; mb(); }    // чередование DATA0/1 остаётся
+}
+
+bool opIntrOpen(void* c, int s, Pipe& p, u16 len) {
+    Ehci& e = *static_cast<Ehci*>(c);
+    if (s < 0 || s >= MAX_INTR || e.listenQh[s]) return false;
+    e.listenLen[s] = len > INTR_BYTES ? INTR_BYTES : len ? len : 8;
+    e.listenBulk[s] = p.bulk;
+    if (p.bulk) {
+        Pipe own = p;
+        own.hcData = -1;
+        const int i = openQh(e, own, false);
+        if (i < 0) return false;
+        e.listenQh[s] = i;
+        arm(e, s);
+        return true;
+    }
+    const int i = allocQh(e);
+    if (i < 0) return false;
+    Qh& q = qh(e, i);
+    memset(&q, 0, sizeof(Qh));
+    describe(q, p, false);
+    // Раз в миллисекунду. Медленным: начать в нулевом микрокадре, ответ забрать во 2-4.
+    q.epCap |= p.speed == SPEED_HIGH ? 1 : 1 | (0x1C << 8);
+    q.next = 1; q.alt = 1; q.token = 0;
+    e.listenQh[s] = i;
+    arm(e, s);
+    q.horiz = qh(e, HEAD).horiz;
+    mb();
+    qh(e, HEAD).horiz = qhAddr(e, i) | 2;
+    mb();
+    return true;
+}
+
+int opIntrPoll(void* c, int s, u8* out) {
+    Ehci& e = *static_cast<Ehci*>(c);
+    if (s < 0 || s >= MAX_INTR || !e.listenQh[s]) return X_ERR;
+    const u32 tok = listenTd(e, s).token;
+    if (tok & TOK_ACTIVE) return 0;
+    if (tok & TOK_HALTED) {
+        if (!(tok & (TOK_BABBLE | TOK_BUFERR | TOK_XACT | TOK_MISSED))) return X_STALL;
+        arm(e, s);
+        return X_ERR;
+    }
+    const u32 left = (tok >> 16) & 0x7FFF, got = left > e.listenLen[s] ? 0 : e.listenLen[s] - left;
+    memcpy(out, e.listen + INTR_BYTES * (u32)s, got);
+    arm(e, s);
+    return (int)got;
+}
+
+void opIntrClose(void* c, int s) {
+    Ehci& e = *static_cast<Ehci*>(c);
+    if (s < 0 || s >= MAX_INTR || !e.listenQh[s]) return;
+    const int i = e.listenQh[s];
+    e.listenQh[s] = 0;
+    if (e.listenBulk[s]) { closeQh(e, i); return; }
+    int prev = HEAD;
+    for (int guard = 0; guard < MAX_INTR + 1; ++guard) {
+        const u32 link = qh(e, prev).horiz;
+        if (link & 1) break;
+        if ((link & ~0x1Fu) == qhAddr(e, i)) { qh(e, prev).horiz = qh(e, i).horiz; mb(); break; }
+        prev = (int)(((link & ~0x1Fu) - e.qhPhys) / QH_STRIDE);
+    }
+    sleepMs(3);                  // кадр кончился, контроллер про точку забыл
+    e.qhUsed[i] = false;
+}
 
 // Устройство на порту компаньона ушло: порт снова наш, следующая флешка пойдёт на 480.
 void opReclaim(void* c, int p) {

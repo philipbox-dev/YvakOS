@@ -93,9 +93,17 @@ const char* weekdayShort(int w) {
 
 namespace {
 bool leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
-yvak::u64 g_baseEpoch = 0;
-yvak::u64 g_baseTick = 0;
-bool g_synced = false;
+// Время UTC минус время работы, в миллисекундах. Одно число, чтобы читать без замка.
+volatile yvak::i64 g_offsetMs = 0;
+volatile yvak::u64 g_checkTick = 0;     // когда последний раз читали плату
+volatile bool g_synced = false;
+volatile yvak::i64 g_shiftMs = 0;       // сколько набежало переводов часов
+// Поправка из сети к часам на плате. Есть она - значит, идём по тикам, а плату читаем
+// для сверки: она показывает целые секунды, но не теряет тики под нагрузкой.
+yvak::i64 g_boardFixMs = 0;
+bool g_exact = false;
+constexpr yvak::u64 CHECK_S = 300;
+constexpr yvak::i64 DRIFT_MS = 2000;
 int g_tz = 0;
 
 void writeReg(u8 reg, u8 v) { outb(0x70, (u8)(reg | 0x80)); outb(0x71, v); }
@@ -103,9 +111,14 @@ u8 bin2bcd(int v) { return (u8)(((v / 10) << 4) | (v % 10)); }
 
 Lock g_clockLock;
 
+yvak::u64 hz() { return pit::hz() ? pit::hz() : 1000; }
+yvak::i64 upMs() { return (yvak::i64)(pit::ticks() * 1000 / hz()); }
+
 void resync() {
-    g_baseEpoch = toEpoch(now());
-    g_baseTick = pit::ticks();
+    yvak::i64 board = (yvak::i64)toEpoch(now()) * 1000 + g_boardFixMs, up = upMs();
+    yvak::i64 drift = board - (g_offsetMs + up);
+    if (!g_exact || drift > DRIFT_MS || drift < -DRIFT_MS) g_offsetMs = board - up;
+    g_checkTick = pit::ticks();
     g_synced = true;
 }
 }
@@ -139,12 +152,25 @@ DateTime fromEpoch(yvak::u64 s) {
     return t;
 }
 
-yvak::u64 epoch() {
-    yvak::u64 hz = pit::hz() ? pit::hz() : 1000;
+yvak::u64 utcMs() {
     // Порты часов читают по двум адресам подряд: два ядра сразу перепутали бы регистры.
-    if (!g_synced || pit::ticks() - g_baseTick > hz * 300) { Guard guard(g_clockLock); resync(); }
-    return g_baseEpoch + (pit::ticks() - g_baseTick) / hz;
+    if (!g_synced || pit::ticks() - g_checkTick > hz() * CHECK_S) { Guard guard(g_clockLock); resync(); }
+    yvak::i64 v = g_offsetMs + upMs();
+    return v < 0 ? 0 : (yvak::u64)v;
 }
+yvak::u64 epoch() { return utcMs() / 1000; }
+
+void correct(yvak::u64 trueUtcMs) {
+    Guard guard(g_clockLock);
+    yvak::i64 was = g_synced ? g_offsetMs + upMs() : (yvak::i64)trueUtcMs;
+    g_boardFixMs = (yvak::i64)trueUtcMs - (yvak::i64)toEpoch(now()) * 1000;
+    g_offsetMs = (yvak::i64)trueUtcMs - upMs();
+    g_shiftMs = g_shiftMs + ((yvak::i64)trueUtcMs - was);
+    g_exact = true;
+    g_checkTick = pit::ticks();
+    g_synced = true;
+}
+yvak::i64 shiftMs() { return g_shiftMs; }
 
 void setTzOffset(int minutes) { g_tz = minutes; }
 int tzOffset() { return g_tz; }
@@ -158,6 +184,8 @@ DateTime localFromEpoch(yvak::u64 s) {
 DateTime local() { return localFromEpoch(epoch()); }
 
 void setLocal(const DateTime& lt) {
+    yvak::i64 was = (yvak::i64)utcMs();
+    Guard guard(g_clockLock);
     yvak::i64 v = (yvak::i64)toEpoch(lt) - (yvak::i64)g_tz * 60;
     if (v < 0) v = 0;
     DateTime t = fromEpoch((yvak::u64)v);
@@ -172,6 +200,9 @@ void setLocal(const DateTime& lt) {
     writeReg(0x08, enc(t.month));
     writeReg(0x09, enc(t.year % 100));
     writeReg(0x0B, regB);
+    g_boardFixMs = 0;
+    g_exact = false;
     resync();
+    g_shiftMs = g_shiftMs + (g_offsetMs + upMs() - was);
 }
 }

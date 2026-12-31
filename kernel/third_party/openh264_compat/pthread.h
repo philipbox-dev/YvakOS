@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+static inline int getpid (void) { return 1; }
 typedef unsigned long pthread_t;
 typedef struct { int lock; } pthread_mutex_t;
 typedef struct { int seq; } pthread_cond_t;

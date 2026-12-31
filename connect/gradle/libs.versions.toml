@@ -1,0 +1,16 @@
+[versions]
+agp = "9.0.1"
+kotlin = "2.2.10"
+
+[libraries]
+activity-compose = { group = "androidx.activity", name = "activity-compose", version = "1.10.1" }
+compose-bom = { group = "androidx.compose", name = "compose-bom", version = "2025.08.00" }
+compose-ui = { group = "androidx.compose.ui", name = "ui" }
+compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+compose-icons = { group = "androidx.compose.material", name = "material-icons-extended" }
+zxing = { group = "com.google.zxing", name = "core", version = "3.5.3" }
+junit = { group = "junit", name = "junit", version = "4.13.2" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

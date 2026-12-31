@@ -73,7 +73,7 @@ bool info(int id, ThreadInfo* out);
 // Выборка для сторожа стола (lib/stallwatch): на каждом тике первого ядра - какой поток
 // там работал, где (rip) и адреса возврата, найденные на его стеке. Без указателей кадра
 // это догадка: на стеке ищутся числа, похожие на адреса кода ядра.
-constexpr int SAMPLE_RET = 4, SAMPLE_RING = 2048;
+constexpr int SAMPLE_RET = 8, SAMPLE_RING = 2048;
 struct CpuSample { yvak::u64 rip; int thread; yvak::u64 ret[SAMPLE_RET]; };
 yvak::u64 sampleCount();                      // сколько записано с загрузки
 bool sampleAt(yvak::u64 idx, CpuSample* out); // false - уже затёрта

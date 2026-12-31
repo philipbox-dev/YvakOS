@@ -76,11 +76,16 @@ void setCfgInt(const char* key, int value);
 void cfgRebasePaths(const char* from, const char* to);
 
 void applyDisplayPrefs();
-// Безвредный вирус ЫВАК-667 (prank.cpp): трясёт окна и всё возвращает. false - уже идёт.
+// ЫВАК-667 (prank.cpp): портит снимок экрана поверх стола. false - уже идёт.
 bool startPrank();
 void applyMousePrefs();
 
 void applyTheme(bool dark, int accent);
+void applyContrast();                  // высокий контраст из настройки a11y.contrast
+// "Не беспокоить": вручную, по часам или пока программа занимает весь экран. Уведомления
+// тогда копятся молча. notifyUrgent показывает своё всё равно (будильник, таймер).
+bool dndActive();
+void notifyUrgent(const char* title, const char* text, const char* icon, int kind);
 void setWallColorsCfg(bool wallAccent, bool wallDark);
 int  wallpaperCount();
 const char* wallpaperName(int i);
@@ -138,6 +143,7 @@ bool startOpen();
 void toggleQuick(int which);
 
 void taskbarChanged();
+void taskbarRepaint();   // только перерисовать, раскладка та же
 enum TrayBit : u32 { TRAY_LAYOUT = 1, TRAY_NET = 2, TRAY_VOL = 4, TRAY_BELL = 8, TRAY_ALL = 15 };
 // Вид панели: полоса во весь край, пилюля по размеру значков или пилюля с жидким стеклом
 // (капля под значком перетекает за мышью, щелчок пускает круги).

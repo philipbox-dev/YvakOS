@@ -1,5 +1,6 @@
 // ЫвакОС - реализация многострочного редактора.
 #include "editor.hpp"
+#include "spell.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../lib/string.h"
 
@@ -562,6 +563,7 @@ void TextEditor::paint(Painter& p) {
         } else if (e > s) {
             p.text(tx, ty, buf_ + s, f, t.text, e - s);
         }
+        if (spell && spelling::enabled && e > s) paintSpelling(p, s, e, tx, ty + lineHeight(f) - 3);
         if (foc && blink_ && v == caretV && !readOnly) {
             int cx = tx + textWidth(f, buf_ + s, caret_ - s);
             p.fill(Rect(cx, y + 2, 2, lh - 4), t.accent);
@@ -667,25 +669,80 @@ void TextEditor::onMouse(const MouseEvent& e) {
     } else if (e.type == MOUSE_UP) {
         dragging_ = false;
     } else if (e.type == MOUSE_DOWN && e.button == BTN_RIGHT) {
-        Point sp = form->toScreen(e.x, e.y);
-        bool sel = hasSelection();
-        MenuItem items[] = {
-            { "Отменить", "undo-2", "Ctrl+Z", 5, posUndo_ <= 0 || readOnly, false },
-            { nullptr, nullptr, nullptr, 0, false, false },
-            { "Вырезать", "scissors", "Ctrl+X", 1, !sel || readOnly, false },
-            { "Копировать", "copy", "Ctrl+C", 2, !sel, false },
-            { "Вставить", "clipboard-paste", "Ctrl+V", 3, readOnly || clipboard::empty(), false },
-            { nullptr, nullptr, nullptr, 0, false, false },
-            { "Выделить всё", nullptr, "Ctrl+A", 4, false, false },
-        };
-        TextEditor* self = this;
-        showMenu(form, sp.x, sp.y, items, 7, [self](int id) {
-            if (id == 1) self->cut();
-            else if (id == 2) self->copy();
-            else if (id == 3) self->paste();
-            else if (id == 4) self->selectAll();
-            else if (id == 5) self->undo();
-        });
+        contextMenu(e.x, e.y);
+    }
+}
+
+void TextEditor::contextMenu(int x, int y) {
+    enum { CUT = 1, COPY, PASTE, ALL, UNDO, LEARN, TIP };
+    Point sp = form->toScreen(x, y);
+    bool sel = hasSelection();
+    MenuItem items[24];
+    int n = 0;
+    // Слово под указателем с ошибкой: сверху подсказки. Тексты живут, пока открыто меню.
+    static char tips[yvak::spell::TIPS][yvak::spell::WORD_MAX * 4 + 1];
+    static yvak::spell::Word wrong;
+    int from = 0, to = 0;
+    if (spell && spelling::enabled && !readOnly && spelling::dicts()) {
+        int o = offsetAt(x, y), a = o, at = 0;
+        while (a > 0 && buf_[a - 1] != '\n') --a;
+        int b = o;
+        while (b < len_ && buf_[b] != '\n') ++b;
+        yvak::spell::Word w;
+        bool found = false;
+        while (!found && yvak::spell::nextWord(buf_ + a, b - a, at, from, to, w))
+            found = o >= a + from && o <= a + to && !spelling::dicts()->good(w);
+        if (found) {
+            from += a; to += a;
+            wrong = w;
+            yvak::spell::Word t[yvak::spell::TIPS];
+            int k = spelling::dicts()->tips(w, t, yvak::spell::TIPS);
+            for (int i = 0; i < k; ++i) {
+                int len = 0;
+                for (int j = 0; j < t[i].n; ++j) len += utf8Encode(t[i].c[j], tips[i] + len);
+                tips[i][len] = 0;
+                items[n++] = { tips[i], i ? nullptr : "spell-check", nullptr, TIP + i, false, false };
+            }
+            if (!k) items[n++] = { "Похожих слов нет", "spell-check", nullptr, 0, true, false };
+            items[n++] = { "Добавить в словарь", "plus", nullptr, LEARN, false, false };
+            items[n++] = { nullptr, nullptr, nullptr, 0, false, false };
+        }
+    }
+    items[n++] = { "Отменить", "undo-2", "Ctrl+Z", UNDO, posUndo_ <= 0 || readOnly, false };
+    items[n++] = { nullptr, nullptr, nullptr, 0, false, false };
+    items[n++] = { "Вырезать", "scissors", "Ctrl+X", CUT, !sel || readOnly, false };
+    items[n++] = { "Копировать", "copy", "Ctrl+C", COPY, !sel, false };
+    items[n++] = { "Вставить", "clipboard-paste", "Ctrl+V", PASTE, readOnly || clipboard::empty(), false };
+    items[n++] = { nullptr, nullptr, nullptr, 0, false, false };
+    items[n++] = { "Выделить всё", nullptr, "Ctrl+A", ALL, false, false };
+    TextEditor* self = this;
+    showMenu(form, sp.x, sp.y, items, n, [self, from, to](int id) {
+        if (id == CUT) self->cut();
+        else if (id == COPY) self->copy();
+        else if (id == PASTE) self->paste();
+        else if (id == ALL) self->selectAll();
+        else if (id == UNDO) self->undo();
+        else if (id == LEARN) { spelling::addOwn(wrong); self->invalidate(); }
+        else if (id >= TIP && id < TIP + yvak::spell::TIPS && to <= self->length()) {
+            self->selectRange(from, to);
+            self->insertText(tips[id - TIP], (int)strlen(tips[id - TIP]));
+        }
+    });
+}
+
+// s..e - видимая строка, x - её левый край, y - низ букв.
+void TextEditor::paintSpelling(Painter& p, int s, int e, int x, int y) {
+    const yvak::spell::Dicts* d = spelling::dicts();
+    if (!d) return;
+    const Face* f = font ? font : fonts().body;
+    Color c = (scheme ? *scheme : theme()).danger;
+    yvak::spell::Word w;
+    int at = 0, a, b;
+    while (yvak::spell::nextWord(buf_ + s, e - s, at, a, b, w)) {
+        // Слово, которое ещё набирают, не подчёркиваю.
+        if ((focused() && caret_ == s + b) || d->good(w)) continue;
+        int x0 = x + textWidth(f, buf_ + s, a), x1 = x + textWidth(f, buf_ + s, b);
+        for (int i = 0; x0 + i < x1; i += 2) p.fill(Rect(x0 + i, y + (i / 2 & 1), 2, 2), c);
     }
 }
 

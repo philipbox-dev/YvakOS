@@ -93,6 +93,32 @@ int main(int argc, char** argv) {
     unsigned char* back = (unsigned char*)malloc(bigLen);
     CHECK(v->read(e.loc, e.size, 0, back, bigLen, nullptr) == (i64)bigLen && !memcmp(back, big, bigLen));
 
+    // Чтение мелкими кусками берёт кластер из кэша. После записи кэш обязан обновиться.
+    {
+        char was[64] = "", now[64] = "";
+        const char *one = "первая версия", *two = "вторая версия";
+        CHECK(putFile(root, "кэш.txt", one, strlen(one)));
+        CHECK(find(root, "кэш.txt", e));
+        CHECK(v->read(e.loc, e.size, 0, was, 4, nullptr) == 4 && !memcmp(was, one, 4));
+        CHECK(v->writeFile(root, e.slot, loc, two, strlen(two)));
+        CHECK(find(root, "кэш.txt", e));
+        CHECK(v->read(e.loc, e.size, 0, now, sizeof now, nullptr) == (i64)strlen(two) && !memcmp(now, two, strlen(two)));
+        CHECK(v->remove(root, e.slot));
+        CHECK(putFile(root, "кэш2.txt", one, strlen(one)));                 // место то же, файл другой
+        CHECK(find(root, "кэш2.txt", e));
+        memset(now, 0, sizeof now);
+        CHECK(v->read(e.loc, e.size, 0, now, sizeof now, nullptr) == (i64)strlen(one) && !memcmp(now, one, strlen(one)));
+        // Кусками и целиком - одно и то же, на любом смещении.
+        CHECK(find(root, "перенесён.bin", e));
+        vol::Cursor cur;
+        for (u64 at = 0, step = 1; at < bigLen; at += step, step = step * 3 + 7) {
+            if (step > 700000) step = 333;
+            const u64 n = bigLen - at < step ? bigLen - at : step;
+            CHECK(v->read(e.loc, e.size, at, back, n, &cur) == (i64)n && !memcmp(back, big + at, n));
+        }
+        CHECK(v->read(e.loc, e.size, bigLen - 10, back, 100, nullptr) == 10);
+    }
+
     vol::Dir sub, sub2;
     u32 delSlot;
     CHECK(mkdirIn(root, "Удалить", sub, &delSlot));
@@ -170,7 +196,7 @@ int main(int argc, char** argv) {
         u64 seg = v->clusterBytes * 8;
         for (u64 off = 0; off < bl; off += seg) CHECK(v->writePart(loc, off, src + off, bl - off < seg ? bl - off : seg));
         CHECK(!v->writePart(loc, 1, src, 1));
-        CHECK(v->commit(root, sl3, loc, bl));
+        CHECK(v->commit(root, sl3, loc, bl) && v->settle());
         vol::Entry e3;
         CHECK(find(root, "кусками.bin", e3) && e3.size == bl);
         unsigned char* got = (unsigned char*)malloc(bl);

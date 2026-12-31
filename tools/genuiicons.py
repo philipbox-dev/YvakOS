@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -18,6 +19,11 @@ SRC = os.path.join(ROOT, "..", "kernel", "assets", "lucide")
 TILES = {
     "app-terminal":  ("terminal",       0x2B3A55, 0x24334D),
     "app-lxstore":   ("package",        0xF2A93B, 0xD9822B),
+    "app-weather":  ("cloud-sun",      0x58A6F0, 0x2F78D0),
+    "app-vault":    ("key-round",      0xE8A33D, 0xC2542D),
+    "app-connect":  ("smartphone",     0xE5533D, 0x8E2A4F),
+    "app-backup":   ("archive-restore", 0x4FA7A0, 0x2C6E7E),
+    "app-share":    ("smartphone",     0x5BC07A, 0x2F9A6B),
     "app-update":    ("refresh-cw",     0x4C8DF0, 0x2F62C4),
     "app-files":     ("folder",         0xF6C14B, 0xF0B429),
     "app-notepad":   ("notebook-pen",   0x5B95E8, 0x3769C7),
@@ -25,6 +31,7 @@ TILES = {
     "app-settings":  ("settings",       0x8A94A6, 0x5D6678),
     "app-tasks":     ("list-checks",    0xE8604F, 0xC23B2D),
     "app-calendar":  ("calendar-days",  0xF07A6A, 0xD24A3C),
+    "app-newyear":   ("sparkles",       0xF2B229, 0xD8432F),
     "app-clock":     ("alarm-clock",    0x45B3D1, 0x2A86A6),
     "app-taskmgr":   ("activity",       0x5BC07A, 0x369456),
     "app-notes":     ("sticky-note",    0xFFE27A, 0xF7D154),
@@ -37,6 +44,7 @@ TILES = {
     "app-music":     ("music",          0xF0729A, 0xCC4772),
     "app-telegram":  ("send",           0x37AEE2, 0x1E96C8),
     "app-audias":    ("audio-lines",    0xF0729A, 0xCC4772),
+    "app-ylayer":    ("layers",         0xE8A33D, 0xC2542D),
     "app-recorder":  ("mic-vocal",      0xE8604F, 0xC23B2D),
     "app-convert":   ("repeat",         0x5B8DEF, 0x3A66C4),
     "app-board":     ("pencil",         0x2D7A55, 0x1F5C3F),
@@ -104,7 +112,11 @@ LINE = [
     "reply", "pin", "pin-off", "forward", "image-down", "check-check", "users", "megaphone", "message-circle", "bell-off", "smile",
     "phone",
     "square-plus", "eye-off", "columns-2", "copy-plus", "leaf", "coffee", "mountain", "snowflake",
-    "radio", "film",
+    "radio", "film", "video",
+    "captions", "flip-horizontal-2", "flip-vertical-2", "contrast",
+    "cloud", "cloud-rain", "cloud-snow", "cloud-lightning", "cloud-fog", "cloud-sun", "cloud-moon",
+    "thermometer", "droplets", "wind", "qr-code", "key-round", "printer", "server", "bluetooth",
+    "archive-restore", "spell-check",
 ]
 LINE_SIZES = [14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 64]
 
@@ -314,10 +326,12 @@ def main(out_path):
         for s in ART_SIZES:
             img = breeze_file(name, s) if name in BREEZE_FILES else fileart.render(name, s)
             entries.append((name, s, 1, (0, 0), premul_bytes(img)))
-    for name in LINE:
-        for s in LINE_SIZES:
-            img = rasterize(svg_text(name, "#ffffff", stroke_for(s)), s)
-            entries.append((name, s, 0, (0, 0), img.getchannel("A").tobytes()))
+    # Растрирует отдельная программа, поэтому потоков хватает: map хранит порядок.
+    def line(job):
+        name, s = job
+        return (name, s, 0, (0, 0), rasterize(svg_text(name, "#ffffff", stroke_for(s)), s).getchannel("A").tobytes())
+    with ThreadPoolExecutor(8) as pool:
+        entries += pool.map(line, [(name, s) for name in LINE for s in LINE_SIZES])
     # Размеры одного имени обязаны идти подряд по возрастанию: так их связывает ядро.
     for dark, prefix in ((False, "cur-"), (True, "curd-")):
         sets = [cursors(s, dark) for s in CURSOR_SIZES]

@@ -200,6 +200,10 @@ public:
     }
     void put(int x, int y, u32 color, float c, int t, float grain = 0) {
         if (!area_.contains(x, y)) return;
+        if (cover_) {
+            int cx = x - coverX_, cy = y - coverY_;
+            if (cx >= 0 && cy >= 0 && cx < cover_->w && cy < cover_->h) c *= 1 - (float)(cover_->row(cy)[cx] >> 24) / 255.0f;
+        }
         u64 i = (u64)(y - area_.y) * (u64)area_.w + (u64)(x - area_.x);
         if (grain > 0) {
             // Зерно привязано к точке экрана: соседние мазки кистью его не закрашивают.
@@ -212,6 +216,8 @@ public:
         cov_[i] = v;
         col_[i] = color;
     }
+    // Картинка, под которую уходят следующие штрихи.
+    void behind(const Surface* cover, int x, int y) { cover_ = cover; coverX_ = x; coverY_ = y; }
     // Готовую картинку (печать, надпись) вписать целиком в долю t.
     void stamp(const Surface& s, int x, int y, int t) {
         for (int yy = 0; yy < s.h; ++yy)
@@ -255,6 +261,8 @@ private:
         if (col_) freeBytes(col_);
         cov_ = nullptr; when_ = nullptr; col_ = nullptr;
     }
+    const Surface* cover_ = nullptr;
+    int coverX_ = 0, coverY_ = 0;
     Rect area_;
     u64 n_ = 0;
     int tail_ = 0;
@@ -342,7 +350,121 @@ void number(int v, char* out) { int i = 0; if (v >= 100) out[i++] = '1'; if (v >
 
 float smooth(float t) { t = fclamp(t, 0, 1); return t * t * (3 - 2 * t); }
 
-// ---------- полная: цех ----------
+// ---------- полная: знак на чертёжном листе ----------
+
+// Знак Ывак Inc.: буква "Ы" и её шестерня. Вокруг по ходу загрузки проступает чертёж.
+// Координаты чертежа - в единицах логотипа (bootlogo.hpp), как и сам знак.
+struct SignFrame {
+    float x = 0, y = 0, k = 1;
+    float X(float v) const { return x + v * k; }
+    float Y(float v) const { return y + v * k; }
+};
+constexpr float LETTER_L = 307, LETTER_R = 706, LETTER_T = 25, LETTER_B = 450;
+
+class Draft {
+public:
+    Draft(InkPen& pen, const SignFrame& f) : pen_(pen), f_(f) {}
+    // Доли загрузки, за которые штрих ложится на лист: от a до b.
+    void line(float x0, float y0, float x1, float y1, float a, float b, u32 color = PENCIL, float w = 0.9f) {
+        pen_.line(f_.X(x0), f_.Y(y0), f_.X(x1), f_.Y(y1), w * U, color, a * STEPS, b * STEPS, GRAIN);
+    }
+    void dashes(float x0, float y0, float x1, float y1, float a, float b) {
+        float len = sqrtf_((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+        int n = imax(1, (int)(len / 22));
+        for (int i = 0; i < n; ++i) {
+            float p = (float)i / (float)n, q = p + 0.6f / (float)n, t = a + (b - a) * p;
+            line(x0 + (x1 - x0) * p, y0 + (y1 - y0) * p, x0 + (x1 - x0) * q, y0 + (y1 - y0) * q, t, t, RED_PENCIL);
+        }
+    }
+    void arc(float cx, float cy, float r, float from, float to, float a, float b, bool dashed) {
+        constexpr int N = 144;
+        for (int i = 0; i < N; ++i) {
+            if (dashed && i % 4 == 3) continue;
+            float p = (float)i / N, q = (float)(i + 1) / N;
+            float u = from + (to - from) * p, v = from + (to - from) * q;
+            line(cx + cosf_(u) * r, cy + sinf_(u) * r, cx + cosf_(v) * r, cy + sinf_(v) * r, a + (b - a) * p, a + (b - a) * q,
+                 dashed ? RED_PENCIL : PENCIL);
+        }
+    }
+    void arrow(float x, float y, float dx, float dy, float at) {
+        for (int side = -1; side <= 1; side += 2)
+            line(x, y, x - dx * 18 + dy * 6 * (float)side, y - dy * 18 + dx * 6 * (float)side, at, at + 0.02f);
+    }
+private:
+    static constexpr u32 PENCIL = rgb(0x8FA3B5), RED_PENCIL = rgb(0xCB8A80);
+    static constexpr float GRAIN = 0.45f;
+    InkPen& pen_;
+    const SignFrame& f_;
+};
+
+void draftSign(InkPen& pen, const SignFrame& f) {
+    constexpr float GX = (float)logo::GEAR_CX / 256, GY = (float)logo::GEAR_CY / 256, GR = logo::GEAR_RADIUS;
+    Draft d(pen, f);
+    // Линии построения буквы: по ним она и стоит.
+    d.line(-150, LETTER_B, 1150, LETTER_B, 0.02f, 0.20f);
+    d.line(-150, LETTER_T, 1150, LETTER_T, 0.12f, 0.30f);
+    d.line(LETTER_L, 492, LETTER_L, -60, 0.24f, 0.34f);
+    d.line(LETTER_R, 492, LETTER_R, -60, 0.30f, 0.40f);
+    // Шестерня: делительная окружность, осевая и деления по зубьям.
+    d.arc(GX, GY, GR + 26, -PI / 2, PI / 2, 0.36f, 0.56f, false);
+    d.arc(GX, GY, GR + 58, -PI / 2, PI / 2, 0.46f, 0.66f, true);
+    d.dashes(GX, GY, 1110, GY, 0.52f, 0.64f);
+    constexpr int MARKS = 18;
+    for (int i = 0; i <= MARKS; ++i) {
+        float u = -PI / 2 + PI * (float)i / MARKS, r0 = GR + 32, r1 = GR + (i % 3 ? 42 : 50), t = 0.58f + 0.2f * (float)i / MARKS;
+        d.line(GX + cosf_(u) * r0, GY + sinf_(u) * r0, GX + cosf_(u) * r1, GY + sinf_(u) * r1, t, t + 0.01f);
+    }
+    // Высота буквы: размерная линия с засечками.
+    constexpr float DIM = 196;
+    d.line(DIM, LETTER_T, DIM, LETTER_B, 0.66f, 0.80f);
+    d.arrow(DIM, LETTER_T, 0, -1, 0.80f);
+    d.arrow(DIM, LETTER_B, 0, 1, 0.82f);
+    constexpr int TICKS = 20;
+    for (int i = 1; i < TICKS; ++i) {
+        float y = LETTER_T + (LETTER_B - LETTER_T) * (float)i / TICKS, t = 0.80f + 0.14f * (float)i / TICKS;
+        d.line(DIM, y, DIM - (i % 5 ? 9.0f : 18.0f), y, t, t + 0.01f);
+    }
+}
+
+// Полоса загрузки - чертёжная линейка: деления проявлены сразу, красное доезжает.
+void ruler(Painter& p, InkPen& pen, float x0, float y, float len) {
+    constexpr int MARKS = 50;
+    p.fill(Rect(iround(x0), iround(y), iround(len), px(4)), rgb(0xD5CCBC));
+    for (int i = 0; i <= MARKS; ++i) {
+        float x = x0 + len * (float)i / MARKS, h = (i % 10 ? i % 5 ? 7.0f : 11.0f : 17.0f) * U;
+        int w = imax(1, px(1.6f)), left = iround(x) - w / 2;
+        p.fill(Rect(left, iround(y - h), w, iceil(h)), rgb(0xCFC5B4));
+        for (int yy = iround(y - h); yy < iround(y); ++yy)
+            for (int xx = left; xx < left + w; ++xx) pen.put(xx, yy, rgb(0xA7322B), 1, i * STEPS / MARKS);
+    }
+    for (int yy = iround(y); yy < iround(y) + px(4); ++yy)
+        for (int xx = iround(x0); xx < iround(x0 + len); ++xx)
+            pen.put(xx, yy, rgb(0xA7322B), 1, iclamp((int)(((float)xx - x0) / len * STEPS), 0, STEPS));
+}
+
+// Огонёк, который бегает по линиям построения, пока идёт загрузка.
+void sparks(const SignFrame& f) {
+    int side = px(20) | 1;
+    Surface* dot = newSprite(side, side);
+    if (!dot) return;
+    float c = (float)side / 2;
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x) {
+            float ex = (float)x + 0.5f - c, ey = (float)y + 0.5f - c, r = sqrtf_(ex * ex + ey * ey) / c;
+            float v = fclamp(1 - r, 0, 1);
+            dot->row(y)[x] = coverage(rgb(0xC8402F), fclamp(v * v * 0.55f + fclamp(1.5f - r * 5, 0, 1), 0, 1));
+        }
+    Pulses& q = g_scene.pulses;
+    q.s = spriteOf(dot);
+    auto run = [&](float x0, float y0, float x1, float y1, int period, int delay, float from) {
+        q.p[q.n++] = { iround(f.X(x0)), iround(f.Y(y0)), iround(f.X(x1)), iround(f.Y(y1)), period, delay, (int)(from * (float)FULL) };
+    };
+    // Бегут с внешней стороны буквы, поверх неё не заезжают.
+    run(-150, LETTER_B, LETTER_L - 14, LETTER_B, 2600, 0, 0.20f);
+    run(1150, LETTER_T, LETTER_R + 14, LETTER_T, 3100, 900, 0.30f);
+    run(196, LETTER_B, 196, LETTER_T, 2900, 1700, 0.82f);
+    g_scene.hasPulses = true;
+}
 
 bool sceneWorks() {
     Surface& s = g_paper;
@@ -351,26 +473,22 @@ bool sceneWorks() {
     vignette(26);
     Painter p(s);
 
-    // Большие шестерни по углам, тон в тон с бумагой: цех где-то рядом работает.
-    GearLook big; big.color = 0xDDD5C6; big.teeth = 36; big.holes = 6; big.holeR = 0.17f; big.ring = 0.86f;
-    GearLook mid = big; mid.teeth = 22; mid.holes = 5; mid.color = 0xD3CABA;
-    float rb = 300 * U, rm = rb * 22 / 36;
-    Surface* sb = gearSprite(rb, big);
-    Surface* sm = gearSprite(rm, mid);
-    int a = addRotor(sb, 70 * U, H - 60 * U, rb, 1700);
-    meshGear(a, 36, sm, rb, rm, 22, -0.92f);
-    int b = addRotor(sb, W - 60 * U, 80 * U, rb, -1700, 5000);
-    meshGear(b, 36, sm, rb, rm, 22, PI - 0.86f);
-
-    // Знак Ывак Inc.
-    int lw = iround(fminf_(W * 0.36f, H * 0.62f)), lh = lw * logo::HEIGHT / logo::WIDTH;
-    int lx = (s.w - lw) / 2, ly = iround(H * 0.15f);
+    int lw = iround(fminf_(W * 0.42f, H * 0.68f)), lh = lw * logo::HEIGHT / logo::WIDTH;
+    SignFrame f;
+    f.k = (float)lw / (float)logo::WIDTH;
+    f.x = (float)((s.w - lw) / 2); f.y = (float)iround(H * 0.13f);
+    int lx = iround(f.x), ly = iround(f.y);
     Surface sign, word;
     if (!decodeTo(yvak_boot_sign_start, yvak_boot_sign_end, lw, lh, sign)) return false;
+    InkPen pen;
+    if (!pen.begin(Rect(iround(f.X(-160)), iround(f.Y(-80)), iround(1330 * f.k), iround(970 * f.k)).intersect(s.rect()))) { sign.release(); return false; }
+    // Чертёж ложится под букву: где она непрозрачна, карандаш не рисует.
+    pen.behind(&sign, lx, ly);
+    draftSign(pen, f);
+    pen.behind(nullptr, 0, 0);
     p.blit(sign, lx, ly);
-    sign.release();
-    if (decodeTo(yvak_boot_text_start, yvak_boot_text_end, logo::TEXT_W * lw / logo::WIDTH, logo::TEXT_H * lw / logo::WIDTH, word))
-        p.blit(word, lx + logo::TEXT_X * lw / logo::WIDTH, ly + logo::TEXT_Y * lw / logo::WIDTH);
+    if (decodeTo(yvak_boot_text_start, yvak_boot_text_end, iround(logo::TEXT_W * f.k), iround(logo::TEXT_H * f.k), word))
+        p.blit(word, iround(f.X(logo::TEXT_X)), iround(f.Y(logo::TEXT_Y)));
     word.release();
     if (g_nspr < MAX_SPRITES && decodeTo(yvak_boot_gear_start, yvak_boot_gear_end, lw, lh, g_spr[g_nspr])) {
         Surface& g = g_spr[g_nspr++];
@@ -384,41 +502,15 @@ bool sceneWorks() {
         r.speed = 30000;
         r.clipLeft = lx + logo::GEAR_CLIP * lw / logo::WIDTH + 1;
     }
-
-    // Рейка и катящаяся по ней шестерёнка: она и есть полоса загрузки.
-    constexpr int T = 16;
-    float gr = 34 * U, pitchR = gr - toothDepth(gr, T) * 0.5f;
-    float pitch = 2 * PI * pitchR / T;
-    int teeth = (int)(620 * U / pitch);
-    float len = (float)teeth * pitch, x0 = (W - len) / 2, base = H * 0.775f;
-    float th = toothDepth(gr, T);
-    InkPen pen;
-    if (!pen.begin(Rect(iround(x0) - 4, iround(base - th) - 4, iround(len) + 8, iround(th + 16 * U) + 8))) return false;
-    for (int yy = iround(base - th); yy < iround(base + 9 * U); ++yy)
-        for (int xx = iround(x0); xx < iround(x0 + len); ++xx) {
-            float t = ((float)xx - x0) / pitch;
-            t -= (float)ifloor(t);
-            float k = fclamp((fabsf_(t - 0.5f) * 2 - 0.30f) / 0.28f, 0, 1);
-            float d = (float)yy - (base - th * (1 - k)) ;      // впадина там, где у шестерни зуб
-            float c = fclamp(d + 0.5f, 0, 1);
-            if (c <= 0) continue;
-            u32* q = s.row(yy) + xx;
-            *q = mix(*q, rgb(0xC9BFAE), (u32)(c * 255)) | 0xFF000000u;
-            pen.put(xx, yy, rgb(0xA7322B), c, iclamp((int)(((float)xx - x0) / len * STEPS), 0, STEPS));
-        }
+    sign.release();
+    float base = f.Y(770);
+    ruler(p, pen, f.X(logo::TEXT_X), base, (float)logo::TEXT_W * f.k);
     pen.finish(g_scene);
-    GearLook red; red.color = 0x203C54; red.teeth = T; red.holes = 5; red.holeAt = 0.5f; red.holeR = 0.13f; red.hub = 0.16f;
-    Surface* roll = gearSprite(gr, red);
-    int ri = addRotor(roll, x0, base - th - gr + th * 0.95f, gr, 0, TURN / T / 4);
-    if (ri >= 0) {
-        g_scene.rot[ri].travel = iround(len);
-        g_scene.rot[ri].turnPerPx = (int)((float)TURN / (2 * PI * pitchR) * 256);
-    }
-    g_text = Rect(0, iround(base + 24 * U), s.w, px(64));
+    sparks(f);
+    g_text = Rect(0, iround(base + 16 * U), s.w, px(40));
 
-    Surface os;
+    Surface os, src;
     int ow = px(150);
-    Surface src;
     if (decodeImage(yvak_boot_os_start, (u64)(yvak_boot_os_end - yvak_boot_os_start), src)) {
         if (os.alloc(ow, src.h * ow / src.w)) { scaleInto(src, os, false); p.blit(os, (s.w - ow) / 2, s.h - os.h - px(40)); }
         os.release();
@@ -1228,7 +1320,7 @@ void paintStage(const char* text, int percent) {
         break;
     default:
         upper(text, big, sizeof(big));
-        spaced(p, cx, g_text.y, px(40), big, font(px(19), 700), rgb(0x203C54), 3.2f);
+        spaced(p, cx, g_text.y, px(40), big, font(px(15), 600), rgb(0x7C8794), 3.0f);
         break;
     }
 }

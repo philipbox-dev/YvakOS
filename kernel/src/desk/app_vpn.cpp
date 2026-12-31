@@ -45,8 +45,9 @@ void paintSubRow(Painter& p, int i, Rect r, bool sel) {
     const Fonts& F = fonts();
     vpn::SubInfo s;
     if (!vpn::subAt(i, s)) return;
-    Color main = sel ? t.selText : t.text, dim = sel ? t.selText : t.textDim;
-    p.iconCentered("shield", 22, Rect(r.x + 8, r.y, 40, r.h), sel ? t.selText : t.accent);
+    Color main = t.text, dim = t.textDim;
+    if (sel) p.fillRound(r.inset(4), RADIUS_S, t.selected);
+    p.iconCentered("shield", 22, Rect(r.x + 8, r.y, 40, r.h), t.accent);
     Line count;
     count.u((u64)s.servers);
     p.textIn(Rect(r.right() - 60, r.y + 9, 46, 22), count.b, F.bodySemi, main, AL_RIGHT | AL_VCENTER);
@@ -65,8 +66,9 @@ void paintServerRow(Painter& p, int i, Rect r, bool sel) {
     bool manual = false;
     vpn::current(now, sizeof now, manual);
     bool active = now[0] && !strcmp(name, now);
-    Color main = sel ? t.selText : t.text, dim = sel ? t.selText : t.textDim;
-    if (active) p.iconCentered("check", 18, Rect(r.x + 8, r.y, 32, r.h), sel ? t.selText : t.success);
+    Color main = t.text, dim = t.textDim;
+    if (sel) p.fillRound(r.inset(3), RADIUS_S, t.selected);
+    if (active) p.iconCentered("check", 18, Rect(r.x + 8, r.y, 32, r.h), t.success);
     p.textIn(Rect(r.x + 44, r.y + 7, r.w - 190, 22), name, active ? F.bodySemi : F.body, main, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
     p.textIn(Rect(r.x + 44, r.y + 29, r.w - 190, 18), kind, F.small, dim, AL_LEFT | AL_VCENTER);
     Line ms;

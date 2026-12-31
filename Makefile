@@ -100,8 +100,22 @@ ifeq ($(ARCH),aarch64)
 else
   BEARSSL_SRCS := $(filter-out $(addprefix $(BEARSSL_DIR)/src/,$(BEARSSL_SKIP)), \
                     $(wildcard $(BEARSSL_DIR)/src/*/*.c) $(BEARSSL_DIR)/src/settings.c) \
-                  kernel/third_party/cacerts/mozilla_tas.c
+                  kernel/third_party/cacerts/mozilla_tas.c kernel/third_party/tweetnacl/tweetnacl.c
 endif
+# Для теста сетевых папок: AES, GCM, CCM и MD5 сверх того, что собрано для подписи.
+SMB_SRCS     := hash/md5 hash/sha2big hash/ghash_ctmul64 aead/gcm aead/ccm symcipher/aes_ct64 symcipher/aes_ct64_enc symcipher/aes_ct64_ctr symcipher/aes_ct64_ctrcbc
+SMB_TEST_OBJ := $(patsubst %,build/tests/smb/%.o,$(notdir $(SMB_SRCS)))
+# Для теста SSH: протокол целиком, BearSSL без кода под отдельные процессоры, TweetNaCl.
+SSH_TEST_OBJ := $(patsubst kernel/src/net/ssh/%.cpp,build/tests/ssh/%.o,$(wildcard kernel/src/net/ssh/*.cpp)) build/tests/ssh/test_ssh.o \
+                build/tests/ssh/tweetnacl.o $(patsubst $(BEARSSL_DIR)/src/%.c,build/tests/ssh/bear/%.o,$(filter-out $(BEARSSL_DIR)/src/ssl/% $(BEARSSL_DIR)/src/x509/% $(addprefix $(BEARSSL_DIR)/src/,$(BEARSSL_SKIP)),$(wildcard $(BEARSSL_DIR)/src/*/*.c) $(BEARSSL_DIR)/src/settings.c))
+SSH_TEST_CXX := g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc
+BT_TEST_OBJ  := $(filter build/tests/ssh/bear/%,$(SSH_TEST_OBJ))
+# Для теста подписи обновления на хосте.
+SIGN_SRCS    := ec/ecdsa_i31_vrfy_asn1.c ec/ecdsa_i31_vrfy_raw.c ec/ecdsa_i31_bits.c ec/ecdsa_atr.c ec/ec_p256_m31.c \
+                ec/ec_secp256r1.c ec/ec_secp384r1.c \
+                ec/ec_secp521r1.c mac/hmac.c hash/sha1.c symcipher/chacha20_ct.c symcipher/poly1305_ctmul.c hash/sha2small.c hash/mgf1.c $(patsubst $(BEARSSL_DIR)/src/%,%,$(wildcard $(BEARSSL_DIR)/src/int/i31_*.c $(BEARSSL_DIR)/src/codec/*.c)) int/i32_div32.c
+print-sign-srcs:
+	@echo $(SIGN_SRCS)
 BEARSSL_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(BEARSSL_SRCS))
 CC ?= cc
 ifeq ($(CXX),x86_64-elf-g++)
@@ -222,10 +236,19 @@ PLM_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-p
               -mno-red-zone -mcmodel=kernel -msse -msse2 -mfpmath=sse -fno-math-errno -w \
               -Ikernel/third_party/libc/include -Ikernel/third_party/musl_math
 
+# Чужие архивы: RAR из libarchive, 7z из LZMA SDK.
+ARC_SRCS := $(wildcard kernel/third_party/libarchive/*.c) $(wildcard kernel/third_party/libarchive_compat/*.c) \
+            $(wildcard kernel/third_party/lzma/*.c)
+QR_SRC := kernel/third_party/qrcodegen/qrcodegen.c
+ARC_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(ARC_SRCS) $(QR_SRC))
+ARC_DEFS := -DZ7_PPMD_SUPPORT -DZ7_EXTRACT_ONLY -Ikernel/third_party/libarchive_compat -Ikernel/third_party/libarchive -Ikernel/third_party/lzma
+
 H264_DIR := kernel/third_party/openh264
 H264_INC := -Ikernel/third_party/openh264_compat -I$(H264_DIR)/codec/api/wels \
             -I$(H264_DIR)/codec/common/inc -I$(H264_DIR)/codec/decoder/core/inc \
             -I$(H264_DIR)/codec/decoder/plus/inc
+H264_ENC_INC := -I$(H264_DIR)/codec/encoder/core/inc -I$(H264_DIR)/codec/encoder/plus/inc \
+            -I$(H264_DIR)/codec/processing/interface -I$(H264_DIR)/codec/processing/src/common
 ifeq ($(ARCH),aarch64)
   H264_SRCS :=
 else
@@ -233,14 +256,20 @@ else
                  $(wildcard $(H264_DIR)/codec/common/src/*.cpp)) \
                $(wildcard $(H264_DIR)/codec/decoder/core/src/*.cpp) \
                $(wildcard $(H264_DIR)/codec/decoder/plus/src/*.cpp) \
+               $(wildcard $(H264_DIR)/codec/encoder/core/src/*.cpp) \
+               $(wildcard $(H264_DIR)/codec/encoder/plus/src/*.cpp) \
+               $(wildcard $(H264_DIR)/codec/processing/src/*/*.cpp) \
                kernel/third_party/openh264_compat/yvak_wels.cpp
 endif
+H264_ENC_OBJS := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(filter $(H264_DIR)/codec/encoder/% $(H264_DIR)/codec/processing/%,$(H264_SRCS)))
 H264_OBJS := $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(H264_SRCS))
 ifeq ($(ARCH),aarch64)
   H264_ASM_SRCS :=
 else
   H264_ASM_SRCS := $(filter-out %/asm_inc.asm,$(wildcard $(H264_DIR)/codec/common/x86/*.asm) \
-                     $(wildcard $(H264_DIR)/codec/decoder/core/x86/*.asm))
+                     $(wildcard $(H264_DIR)/codec/decoder/core/x86/*.asm) \
+                     $(wildcard $(H264_DIR)/codec/encoder/core/x86/*.asm) \
+                     $(wildcard $(H264_DIR)/codec/processing/src/x86/*.asm))
 endif
 H264_ASM_OBJS := $(patsubst kernel/%.asm,$(OBJDIR)/%.asm.o,$(H264_ASM_SRCS))
 # Без AVX2: ядро хранит только состояние SSE (fxsave), регистров ymm в нём нет.
@@ -282,7 +311,7 @@ OPUS_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-
                -DNONTHREADSAFE_PSEUDOSTACK -DGLOBAL_STACK_SIZE=200000 \
                -Ikernel/third_party/libc/include $(OPUS_INC)
 
-OBJS     := $(BEARSSL_OBJS) $(UACPI_OBJS) $(ATH_OBJS) $(QJS_OBJS) $(MPY_OBJS) $(PLM_OBJS) $(OPUS_OBJS) $(H264_OBJS) $(H264_ASM_OBJS) $(FDK_OBJS) $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
+OBJS     := $(BEARSSL_OBJS) $(UACPI_OBJS) $(ATH_OBJS) $(QJS_OBJS) $(MPY_OBJS) $(PLM_OBJS) $(OPUS_OBJS) $(H264_OBJS) $(H264_ASM_OBJS) $(FDK_OBJS) $(ARC_OBJS) $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
             $(patsubst kernel/%.S,$(OBJDIR)/%.S.o,$(SRCS_ASM))
 
 AI_SRCS := kernel/src/audio/edition.cpp $(wildcard kernel/src/ai/*.cpp) $(wildcard kernel/src/js/*.cpp) $(wildcard kernel/src/web/*.cpp) $(wildcard kernel/src/ui/*.cpp) $(wildcard kernel/src/desk/*.cpp) $(wildcard kernel/src/media/*.cpp) $(wildcard kernel/src/doc/*.cpp)
@@ -291,13 +320,13 @@ AI_CXXFLAGS := $(filter-out -mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only,$(CX
                -msse -msse2 -mfpmath=sse -fno-math-errno
 
 USER_PROGS := hello catch paint tetris snake 2048 mines arkanoid pong life mandel matrix calc sekundomer \
-              labirint shesterni trassa
+              labirint shesterni trassa ceh
 USER_BINS  := $(patsubst %,$(BUILD)/userland/%.bin,$(USER_PROGS))
 UCFLAGS    := --target=x86_64-elf -ffreestanding -fPIC -fno-stack-protector \
               -mno-sse -mno-mmx -mno-red-zone -mgeneral-regs-only -O2 -Wall -Iuserland
 # Программам с числами с плавающей точкой (Мандельброт): SSE2 и double. Ядро сохраняет
 # FPU потока при переключении и на входе в свои вызовы (syscall.cpp), так что можно.
-USER_FP_PROGS := mandel calc
+USER_FP_PROGS := mandel calc ceh trassa labirint shesterni
 UCFLAGS_FP := --target=x86_64-elf -ffreestanding -fPIC -fno-stack-protector \
               -msse2 -mfpmath=sse -fno-math-errno -fno-jump-tables -mno-red-zone -O2 -Wall -Iuserland
 
@@ -483,6 +512,23 @@ $(OBJDIR)/%.c.o: kernel/%.c
 	@mkdir -p $(@D)
 	$(KCC) $(BEARSSL_CFLAGS) -MMD -MP -c $< -o $@
 
+build/tests/ssh/bear/%.o: $(BEARSSL_DIR)/src/%.c
+	@mkdir -p $(@D)
+	@$(CC) -O2 -w -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -c $< -o $@
+build/tests/ssh/tweetnacl.o: kernel/third_party/tweetnacl/tweetnacl.c
+	@mkdir -p $(@D)
+	@$(CC) -O2 -w -c $< -o $@
+build/tests/ssh/%.o: kernel/src/net/ssh/%.cpp $(wildcard kernel/src/net/ssh/*.hpp)
+	@mkdir -p $(@D)
+	$(SSH_TEST_CXX) -c $< -o $@
+build/tests/ssh/test_ssh.o: tests/test_ssh.cpp $(wildcard kernel/src/net/ssh/*.hpp)
+	@mkdir -p $(@D)
+	$(SSH_TEST_CXX) -c $< -o $@
+$(BUILD)/tests/test_ssh: $(SSH_TEST_OBJ)
+	@$(SSH_TEST_CXX) -o $@ $^
+$(BUILD)/tests/test_bt: tests/test_bt.cpp $(filter-out %/service.cpp %/sound.cpp %/pan.cpp,$(wildcard kernel/src/net/bt/*.cpp)) $(wildcard kernel/src/net/bt/*.hpp) kernel/src/net/bt/btfw.S $(BT_TEST_OBJ)
+	@$(SSH_TEST_CXX) -o $@ $(filter %.cpp %.o %.S,$^)
+
 $(OBJDIR)/%.S.o: kernel/%.S
 	@mkdir -p $(@D)
 	$(CXX) $(ASFLAGS) -c $< -o $@
@@ -513,6 +559,10 @@ $(PLM_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
 	@mkdir -p $(@D)
 	$(KCC) $(PLM_CFLAGS) -MMD -MP -c $< -o $@
 
+$(ARC_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(@D)
+	$(KCC) $(PLM_CFLAGS) $(ARC_DEFS) -MMD -MP -c $< -o $@
+
 $(FDK_OBJS): $(OBJDIR)/%.cpp.o: kernel/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(FDK_CXXFLAGS) -MMD -MP -c $< -o $@
@@ -521,6 +571,9 @@ $(H264_ASM_OBJS): $(OBJDIR)/%.asm.o: kernel/%.asm
 	@mkdir -p $(@D)
 	nasm $(H264_ASMFLAGS) -o $@ $<
 
+# У кодировщика и декодера есть заголовки с одинаковыми именами: каждому свои пути.
+$(H264_ENC_OBJS): H264_CXXFLAGS := $(filter-out -I%,$(H264_CXXFLAGS)) -Ikernel/third_party/libc/include \
+            -Ikernel/third_party/openh264_compat -I$(H264_DIR)/codec/api/wels -I$(H264_DIR)/codec/common/inc $(H264_ENC_INC)
 $(H264_OBJS): $(OBJDIR)/%.cpp.o: kernel/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(H264_CXXFLAGS) -MMD -MP -c $< -o $@
@@ -534,11 +587,17 @@ PACKDIR := $(BUILD)/gen
 $(PACKDIR)/%.z: kernel/assets/% tools/packasset.py
 	@mkdir -p $(@D)
 	python3 tools/packasset.py $< $@
-$(OBJDIR)/src/ui/assets.S.o: $(PACKDIR)/ui.ykf2.z $(PACKDIR)/ui.yki2.z
-$(OBJDIR)/src/ui/assets.S.o $(OBJDIR)/src/ui/unifontasset.S.o: ASFLAGS += -I$(PACKDIR)
+$(OBJDIR)/src/ui/assets.S.o: $(PACKDIR)/ui.ykf2.z $(PACKDIR)/ui.yki2.z kernel/assets/fonts.ypf
+$(OBJDIR)/src/ui/assets.S.o: ASFLAGS += -Ikernel/assets
+$(OBJDIR)/src/ui/assets.S.o $(OBJDIR)/src/ui/unifontasset.S.o $(OBJDIR)/src/ui/spellasset.S.o: ASFLAGS += -I$(PACKDIR)
 $(OBJDIR)/src/tg/tlasset.S.o: kernel/assets/tl.bin
 $(OBJDIR)/src/ui/emojiasset.S.o: kernel/assets/emoji.bin
 $(OBJDIR)/src/ui/unifontasset.S.o: $(PACKDIR)/unifont.bin.z
+$(OBJDIR)/src/desk/connectapk.S.o: ASFLAGS += -Ikernel/assets
+$(OBJDIR)/src/desk/connectapk.S.o: kernel/assets/connect.apk
+$(OBJDIR)/src/desk/newyear_assets.S.o: ASFLAGS += -Ikernel/assets
+$(OBJDIR)/src/desk/newyear_assets.S.o: kernel/assets/newyear.bin kernel/assets/newyear.mp3
+$(OBJDIR)/src/ui/spellasset.S.o: $(PACKDIR)/spell-ru.bin.z $(PACKDIR)/spell-en.bin.z
 # Сведения о сборке для "О системе": коммит, дата, компилятор, строки кода.
 # Файл переписывается, только когда что-то поменялось.
 $(PACKDIR)/buildinfo.hpp: FORCE
@@ -566,7 +625,7 @@ build/vdso.so: kernel/src/lx/vdso/vdso.c kernel/src/lx/vdso/vdso.map kernel/src/
 
 -include $(OBJS:.o=.d)
 
-$(BUILD)/userland/%.bin: userland/%.c userland/yvakos.h userland/yvlib.h userland/yvgfx.h userland/yvui.h userland/user.ld
+$(BUILD)/userland/%.bin: userland/%.c userland/yvakos.h userland/yvlib.h userland/yvgfx.h userland/yvui.h userland/yv3d.h userland/yv3dmesh.h userland/yv3dapp.h userland/user.ld
 	@mkdir -p $(@D)
 	clang $(if $(filter $*,$(USER_FP_PROGS)),$(UCFLAGS_FP),$(UCFLAGS)) -c $< -o $(BUILD)/userland/$*.o
 	@# Программы грузятся не по адресу компоновки и ничего не перемещают: абсолютный
@@ -670,6 +729,8 @@ TG_BEARSSL := $(addprefix $(BEARSSL_DIR)/src/,hash/sha1.c hash/sha2small.c hash/
 
 test:
 	@mkdir -p $(BUILD)/tests
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -o $(BUILD)/tests/test_newyear tests/test_newyear.cpp kernel/src/desk/newyear_show.cpp
+	@$(BUILD)/tests/test_newyear
 	@# Python: те же исходники MicroPython и порт, что в ядре; ядро заменено заглушками.
 	gcc -std=gnu11 -O1 -g -w -fomit-frame-pointer -I$(MPY_DIR) -o $(BUILD)/tests/test_python tests/test_python.c \
 	    $(filter-out %/port/modyvak.c,$(MPY_SRCS)) $(MPY_DIR)/port/modyvak.c -lm -lpthread
@@ -794,6 +855,12 @@ test:
 	    -o $(BUILD)/tests/test_jack tests/test_jack.cpp
 	@$(BUILD)/tests/test_jack
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_music_cache tests/test_music_cache.cpp
+	@$(BUILD)/tests/test_music_cache
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_player tests/test_player.cpp
+	@$(BUILD)/tests/test_player
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_winter tests/test_winter.cpp
 	@$(BUILD)/tests/test_winter
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
@@ -847,6 +914,9 @@ test:
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -Itests -o $(BUILD)/tests/test_hidtouch tests/test_hidtouch.cpp
 	@$(BUILD)/tests/test_hidtouch
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_hidinput tests/test_hidinput.cpp
+	@$(BUILD)/tests/test_hidinput
 	@g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_cdcncm tests/test_cdcncm.cpp
 	@$(BUILD)/tests/test_cdcncm
@@ -856,6 +926,12 @@ test:
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_uac tests/test_uac.cpp
 	@$(BUILD)/tests/test_uac
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_uvc tests/test_uvc.cpp
+	@$(BUILD)/tests/test_uvc
+	clang -O1 -g -Wall -Wextra -Wno-unused-function -fno-math-errno -msse2 -fsanitize=address,undefined \
+	    -o $(BUILD)/tests/test_yv3d tests/test_yv3d.c -lpthread
+	@$(BUILD)/tests/test_yv3d
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_micring tests/test_micring.cpp
 	@$(BUILD)/tests/test_micring
@@ -905,12 +981,20 @@ test:
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_widget_look tests/test_widget_look.cpp kernel/src/desk/widget_look.cpp
 	@$(BUILD)/tests/test_widget_look
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_ylayer tests/test_ylayer.cpp kernel/src/media/ylayer.cpp kernel/src/media/ylayerenc.cpp
+	@$(BUILD)/tests/test_ylayer 1
+	@$(BUILD)/tests/test_ylayer 2
+	@$(BUILD)/tests/test_ylayer 3
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
-	    -o $(BUILD)/tests/test_tags tests/test_tags.cpp kernel/src/media/tags.cpp
+	    -o $(BUILD)/tests/test_tags tests/test_tags.cpp kernel/src/media/tags.cpp kernel/src/media/ylayer.cpp
 	@$(BUILD)/tests/test_tags $(ANTHEM)
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_hotkeys tests/test_hotkeys.cpp kernel/src/desk/hotkeys.cpp
 	@$(BUILD)/tests/test_hotkeys
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_layouts tests/test_layouts.cpp kernel/src/drivers/layouts.cpp
+	@$(BUILD)/tests/test_layouts
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -o $(BUILD)/tests/test_codepage tests/test_codepage.cpp kernel/src/lib/codepage.cpp
 	@$(BUILD)/tests/test_codepage
@@ -947,6 +1031,20 @@ test:
 	$(CXX) -std=c++20 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Ikernel/src \
 	    -o $(BUILD)/tests/test_update tests/test_update.cpp kernel/src/update/list.cpp
 	@$(BUILD)/tests/test_update
+	@mkdir -p $(BUILD)/tests/sign
+	(cd $(BUILD)/tests/sign && gcc -O2 -w -I$(CURDIR)/$(BEARSSL_DIR)/src -I$(CURDIR)/$(BEARSSL_DIR)/inc -c $(addprefix $(CURDIR)/$(BEARSSL_DIR)/src/,$(SIGN_SRCS)) && \
+	    g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I$(CURDIR)/kernel/src -I$(CURDIR)/$(BEARSSL_DIR)/inc \
+	    -o ../test_update_sign $(CURDIR)/tests/test_update_sign.cpp *.o)
+	@$(BUILD)/tests/test_update_sign
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_sealed tests/test_sealed.cpp $(BUILD)/tests/sign/*.o
+	@$(BUILD)/tests/test_sealed
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_backup tests/test_backup.cpp $(BUILD)/tests/sign/*.o
+	@$(BUILD)/tests/test_backup
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_pdfwrite tests/test_pdfwrite.cpp
+	@$(BUILD)/tests/test_pdfwrite
 	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_wifi
 	@$(BUILD)/tests/test_wifi
 	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_rtl8192eu
@@ -955,6 +1053,81 @@ test:
 	@$(BUILD)/tests/test_iwn
 	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_iwx
 	@$(BUILD)/tests/test_iwx
+	$(MAKE) --no-print-directory -j8 $(SMB_TEST_OBJ)
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_ssh
+	@$(BUILD)/tests/test_ssh
+	@python3 tests/test_ssh.py $(BUILD)/tests/test_ssh
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_bt
+	@$(BUILD)/tests/test_bt
+	g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -o $(BUILD)/tests/test_btusb tests/test_btusb.cpp
+	@$(BUILD)/tests/test_btusb
+	g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -o $(BUILD)/tests/test_hdainput tests/test_hdainput.cpp
+	@$(BUILD)/tests/test_hdainput
+	g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -o $(BUILD)/tests/test_rot tests/test_rot.cpp
+	@$(BUILD)/tests/test_rot
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_smb tests/test_smb.cpp $(SMB_TEST_OBJ) $(BUILD)/tests/sign/*.o
+	@$(BUILD)/tests/test_smb
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_pdf
+	@$(BUILD)/tests/test_pdf
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_print tests/test_print.cpp
+	@$(BUILD)/tests/test_print
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_vecfont tests/test_vecfont.cpp
+	@$(BUILD)/tests/test_vecfont
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -o $(BUILD)/tests/test_bundle tests/test_bundle.cpp
+	@$(BUILD)/tests/test_bundle
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_preset tests/test_preset.cpp $(BUILD)/tests/sign/*.o
+	@$(BUILD)/tests/test_preset
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src -I$(BEARSSL_DIR)/inc \
+	    -o $(BUILD)/tests/test_link tests/test_link.cpp $(BUILD)/tests/sign/*.o
+	@$(BUILD)/tests/test_link
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_ntp tests/test_ntp.cpp
+	@$(BUILD)/tests/test_ntp
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_cliphist tests/test_cliphist.cpp
+	@$(BUILD)/tests/test_cliphist
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_undo tests/test_undo.cpp
+	@$(BUILD)/tests/test_undo
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_overview tests/test_overview.cpp
+	@$(BUILD)/tests/test_overview
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_session tests/test_session.cpp
+	@$(BUILD)/tests/test_session
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_dnd tests/test_dnd.cpp
+	@$(BUILD)/tests/test_dnd
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_recplan tests/test_recplan.cpp
+	@$(BUILD)/tests/test_recplan
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_video tests/test_video.cpp
+	@$(BUILD)/tests/test_video
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_photo tests/test_photo.cpp
+	@$(BUILD)/tests/test_photo
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_weather tests/test_weather.cpp
+	@$(BUILD)/tests/test_weather
+	gcc -O1 -g -Wall -c $(QR_SRC) -o $(BUILD)/tests/qrcodegen.o
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_share tests/test_share.cpp $(BUILD)/tests/qrcodegen.o
+	@$(BUILD)/tests/test_share
+	g++ -std=c++20 -O2 -g -Wall -Wextra -fsanitize=address,undefined -include cstdlib -Ikernel/src \
+	    -o $(BUILD)/tests/test_spell tests/test_spell.cpp
+	@$(BUILD)/tests/test_spell
+	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_filetools tests/test_filetools.cpp
+	@$(BUILD)/tests/test_filetools
+	@mkdir -p $(BUILD)/tests/arc
+	for f in $(ARC_SRCS); do gcc -O1 -g -w -fsanitize=address $(ARC_DEFS) -c $$f -o $(BUILD)/tests/arc/$$(basename $$f).o || exit 1; done; \
+	    g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address -o $(BUILD)/tests/test_arc tests/test_arc.cpp $(BUILD)/tests/arc/*.o
+	@$(BUILD)/tests/test_arc
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -DEXAMPLES='$(subst $(eval) ,$(COMMA),$(patsubst %,"%",$(wildcard examples/cc/*.c)))' \
 	    -o $(BUILD)/tests/test_cc tests/test_cc.cpp $(wildcard kernel/src/lang/cc*.cpp)
@@ -1000,15 +1173,19 @@ test:
 	    -o $(BUILD)/tests/test_fat tests/test_fat.cpp tests/stubs_fat.cpp kernel/src/lib/string.cpp \
 	    $(addprefix kernel/src/fs/,vfat.cpp extfs.cpp ntfs.cpp isofs.cpp btrfs.cpp xfs.cpp)
 	@if command -v mkfs.fat >/dev/null && command -v fsck.fat >/dev/null; then \
-	  for cfg in "12 4 1" "16 64 4" "32 300 6"; do set -- $$cfg; img=$(BUILD)/tests/fat$$1.img; \
+	  pids=; for cfg in "12 4 1" "16 64 4" "32 300 6"; do ( set -- $$cfg; img=$(BUILD)/tests/fat$$1.img; \
 	    rm -f $$img; truncate -s $${2}M $$img; mkfs.fat -F $$1 $$img >/dev/null; \
-	    $(BUILD)/tests/test_fat $$img $$3 && fsck.fat -n $$img >/dev/null && echo "FAT$$1: ok" || exit 1; \
-	  done; else echo "mkfs.fat нет, тест FAT пропущен"; fi
+	    $(BUILD)/tests/test_fat $$img $$3 && fsck.fat -n $$img >/dev/null && echo "FAT$$1: ok" ) & pids="$$pids $$!"; \
+	  done; for p in $$pids; do wait $$p || exit 1; done; else echo "mkfs.fat нет, тест FAT пропущен"; fi
 	@if command -v mkfs.exfat >/dev/null && command -v fsck.exfat >/dev/null; then \
-	  for cfg in "64 1 4K" "300 2 32K"; do set -- $$cfg; img=$(BUILD)/tests/exfat$$1.img; \
+	  pids=; for cfg in "64 1 4K" "300 2 32K"; do ( set -- $$cfg; img=$(BUILD)/tests/exfat$$1.img; \
 	    rm -f $$img; truncate -s $${1}M $$img; mkfs.exfat -c $$3 $$img >/dev/null; \
-	    $(BUILD)/tests/test_fat $$img $$2 >/dev/null && fsck.exfat -n $$img >/dev/null && echo "exFAT $$3: ok" || exit 1; \
-	  done; else echo "mkfs.exfat нет, тест exFAT пропущен"; fi
+	    $(BUILD)/tests/test_fat $$img $$2 >/dev/null && fsck.exfat -n $$img >/dev/null && echo "exFAT $$3: ok" ) & pids="$$pids $$!"; \
+	  done; for p in $$pids; do wait $$p || exit 1; done; else echo "mkfs.exfat нет, тест exFAT пропущен"; fi
+	@# Отложенная запись: что идёт под замком ФС, гонки с правкой и удалением.
+	g++ -std=c++20 -g -O1 -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
+	    -o $(BUILD)/tests/test_writeback tests/test_writeback.cpp kernel/src/fs/writeback.cpp
+	@$(BUILD)/tests/test_writeback
 	@# Документы: образцы всех форматов сверяются с эталонами, под ASan.
 	g++ -std=c++20 -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -Ikernel/src \
 	    -o $(BUILD)/tests/test_office tests/test_office.cpp $(addprefix kernel/src/doc/,office.cpp zipdocs.cpp textdocs.cpp msoffice.cpp)
@@ -1299,3 +1476,35 @@ sdimg-rpi4: kernel8
 
 clean:
 	rm -rf $(BUILD)
+
+# Чтение PDF собирается из восьми файлов ядра: по одному и разом, так втрое быстрее.
+PDF_TEST_SRC := tests/test_pdf.cpp kernel/src/doc/pdf.cpp $(addprefix kernel/src/ui/,gfx.cpp text.cpp image.cpp vecface.cpp png.cpp jpeg.cpp)
+PDF_TEST_OBJ := $(PDF_TEST_SRC:%.cpp=$(BUILD)/tests/obj/%.o)
+$(PDF_TEST_OBJ): $(BUILD)/tests/obj/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	g++ -std=c++20 -O1 -g -MMD -fsanitize=address,undefined -Ikernel/src -c $< -o $@
+$(BUILD)/tests/test_pdf: $(PDF_TEST_OBJ)
+	g++ -fsanitize=address,undefined $^ -o $@
+-include $(PDF_TEST_OBJ:.o=.d)
+
+define SMB_OBJ
+build/tests/smb/$(notdir $(1)).o: $(BEARSSL_DIR)/src/$(1).c
+	@mkdir -p $$(@D)
+	gcc -O2 -w -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src -c $$< -o $$@
+endef
+$(foreach f,$(SMB_SRCS),$(eval $(call SMB_OBJ,$(f))))
+
+# Автономная версия новогоднего отсчёта для телефонов.
+.PHONY: newyear-web
+newyear-web: $(BUILD)/newyear/index.html
+$(BUILD)/newyear/show.wasm: tools/newyear_web/wasm.cpp kernel/src/desk/newyear_show.cpp kernel/src/desk/newyear_show.hpp kernel/src/types.h
+	@mkdir -p $(@D)
+	clang++ --target=wasm32 -std=c++20 -O3 -flto -ffreestanding -fno-exceptions -fno-rtti \
+	    -nostdlib -Ikernel/src -Wl,--no-entry,--export=buffer,--export=setup,--export=draw,--export=fast,--strip-all \
+	    -o $@ $(filter %.cpp,$^)
+$(BUILD)/newyear/index.html: $(BUILD)/newyear/show.wasm tools/newyear_web/index.html tools/newyear_web/pack.py kernel/assets/newyear.bin kernel/assets/newyear.mp3
+	python3 tools/newyear_web/pack.py $< $@
+
+.PHONY: newyear-qr
+newyear-qr: newyear-web
+	python3 tools/newyear_web/share.py $(BUILD)/newyear/index.html "$(NY_HOST)"

@@ -76,12 +76,22 @@ public:
     virtual void paint(Painter& p) { (void)p; }
     virtual void onMouse(const MouseEvent& e) { (void)e; }
     virtual bool onKey(const KeyEvent& e) { (void)e; return false; }
+    // Мышь захвачена (wm::lockMouse): сдвиг в точках, кнопки BTN_*, колесо.
+    virtual void onMouseMoved(int dx, int dy, int buttons, int dz) { (void)dx; (void)dy; (void)buttons; (void)dz; }
     virtual void onResize() {}
+    // Вставить из буфера обмена, как по Ctrl+V. У терминалов это сочетание занято, у них своё.
+    virtual void onPaste();
     virtual void onFocus(bool focused) { (void)focused; }
     virtual void onTimer() {}
     virtual bool onCloseRequest() { return true; }
     virtual int  cursorAt(int x, int y) { (void)x; (void)y; return CUR_ARROW; }
     virtual void onThemeChanged() {}
+    // Что открыто в окне, чтобы вернуть после перезагрузки (desk/restore.cpp): i-й файл,
+    // папка или адрес. Первый уходит программе при запуске, остальные в sessionOpen.
+    virtual bool sessionItem(int i, char* out, int cap) { (void)i; (void)out; (void)cap; return false; }
+    virtual int  sessionCurrent() { return 0; }
+    virtual void sessionOpen(const char* item) { (void)item; }
+    virtual void sessionSelect(int i) { (void)i; }      // всё открыто, показать вкладку i
 
     virtual int  onDragOver(int x, int y, const DragData& d) { (void)x; (void)y; (void)d; return DROP_NONE; }
     virtual void onDragLeave() {}
@@ -191,6 +201,10 @@ bool touchRecent(u64 ms);
 // Окно забирает касания в своей области себе (читает touch::pollContact): пальцы там
 // не превращаются в мышь. nullptr - отпустить. Закрываясь, окно обязано отпустить.
 void setTouchGrab(Window* w);
+// Захват мыши для игр: указатель спрятан и стоит, окно получает сдвиги. Снимается сам:
+// Esc, другое окно в фокусе, закрытие. nullptr - отпустить.
+void lockMouse(Window* w);
+Window* mouseLock();
 Window* touchGrab();
 // Поле ввода получило фокус: рабочий стол решает, выдвигать ли экранную клавиатуру.
 using TextFocusHook = void (*)();
@@ -235,6 +249,10 @@ void setWorkspaceCount(int count);
 void setWorkspace(int index);
 void moveToWorkspace(Window* w, int index);
 bool onWorkspace(const Window* w);
+void dropWorkspace(int index);         // убрать стол, его окна переезжают на соседний
+bool alive(const Window* w);           // окно ещё на экране, указатель на него не протух
+int  outputIndex(int x, int y);        // монитор под точкой, иначе главный
+void paintWallpaper(Painter& p, int output, Rect to);
 // Переносит окно на соседний монитор, сохраняя положение внутри экрана.
 void moveToNextOutput(Window* w);
 // Запомненное положение окон. Хранит настройки стол: у wm нет доступа к файлам.
@@ -284,6 +302,8 @@ void parkWindows(bool park);
 bool videoPlaneActive();
 // Кадр видео окна. true: ушёл на плоскость карты, перерисовывать окно не надо.
 bool presentVideo(Window* w, const Surface& frame, Rect clientArea);
+// Поверх кадра надо рисовать (субтитры): убрать его с плоскости видеокарты.
+void dropVideo(Window* w);
 // Правило окна применяется один раз, когда окно появилось.
 void setRuleHook(Fn<void(Window*)> apply);
 void setPlacementHooks(Fn<bool(const char*, Rect&)> recall, Fn<void(const char*, Rect)> remember);
@@ -309,6 +329,10 @@ void setTitleMenuHook(Fn<void(Window*, int, int)> hook);
 void setChangeHook(Fn<void()> hook);
 
 Point cursorPos();
+// Ввод с телефона (desk/connect.cpp). Зовёт поток интерфейса.
+void pointerInput(int x, int y, int buttons, int wheel);
+void keyInput(const KeyEvent& e);
+u32 flushes();                       // растёт с каждым выведенным кадром
 int   mouseButtons();       // какие кнопки зажаты сейчас
 void setCursorOverride(int kind);
 void refreshCursor(Window* w);      // окно сменило cursorAt без движения мыши
@@ -325,5 +349,7 @@ const char* backendName();
 bool inputGrab();
 
 bool screenshot(Surface& out);
+// Готовый кадр куском r (логические точки) в пикселях монитора: для лупы и записи экрана.
+bool copyRegion(Rect r, Surface& out);
 }
 }

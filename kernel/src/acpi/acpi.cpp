@@ -22,6 +22,10 @@
 #include "../lib/klog.hpp"
 #include "../lib/mutex.hpp"
 #include "../desk/desk.hpp"
+#include "../fs/journal.hpp"
+#include "../fs/ramfs.hpp"
+#include "../version.hpp"
+#include "../lib/string.h"
 
 namespace yvak::acpi {
 namespace {
@@ -30,6 +34,7 @@ constexpr u32 POLL_MS = 20;            // SCI опросом
 constexpr u32 BATTERY_EVERY_MS = 10000;
 
 volatile bool g_ready = false;
+bool g_off = false;
 Battery g_bat;
 Mutex g_batLock;
 volatile int g_ac = -1, g_lid = -1;
@@ -46,7 +51,9 @@ void recordHistory() {
     if (g_histN < HISTORY_MAX) ++g_histN;
 }
 
-uacpi_namespace_node* g_batNode = nullptr;
+constexpr int MAX_BATS = 4;
+uacpi_namespace_node* g_batNodes[MAX_BATS] = {};
+int g_bats = 0;
 uacpi_namespace_node* g_acNode = nullptr;
 uacpi_namespace_node* g_lidNode = nullptr;
 
@@ -187,15 +194,14 @@ void ecEnableGpe() {
 }
 
 // ---------------- Устройства ----------------
-bool present(uacpi_namespace_node* n) {
-    u64 sta = 0xF;
-    if (uacpi_eval_simple_integer(n, "_STA", &sta) != UACPI_STATUS_OK) return true;   // нет _STA - есть
-    return sta & 1;
-}
-
 uacpi_iteration_decision firstDevice(void* user, uacpi_namespace_node* node, uacpi_u32) {
     *static_cast<uacpi_namespace_node**>(user) = node;
     return UACPI_ITERATION_DECISION_BREAK;
+}
+
+uacpi_iteration_decision nextBattery(void*, uacpi_namespace_node* node, uacpi_u32) {
+    if (g_bats < MAX_BATS) g_batNodes[g_bats++] = node;
+    return UACPI_ITERATION_DECISION_CONTINUE;
 }
 
 u32 pkgInt(uacpi_object_array& a, u32 i) {
@@ -207,10 +213,10 @@ u32 pkgInt(uacpi_object_array& a, u32 i) {
 constexpr u32 ACPI_UNKNOWN = 0xFFFFFFFF;
 
 // _BIX (новый) или _BIF (старый): единицы, проектная и последняя полная ёмкость, модель.
-void readBatteryInfo(Battery& b) {
+void readBatteryInfo(uacpi_namespace_node* node, Battery& b) {
     uacpi_object* o = nullptr;
-    bool bix = uacpi_eval_simple_package(g_batNode, "_BIX", &o) == UACPI_STATUS_OK;
-    if (!bix && uacpi_eval_simple_package(g_batNode, "_BIF", &o) != UACPI_STATUS_OK) return;
+    bool bix = uacpi_eval_simple_package(node, "_BIX", &o) == UACPI_STATUS_OK;
+    if (!bix && uacpi_eval_simple_package(node, "_BIF", &o) != UACPI_STATUS_OK) return;
     uacpi_object_array a{};
     if (uacpi_object_get_package(o, &a) == UACPI_STATUS_OK) {
         u32 base = bix ? 1 : 0;
@@ -228,27 +234,94 @@ void readBatteryInfo(Battery& b) {
     uacpi_object_unref(o);
 }
 
+// Есть ли батарея в отсеке: это бит 4, а бит 0 говорит только про сам отсек. У ноутбуков Dell
+// отсеков описано два, и пустой может стоять первым. Нет _STA - батарея на месте.
+bool batteryIn(uacpi_namespace_node* n, u64* raw = nullptr) {
+    u64 sta = 0x1F;
+    if (uacpi_eval_simple_integer(n, "_STA", &sta) != UACPI_STATUS_OK) sta = 0x1F;
+    if (raw) *raw = sta;
+    return sta & 0x10;
+}
+
+void readState(uacpi_namespace_node* n, Battery& b) {
+    uacpi_object* o = nullptr;
+    if (uacpi_eval_simple_package(n, "_BST", &o) != UACPI_STATUS_OK) return;
+    uacpi_object_array a{};
+    if (uacpi_object_get_package(o, &a) == UACPI_STATUS_OK) {
+        u32 st = pkgInt(a, 0);
+        b.discharging = st & 1;
+        b.charging = st & 2;
+        b.critical = st & 4;
+        b.rate = pkgInt(a, 1);
+        b.remainCap = pkgInt(a, 2);
+        b.voltage = pkgInt(a, 3);
+    }
+    uacpi_object_unref(o);
+}
+
+// Две батареи в одних единицах показываются как одна общая.
+void join(Battery& b, const Battery& x) {
+    auto known = [](u32 v) { return v && v != ACPI_UNKNOWN; };
+    auto sum = [&](u32 p, u32 q) { return known(p) && known(q) ? p + q : known(p) ? p : q; };
+    if (b.milliWatts != x.milliWatts) return;
+    b.designCap = sum(b.designCap, x.designCap); b.fullCap = sum(b.fullCap, x.fullCap);
+    b.remainCap = sum(b.remainCap, x.remainCap); b.rate = sum(b.rate, x.rate);
+    b.discharging |= x.discharging; b.charging |= x.charging; b.critical &= x.critical;
+}
+
+// Один раз за запуск: ответы батареи как есть. По ним видно, пуст отсек, молчит контроллер
+// или метод изготовителя вернул не то. Серийный номер не пишем.
+void logRaw(uacpi_namespace_node* n, int bay) {
+    static const struct { const char* method; u32 numbers; } ASK[] = { { "_BIX", 5 }, { "_BIF", 5 }, { "_BST", 4 } };
+    for (const auto& q : ASK) {
+        uacpi_object* o = nullptr;
+        uacpi_status s = uacpi_eval_simple_package(n, q.method, &o);
+        uacpi_object_array a{};
+        if (s != UACPI_STATUS_OK || uacpi_object_get_package(o, &a) != UACPI_STATUS_OK)
+            klog::f("acpi: отсек %d %s: %s\n", bay, q.method, uacpi_status_to_string(s));
+        else
+            klog::f("acpi: отсек %d %s: полей %u: %x %x %x %x %x\n", bay, q.method, (unsigned)a.count, pkgInt(a, 0), pkgInt(a, 1),
+                    pkgInt(a, 2), pkgInt(a, 3), q.numbers > 4 ? pkgInt(a, 4) : 0);
+        if (o) uacpi_object_unref(o);
+    }
+}
+
+// Таблицы ACPI этого компьютера рядом с журналом: без них чужой AML не разобрать.
+void saveTables() {
+    if (!journal::active()) return;
+    static constexpr const char* KINDS[] = { "DSDT", "SSDT" };
+    for (const char* sig : KINDS) {
+        uacpi_table t;
+        if (uacpi_table_find_by_signature(sig, &t) != UACPI_STATUS_OK) continue;
+        for (int i = 0; i < 16; ++i) {
+            const u32 n = t.hdr->length;
+            char path[96];
+            static constexpr char FOLDER[] = "/home/.journal/acpi-";
+            memcpy(path, FOLDER, sizeof FOLDER);
+            char* p = path + sizeof FOLDER - 1;
+            memcpy(p, sig, 4); p += 4;
+            *p++ = '-';
+            // Размер и сумма в имени: флешка ходит по разным компьютерам, таблицы у них свои.
+            for (u32 v = n << 8 | t.hdr->checksum, k = 0; k < 8; ++k) *p++ = "0123456789abcdef"[v >> (28 - 4 * k) & 15];
+            memcpy(p, ".aml", 5);
+            if (n >= sizeof(acpi_sdt_hdr) && n <= 1u << 20 && !fs::resolve(path, nullptr)) fs::writePath(path, reinterpret_cast<const char*>(t.hdr), n);
+            if (uacpi_table_find_next_with_same_signature(&t) != UACPI_STATUS_OK) break;
+        }
+    }
+}
+
 void readBattery() {
     Battery b;
-    if (!g_batNode || !present(g_batNode)) { MutexGuard g(g_batLock); g_bat = b; return; }
-    b.present = true;
-    readBatteryInfo(b);
-    uacpi_object* o = nullptr;
-    if (uacpi_eval_simple_package(g_batNode, "_BST", &o) == UACPI_STATUS_OK) {
-        uacpi_object_array a{};
-        if (uacpi_object_get_package(o, &a) == UACPI_STATUS_OK) {
-            u32 st = pkgInt(a, 0);
-            b.discharging = st & 1;
-            b.charging = st & 2;
-            b.critical = st & 4;
-            b.rate = pkgInt(a, 1);
-            b.remainCap = pkgInt(a, 2);
-            b.voltage = pkgInt(a, 3);
-        }
-        uacpi_object_unref(o);
+    for (int i = 0; i < g_bats; ++i) {
+        if (!batteryIn(g_batNodes[i])) continue;
+        Battery x;
+        x.present = true;
+        readBatteryInfo(g_batNodes[i], x);
+        readState(g_batNodes[i], x);
+        if (b.present) join(b, x); else b = x;
     }
     u32 full = b.fullCap && b.fullCap != ACPI_UNKNOWN ? b.fullCap : b.designCap;
-    if (full && full != ACPI_UNKNOWN && b.remainCap != ACPI_UNKNOWN) {
+    if (b.present && full && full != ACPI_UNKNOWN && b.remainCap != ACPI_UNKNOWN) {
         u32 p = (u32)((u64)b.remainCap * 100 / full);
         b.percent = p > 100 ? 100 : (int)p;
     }
@@ -288,13 +361,18 @@ uacpi_interrupt_ret onPowerButton(uacpi_handle) {
 }
 
 void findDevices() {
-    uacpi_find_devices("PNP0C0A", firstDevice, &g_batNode);
+    uacpi_find_devices("PNP0C0A", nextBattery, nullptr);
     uacpi_find_devices("ACPI0003", firstDevice, &g_acNode);
     uacpi_find_devices("PNP0C0D", firstDevice, &g_lidNode);
-    if (g_batNode) uacpi_install_notify_handler(g_batNode, onNotify, &g_batNode);
+    for (int i = 0; i < g_bats; ++i) uacpi_install_notify_handler(g_batNodes[i], onNotify, &g_bats);
     if (g_acNode) uacpi_install_notify_handler(g_acNode, onNotify, &g_acNode);
     if (g_lidNode) uacpi_install_notify_handler(g_lidNode, onNotify, &g_lidNode);
-    klog::f("acpi: батарея %s, сеть %s, крышка %s\n", g_batNode ? "есть" : "нет", g_acNode ? "есть" : "нет", g_lidNode ? "есть" : "нет");
+    for (int i = 0; i < g_bats; ++i) {
+        u64 sta = 0;
+        bool in = batteryIn(g_batNodes[i], &sta);
+        klog::f("acpi: отсек батареи %d: _STA %x, %s\n", i, (unsigned)sta, in ? "батарея вставлена" : "пусто");
+    }
+    klog::f("acpi: отсеков батареи %d, сеть %s, крышка %s\n", g_bats, g_acNode ? "есть" : "нет", g_lidNode ? "есть" : "нет");
 }
 
 bool step(const char* what, uacpi_status s) {
@@ -303,19 +381,73 @@ bool step(const char* what, uacpi_status s) {
     return false;
 }
 
+// Метка запуска на разделе данных. AML это программа изготовителя платы, и повесить она
+// может всю машину. Пока идёт запуск, метка лежит в файле; осталась она с прошлого раза -
+// значит, тогда мы зависли, и в этой версии системы ACPI больше не трогаем.
+constexpr const char* PROBE = "/home/.journal/acpi-запуск.txt";
+constexpr u32 SURVIVE_MS = 3000;       // столько надо прожить после запуска, чтобы снять метку
+
+bool hungBefore() {
+    fs::Node* f = fs::resolve(PROBE, nullptr);
+    if (!f) return false;
+    char was[64];
+    i64 n = fs::readAt(f, 0, was, sizeof was - 1);
+    was[n > 0 ? n : 0] = 0;
+    return !strcmp(was, YVAK_VERSION);
+}
+void probeBegin() {
+    if (journal::active()) fs::writePath(PROBE, YVAK_VERSION, strlen(YVAK_VERSION));
+}
+void probeEnd() {
+    if (fs::Node* f = fs::resolve(PROBE, nullptr)) fs::remove(f);
+}
+// Строка обязана лежать на флешке раньше, чем начнётся шаг: иначе после зависания
+// не узнать, на чём остановились.
+void announce(const char* what) {
+    klog::f("acpi: шаг: %s\n", what);
+    journal::flush();
+}
+
 bool bringUp() {
     glue::start();
+    announce("разбор таблиц");
     if (!step("разбор таблиц", uacpi_initialize(0))) return false;
+    announce("загрузка AML");
     if (!step("загрузка AML", uacpi_namespace_load())) return false;
     // С этого места события ACPI разбирает uACPI, старый опрос power.cpp их бы отнимал.
     power::handOverEvents();
     ecSetup();
+    announce("инициализация устройств");
     if (!step("инициализация устройств", uacpi_namespace_initialize())) return true;   // наполовину, но события наши
     ecEnableGpe();
     uacpi_install_fixed_event_handler(UACPI_FIXED_EVENT_POWER_BUTTON, onPowerButton, nullptr);
     findDevices();
+    announce("включение событий");
     step("включение GPE", uacpi_finalize_gpe_initialization());
+    announce("чтение батареи и крышки");
     return true;
+}
+
+// Событие, которое встаёт снова сразу после разбора, раз за разом. На M4800 так ведёт себя
+// отсек привода: 50 раз в секунду, ядро занято, журнал пишет на флешку мегабайты. Глушим
+// до перезагрузки. EC не трогаем: у него свои кнопки и батарея.
+constexpr int GPES = 128, STORM_POLLS = 40;
+constexpr u32 STORM_STEP_MS = 100;
+void watchStorms(u64 now) {
+    static u64 s_last = 0;
+    static u8 s_run[GPES] = {};
+    if (now - s_last < STORM_STEP_MS) return;
+    s_last = now;
+    for (int i = 0; i < GPES; ++i) {
+        uacpi_event_info inf = (uacpi_event_info)0;
+        if (i == g_ecGpe || uacpi_gpe_info(nullptr, (u16)i, &inf) != UACPI_STATUS_OK) { s_run[i] = 0; continue; }
+        bool up = (inf & UACPI_EVENT_INFO_HW_STATUS) && (inf & UACPI_EVENT_INFO_ENABLED);
+        s_run[i] = up ? (u8)(s_run[i] + 1) : 0;
+        if (s_run[i] < STORM_POLLS) continue;
+        s_run[i] = 0;
+        uacpi_status s = uacpi_disable_gpe(nullptr, (u16)i);
+        klog::f("acpi: событие GPE %d идёт без остановки, выключаю: %s\n", i, uacpi_status_to_string(s));
+    }
 }
 
 [[noreturn]] void thread() {
@@ -324,21 +456,34 @@ bool bringUp() {
         klog::f("acpi: uACPI выключен настройкой acpi.full=0\n");
         for (;;) sched::nap(3600 * 1000);
     }
+    if (hungBefore() && desk::cfgInt("acpi.full", 1) < 2) {
+        klog::f("acpi: прошлый запуск завис на разборе ACPI, пропускаю (acpi.full=2 включит снова)\n");
+        desk::notify("Питание", "Прошлый запуск завис на разборе ACPI этого компьютера. Теперь он пропущен: "
+                     "заряд батареи и крышка не видны, остальное работает.", "battery");
+        for (;;) sched::nap(3600 * 1000);
+    }
+    probeBegin();
     u64 t0 = msNow();
     bool up = bringUp();
     if (up) {
         readLid();
         readBattery();
         g_ready = true;
+        for (int i = 0; i < g_bats; ++i) logRaw(g_batNodes[i], i);
+        saveTables();
         Battery b; battery(b);
         klog::f("acpi: готово за %u мс; заряд %d%%, %s\n", (unsigned)(msNow() - t0), b.percent,
                 g_ac == 1 ? "от сети" : g_ac == 0 ? "от батареи" : "питание неизвестно");
     }
     u64 lastBat = msNow(), lastHist = msNow();
     if (up) recordHistory();
+    u64 started = msNow();
+    bool probing = true;
     for (;;) {
         sched::nap(POLL_MS);
+        if (probing && msNow() - started >= SURVIVE_MS) { probing = false; probeEnd(); }
         if (!up) continue;
+        watchStorms(msNow());
         glue::pollIrq();
         u64 now = msNow();
         if (g_refresh || now - lastBat >= BATTERY_EVERY_MS) {
@@ -352,7 +497,9 @@ bool bringUp() {
 }
 }
 
+void disable() { g_off = true; }
 void start() {
+    if (g_off) { klog::f("acpi: выключен строкой загрузчика\n"); return; }
     int t = sched::create(thread, 128 * 1024);
     if (t >= 0) sched::setName(t, "ACPI");
 }

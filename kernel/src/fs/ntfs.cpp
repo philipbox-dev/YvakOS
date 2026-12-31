@@ -327,7 +327,7 @@ public:
     static u32 stamp(u64 ft) {
         constexpr u64 SHIFT = 11644473600ull;       // от 1601 до 1970 года, секунд
         u64 s = ft / 10000000;
-        return s > SHIFT && s - SHIFT < 0xFFFFFFFFull ? (u32)(s - SHIFT) : 0;
+        return s > SHIFT ? fromUnix((i64)(s - SHIFT)) : 0;
     }
 
     void entries(const u8* p, u32 n, ListCtx& x) {

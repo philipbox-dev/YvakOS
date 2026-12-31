@@ -9,6 +9,7 @@
 #include "../drivers/xhci.hpp"
 #include "../drivers/touch.hpp"
 #include "../fs/mount.hpp"
+#include "../lib/mutex.hpp"
 #include "../lib/klog.hpp"
 #include "../lib/string.h"
 #include "../ui/core.hpp"
@@ -156,6 +157,8 @@ void selfTestWritten(const char* name, const char* data, u64 len) {
 }
 
 int selfTestText(char* buf, int cap) {
+    static Mutex one;                    // зовут стол и поток отчёта
+    MutexGuard guard(one);
     T t(buf, cap);
     static char body[6144];
     T b(body, sizeof(body));

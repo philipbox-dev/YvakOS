@@ -311,9 +311,10 @@ i64 sysPrctl(Proc* p, Task* t, u64 op, u64 arg) {
 
 u64 nowUs() {
     static u64 bootUnix = 0, bootTicks = 0;
+    static i64 bootShift = 0;
     u64 hz = pit::hz() ? pit::hz() : 1000;
-    if (!bootUnix) { bootUnix = (u64)(rtc::epoch() + UNIX_2000); bootTicks = pit::ticks(); }
-    return bootUnix * 1000000 + (pit::ticks() - bootTicks) * 1000000 / hz;
+    if (!bootUnix) { bootUnix = (u64)(rtc::epoch() + UNIX_2000); bootTicks = pit::ticks(); bootShift = rtc::shiftMs(); }
+    return bootUnix * 1000000 + (pit::ticks() - bootTicks) * 1000000 / hz + (u64)((rtc::shiftMs() - bootShift) * 1000);
 }
 u64 monoUs() { u64 hz = pit::hz() ? pit::hz() : 1000; return pit::ticks() * 1000000 / hz; }
 

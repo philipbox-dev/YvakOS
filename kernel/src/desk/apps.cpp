@@ -1,6 +1,8 @@
 // ЫвакОС - реестр приложений, запуск, открытие файлов, закреплённые и недавние.
+#include "safe.hpp"
 #include "../lib/klog.hpp"
 #include "applist.hpp"
+#include "network.hpp"
 #include "archive.hpp"
 #include "fileutil.hpp"
 #include "../doc/office.hpp"
@@ -21,11 +23,14 @@ namespace yvak::desk {
 namespace {
 const AppInfo APPS[] = {
     { "files",    "Файлы",           "app-files",    "Документы, папки и диски",           "проводник папки документы explorer files",  CAT_WORK,   launchFiles,    false, true },
+    { "find",     "Поиск в файлах",  "app-files",    "По именам и по содержимому",         "поиск найти искать внутри файлов текст содержимое grep search find", CAT_WORK, launchFind, false, false },
+    { "diskmap",  "Карта диска",     "app-files",    "Что занимает место, одинаковые файлы", "карта диск место размер занято дубли одинаковые копии очистка duplicates treemap", CAT_SYSTEM, launchDiskMap, false, false },
+    { "backup",   "Резервные копии", "app-backup",   "Копии файлов на другой диск, прежние версии", "резервная копия бэкап восстановить вернуть версии история backup restore time machine", CAT_SYSTEM, launchBackup, true, false },
     { "notepad",  "Редактор",        "app-notepad",  "Тексты и код, вкладками",             "текст редактор блокнот notepad kate txt editor код",         CAT_WORK,   launchNotepad,  false, true },
     { "tasks",    "Задачи",          "app-tasks",    "Список дел и напоминания",            "дела todo список задачи план напоминание",  CAT_WORK,   launchTasks,    true,  true },
     { "calendar", "Календарь",       "app-calendar", "События и встречи",                   "календарь события дата встреча calendar",   CAT_WORK,   launchCalendar, true,  true },
-    { "text",     "Текст",           "app-text",      "Документы с оформлением",              "текст документ word офис писать док doc text", CAT_WORK, launchText,     true,  true },
-    { "docs",     "Документы",       "app-docs",      "PDF и другие документы",               "пдф pdf документ читалка просмотр docs открыть", CAT_WORK, launchDocs, true, true },
+    { "text",     "Текст",           "app-text",      "Документы с оформлением",              "текст документ word офис писать док doc text", CAT_WORK, launchText,     false, true },
+    { "docs",     "Документы",       "app-docs",      "PDF и другие документы",               "пдф pdf документ читалка просмотр docs открыть", CAT_WORK, launchDocs, false, true },
     { "notes",    "Заметки",         "app-notes",    "Быстрые записи",                       "заметки стикеры notes записи",              CAT_WORK,   launchNotes,    true,  false },
     { "calc",     "Калькулятор",     "app-calc",     "Обычный и инженерный",                "калькулятор считать calc математика",       CAT_WORK,   launchCalc,     false, true },
     { "clock",    "Часы",            "app-clock",    "Будильник, таймер, секундомер",       "часы будильник таймер секундомер время",    CAT_WORK,   launchClock,    true,  false },
@@ -37,13 +42,16 @@ const AppInfo APPS[] = {
     { "claude",   "Claude Code",     "app-terminal", "Помощник для кода в терминале",        "claude код ии ai помощник агент anthropic", CAT_DEV, launchClaude, false, false },
     { "widgetmaker", "Конструктор виджетов", "app-paint", "Свои виджеты для рабочего стола", "виджет конструктор дизайнер редактор designer widget форма", CAT_CREATE, launchWidgetMaker, false, false },
     { "themes",   "Редактор тем",    "app-paint",    "Цвета, рамки, материалы",               "тема оформление редактор цвета дизайн theme", CAT_SYSTEM, launchThemes, false, true },
+    { "fonts",    "Шрифты",          "app-charmap",  "Образцы, свои шрифты, шрифт системы",   "шрифт шрифты буквы ttf otf font fonts hack терминал кегль", CAT_SYSTEM, launchFonts, false, true },
+    { "network",  "Сетевые папки",   "app-files",    "Папки других компьютеров и хранилищ (SMB)", "сеть сетевая папка общая smb samba nas windows диск сервер network share", CAT_SYSTEM, launchNetwork, false, false },
     { "testtools", "TestTools",      "app-testtools", "Тест интернета, бенчи, проверка системы", "тест интернет скорость бенч бенчмарк speedtest benchmark проверка testtools", CAT_OTHER, launchTestTools, false, true },
     { "osk",      "Экранная клавиатура", "app-settings", "Для сенсорного экрана",          "клавиатура экранная сенсор тач touch osk keyboard", CAT_SYSTEM, launchOsk, true, false },
-    { "shot",     "Снимок экрана",   "app-photos",   "Область, окно или весь экран",           "снимок скриншот экран screenshot spectacle скрин", CAT_OTHER, launchShot, false, true },
+    { "shot",     "Снимок экрана",   "app-photos",   "Область, окно или весь экран",           "снимок скриншот экран screenshot spectacle скрин запись видео record", CAT_OTHER, launchShot, false, true },
     { "telegram", "Ывакграм",        "app-telegram", "Телеграм: чаты, группы, каналы, файлы", "ывакграм телеграм телега мессенджер чат tg telegram сообщения", CAT_OTHER, launchTelegram, false, true },
     { "packages", "Пакеты",          "app-program",  "Установить, проверить, удалить",        "пакет установка приложения ypk package",   CAT_SYSTEM, launchPackages, false, false },
     { "settings", "Настройки",       "app-settings", "Тема, обои, звук, время",              "настройки параметры тема обои settings",    CAT_SYSTEM, launchSettings, true,  true },
     { "demo",     "Показ",           "app-about",    "Система сама показывает себя (выставка, класс)", "показ демо выставка презентация demo витрина", CAT_SYSTEM, launchDemo, true, false },
+    { "newyear",  "Новый год",       "app-newyear",  "Отсчёт до 2027 на весь экран",          "новый год отсчёт куранты полночь салют 2027 праздник new year countdown fireworks", CAT_OTHER, launchNewYear, true, false },
     { "pause",    "Пауза",           "app-pause",    "Минута тишины: подышать и вернуться",    "пауза отдых дыхание тишина перерыв дзен pause breathe", CAT_OTHER, launchPause, true, false },
     { "update",   "Обновление",      "app-update",   "Новая версия ЫвакОС, с сайта или с флешки", "обновление обновить версия система update upgrade iso", CAT_SYSTEM, launchUpdate, true, false },
     { "whatsnew", "Что нового",      "app-about",    "Главное в этой версии",                "что нового новое версия обновление changelog", CAT_SYSTEM, launchWhatsNew, false, false },
@@ -52,15 +60,24 @@ const AppInfo APPS[] = {
     { "taskmgr",  "Диспетчер задач", "app-taskmgr",  "Программы и загрузка системы",         "диспетчер процессы потоки память cpu",      CAT_SYSTEM, launchTaskmgr,  true,  false },
     { "about",    "О системе",       "app-about",    "Версия, железо, авторы",               "о системе версия about информация",         CAT_SYSTEM, launchAbout,    true,  false },
     { "photos",   "Фото",            "app-photos",   "Просмотр картинок",                    "фото картинки изображения просмотр images", CAT_CREATE, launchPhotos,   false, false },
+    { "photoedit", "Правка фото",    "app-photos",   "Кадр, поворот, яркость и цвет снимка",   "правка фото обрезать повернуть яркость контраст цвет edit photo crop", CAT_CREATE, launchPhotoEdit, false, true },
+    { "weather",  "Погода",          "app-weather",  "Прогноз на неделю",                    "погода прогноз температура дождь снег ветер weather forecast", CAT_OTHER, launchWeather, false, false },
+    { "share",    "На телефон",      "app-share",    "Передать файлы по Wi-Fi через QR",     "телефон qr куар передать отправить файл share phone airdrop wifi", CAT_OTHER, launchShare, false, false },
+    { "vault",    "Пароли",          "app-vault",    "Пароли под одним главным",             "пароли пароль ключи логин 2fa totp код менеджер password vault keepass", CAT_OTHER, launchVault, true, false },
+    { "connect",  "Ывак Connect",    "app-connect",  "Телефон: пульт, экран, файлы, звук",   "телефон connect коннект андроид android пульт kde привязать", CAT_OTHER, launchConnect, true, false },
+    { "phonescreen", "Экран телефона", "app-connect", "Картинка с привязанного телефона",   "телефон экран трансляция scrcpy cast", CAT_OTHER, launchPhoneScreen, true, false },
     { "boardgames", "Игры у доски", "app-board",  "Круг, прямая, середина на глаз",     "игры доска круг прямая глазомер урок game", CAT_GAMES, launchBoardGames, true, false },
     { "board",    "Доска",           "app-board",    "Интерактивная доска для урока",        "доска рисовать мел урок openboard whiteboard board клетка", CAT_CREATE, launchBoard, true, true },
     { "touchcal", "Калибровка сенсора", "app-settings", "Чтобы касание попадало под палец",  "калибровка сенсор тач touch calibrate экран", CAT_SYSTEM, launchTouchCal, true, false },
+    { "bluetooth", "Bluetooth", "app-settings", "Наушники, телефон, клавиатура, мышь", "bluetooth блютуз блютус беспроводная клавиатура мышь наушники телефон сопряжение", CAT_SYSTEM, launchBluetooth, true, false },
+    { "sms", "Сообщения телефона", "app-connect", "СМС через Bluetooth: прочитать и ответить", "смс sms сообщения телефон bluetooth блютуз эсэмэс", CAT_OTHER, launchSms, true, false },
     { "vpn", "VPN", "app-settings", "VLESS и Hysteria2 по подписке", "vpn впн прокси vless hysteria подписка обход sing-box", CAT_SYSTEM, launchVpn, true, false },
     { "touchdiag", "Проверка сенсора", "app-settings", "Что нашлось на USB и видны ли касания", "проверка сенсор тач touch диагностика хаб usb отчёт", CAT_SYSTEM, launchTouchDiag, true, false },
     { "keydiag", "Проверка клавиш", "app-settings", "Сырые коды PS/2 и аппаратные кнопки", "клавиши клавиатура кнопки громкость калькулятор диагностика keydiag", CAT_SYSTEM, launchKeyDiag, true, true },
     { "audiodiag", "Проверка звука", "app-settings", "USB Audio, HDA/cAVS, тестовые тоны и подробный отчёт", "звук аудио usb hda cAVS тест тон диагностика underrun error audiodiag", CAT_SYSTEM, launchAudioDiag, true, true },
     { "convert",  "Конвертер",       "app-convert",  "Единицы измерения и системы счисления", "конвертер единицы перевести метры дюймы градусы килограммы байты hex двоичная converter", CAT_WORK, launchConverter, true, false },
-    { "recorder", "Диктофон",        "app-recorder", "Запись голоса в Opus или WAV",      "диктофон запись голос микрофон звук recorder mic", CAT_CREATE, launchRecorder, true, false },
+    { "recorder", "Диктофон",        "app-recorder", "Запись голоса в Opus, ЫвакЛейер или WAV",      "диктофон запись голос микрофон звук recorder mic", CAT_CREATE, launchRecorder, true, false },
+    { "ylayer",   "ЫвакЛейер",       "app-ylayer",   "Упаковать музыку в свой формат, и без потерь", "ывклейер ывлейер кодек сжать музыку упаковать mp3 flac ykl layer codec", CAT_CREATE, launchYLayer, false, false },
     { "audias",   "Audias",          "app-audias",   "Музыка: MP3, FLAC, WAV, флешки",       "музыка плеер audio mp3 flac песни альбомы аудио", CAT_CREATE, launchAudias, true, true },
     { "video",    "Видео",           "app-audias",   "Фильмы и ролики MP4 и MPEG-1",         "видео кино фильм ролик mp4 mpg mpeg плеер video", CAT_CREATE, launchVideo,    false, false },
     { "paint",    "Рисование",       "app-paint",    "Кисти, фигуры, заливка",               "рисование paint холст кисть",               CAT_CREATE, launchPaint,    false, false },
@@ -110,7 +127,7 @@ const ProgMeta PROGS[] = {
     { "life", "Жизнь", "app-life" }, { "mandel", "Мандельброт", "app-mandel" }, { "matrix", "Матрица", "app-matrix" },
     { "catch", "Лови!", "app-catch" }, { "hello", "Привет", "app-hello" }, { "paint", "Холст", "app-brush" },
     { "calc", "Калькулятор (кольцо 3)", "app-calc" }, { "sekundomer", "Секундомер", "app-clock" },
-    { "labirint", "Лабиринт НИИ (3D)", "app-game" }, { "shesterni", "Шестерни 3D", "app-hardware" },
+    { "ceh", "Цех (3D)", "app-game" }, { "labirint", "Лабиринт НИИ (3D)", "app-game" }, { "shesterni", "Шестерни 3D", "app-hardware" },
     { "trassa", "Трасса (3D)", "app-game" },
 };
 
@@ -169,7 +186,7 @@ Window* launch(const char* id, const char* arg) {
     for (int i = 0; i < NAPPS; ++i) if (eq(APPS[i].id, id)) { idx = i; break; }
     if (idx < 0) return nullptr;
     if (visibleIndex(idx) < 0) {
-        notify(APPS[idx].name, "В этой сборке такой программы нет.", APPS[idx].icon, N_WARN);
+        notify(APPS[idx].name, "Нет в этой сборке или выключено администратором.", APPS[idx].icon, N_WARN);
         return nullptr;
     }
     const AppInfo& a = APPS[idx];
@@ -246,6 +263,7 @@ bool openFile(fs::Node* f) {
     if (f->isDir && js::isAppPath(f->name)) { js::runApp(path); return true; }
     if (f->isDir) return launch("files", path) != nullptr;
     if (endsWith(f->name, ".ярлык")) return openShortcut(f);
+    if (endsWith(f->name, SAFE_EXT)) return launchSafe(path) != nullptr;
     if (endsWith(f->name, ".ypk")) return launch("packages", path) != nullptr;
     if (endsWith(f->name, ".ywidget")) return launch("widgetmaker", path) != nullptr;
     if (endsWith(f->name, ".ykd")) { addRecent(path); return launch("text", path) != nullptr; }
@@ -254,6 +272,7 @@ bool openFile(fs::Node* f) {
     if (doc::knownName(f->name)) return launch("docs", path) != nullptr;
     if (hasExt(f->name, ".iso") && update::isImage(path)) return launch("update", path) != nullptr;
     if (hasExt(f->name, ".iso") || hasExt(f->name, ".img")) return openDiskImage(path);
+    if (hasExt(f->name, ".ttf") || hasExt(f->name, ".otf") || hasExt(f->name, ".TTF") || hasExt(f->name, ".OTF")) return launch("fonts", path) != nullptr;
     if (hasExt(f->name, ".ylx") || (hasExt(f->name, ".zip") && !strncmp(f->name, "yvakos-linux", 12))) return launch("lxstore", path) != nullptr;
     if (isArchiveName(f->name)) return unpackHere(f);
     const char* n = f->name;

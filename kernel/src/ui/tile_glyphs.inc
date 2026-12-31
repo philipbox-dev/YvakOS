@@ -48,4 +48,5 @@ inline constexpr TileGlyph TILE_GLYPHS[] = {
     { "app-text", "file-text", 0x4FB3A5 },
     { "app-usb", "usb", 0x7B8BA8 },
     { "app-welcome", "house", 0xE05A4A },
+    { "app-ylayer", "layers", 0xE8A33D },
 };

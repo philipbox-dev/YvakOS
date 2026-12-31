@@ -4,6 +4,9 @@
 #include "text.hpp"
 #include "emoji.hpp"
 #include "unifont.hpp"
+#include "vecface.hpp"
+#include "../lib/lock.hpp"
+#include "../lib/new.hpp"
 
 #include "packed.hpp"
 extern "C" const yvak::u8 yvak_uifont_start[];
@@ -42,11 +45,17 @@ struct Face {
     u32 kernCount;
     u16* direct;
     int spaceAdv;
+    // Векторное начертание: буквы рисует vecface.cpp, spare - чем рисовать то, чего в нём нет.
+    VecFace* vec = nullptr;
+    const Face* spare = nullptr;
+    Face* next = nullptr;
 };
 
 namespace {
 Face g_faces[MAX_FACES];
 int g_nfaces = 0;
+Face* volatile g_vecFaces = nullptr;
+Lock g_vecLock;
 bool g_ready = false;
 
 const GlyphRec* findGlyph(const Face* f, u32 cp) {
@@ -165,8 +174,37 @@ bool fontsInit() {
     return g_ready;
 }
 
+namespace {
+const Face* findVec(const VecFace* v) { for (const Face* f = g_vecFaces; f; f = f->next) if (f->vec == v) return f; return nullptr; }
+
+const Face* vecFont(int size, int weight, int family) {
+    VecFace* v = vecFace(size, weight, family);
+    if (!v) return nullptr;
+    if (const Face* f = findVec(v)) return f;
+    Guard g(g_vecLock);
+    if (const Face* f = findVec(v)) return f;
+    Face* f = new Face();
+    FaceHdr* h = new FaceHdr();
+    if (!f || !h) { delete f; delete h; return nullptr; }
+    VecMetrics m = vecMetrics(v);
+    h->family = (u8)family; h->weight = (u16)weight; h->size = (u16)size;
+    h->ascent = (u16)m.ascent; h->descent = (u16)m.descent; h->line = (u16)m.line; h->upem = 1000;
+    f->h = h; f->glyphs = nullptr; f->bitmaps = nullptr; f->kern = nullptr; f->kernCount = 0; f->direct = nullptr;
+    f->spaceAdv = m.spaceAdv; f->vec = v;
+    f->spare = font(size, weight, vecFamilyMono(family) ? MONO : SANS);
+    f->next = g_vecFaces;
+    asm volatile("" ::: "memory");
+    g_vecFaces = f;
+    return f;
+}
+}
+
 const Face* font(int size, int weight, int family) {
     if (!g_ready) return nullptr;
+    if (family >= VEC_FAMILY) {
+        if (const Face* f = vecFont(size, weight, family)) return f;
+        family = SANS;
+    }
     const Face* best = nullptr;
     int bestScore = 1 << 30;
     for (int i = 0; i < g_nfaces; ++i) {
@@ -186,6 +224,7 @@ const Face* font(int size, int weight, int family) {
 // перебирать все кегли на каждую строку незачем.
 const Face* scaledFace(const Face* f, int k) {
     if (!f || k == 1) return f;
+    if (f->vec) return font(f->h->size * k, f->h->weight, f->h->family);
     static const Face* doubled[MAX_FACES];
     static bool known[MAX_FACES];
     int index = (int)(f - g_faces);
@@ -221,6 +260,7 @@ int kern64(const Face* f, u32 left, u32 right) {
 int advance64(const Face* f, u32 cp) {
     if (!f) return 8 * 64;
     if (cp == '\t') return f->spaceAdv * 4;
+    if (f->vec) { Glyph g{}; return vecGlyph(f->vec, cp, g) ? g.adv64 : advance64(f->spare, cp); }
     int ua;
     if (!findGlyph(f, cp) && !hasStandIn(cp) && unifont::advance64(f->h->size, cp, ua)) return ua;
     const GlyphRec* g = findOrFallback(f, cp);
@@ -229,6 +269,11 @@ int advance64(const Face* f, u32 cp) {
 
 bool glyph(const Face* f, u32 cp, Glyph& out) {
     if (!f) return false;
+    if (f->vec) {
+        if (!vecGlyph(f->vec, cp, out)) return glyph(f->spare, cp, out);
+        if (cp == '\t') out.adv64 = f->spaceAdv * 4;
+        return true;
+    }
     if (!findGlyph(f, cp) && !hasStandIn(cp) && unifont::glyph(f->h->size, cp, out)) return true;
     const GlyphRec* g = findOrFallback(f, cp);
     if (!g) return false;

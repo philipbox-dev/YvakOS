@@ -721,6 +721,10 @@ public:
         syncUi();
     }
 
+    bool sessionItem(int i, char* out, int cap) override { if (i >= ntab) return false; scopy(out, i == cur ? url : tabs[i].url, cap); return true; }
+    int sessionCurrent() override { return cur; }
+    void sessionOpen(const char* item) override { newTab(item, true); }
+    void sessionSelect(int i) override { selectTab(i); }
     void newTab(const char* u, bool background) {
         if (ntab >= MAX_TABS) { notify("Ындекс", "Слишком много вкладок.", "app-browser", N_WARN); return; }
         saveCur();

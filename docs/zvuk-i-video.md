@@ -78,6 +78,7 @@ inline i16 sat16(i32 v) { return (i16)(v > 32767 ? 32767 : v < -32768 ? -32768 :
 | WAV | `media/wav.cpp` | своё |
 | Ogg с Opus или Vorbis-тегами | `media/ogg.cpp` | разбор своё, Opus из libopus |
 | AAC в MP4 и M4A | `media/m4a.cpp` | Fraunhofer FDK AAC |
+| ЫвакЛейер (`.ykl`), и без потерь | `media/ylayer.cpp` | своё, [описание](ylayer.md) |
 | Видео MPEG-1 | `media/mpeg.cpp` | pl_mpeg |
 | Видео MP4 с H.264 | `media/mp4.cpp` | openh264 от Cisco, контейнер minimp4 |
 

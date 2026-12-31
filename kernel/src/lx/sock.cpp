@@ -3,6 +3,7 @@
 // дескрипторов (SCM_RIGHTS) - на этом стоят IPC WebKit и Wayland. AF_INET: TCP-клиент
 // и UDP поверх сетевого стека ЫвакОС (net::). Ожидание - уступая процессор (waitTick).
 #include "internal.hpp"
+#include "../net/tls.hpp"
 #include "path.hpp"
 #include "sock.hpp"
 #include "netlink_msg.hpp"
@@ -94,6 +95,9 @@ struct Sock {
     Lock qlk;
     Dgram* q = nullptr;              // UDP: кольцо входящих
     int qh = 0, qn = 0;
+    bool chosen = false;             // UDP: порт выбрала сама программа, это сервер
+    u32 told[8] = {};                // UDP: кому писали сами, от тех ответ и ждём
+    u8 toldAt = 0;
     u32 qin = 0;                     // UDP: сколько датаграмм пришло (EPOLLET)
 };
 
@@ -101,7 +105,6 @@ Lock g_ulk;                          // все AF_UNIX под одним зам�
 USock* g_bound = nullptr;
 Lock g_udpLk;
 Sock* g_udp[MAX_UDP];
-u16 g_nextUdp = UDP_FIRST;
 
 template <class T> T* make() { void* m = heap::kmalloc(sizeof(T)); return m ? new (m) T() : nullptr; }
 Sock* sockOf(Fd* f) { return f && f->kind == FD_SOCK ? static_cast<Sock*>(f->obj) : nullptr; }
@@ -309,11 +312,19 @@ void dnsLog(const char* dir, u16 lport, const u8* d, int len) {
             name, (unsigned)qt, (unsigned)(d[6] << 8 | d[7]), (unsigned)(d[3] & 15));
 }
 
-bool udpHook(u32 src, u16 sport, u16 dport, const u8* data, int len) {
+bool udpHook(u32 src, u32 dst, u16 sport, u16 dport, const u8* data, int len) {
     if (sport == 53) dnsLog("<-", dport, data, len);
     Guard g(g_udpLk);
     for (Sock* s : g_udp) {
         if (!s || s->lport != dport) continue;
+        // Как в Linux: сокет на 127.0.0.1 из сети не слышен, а после connect говорит только со своим.
+        if (s->lip && s->lip != dst && dst != 0xFFFFFFFFu) continue;
+        if (s->rport && (s->rport != sport || (s->rip != src && (s->rip >> 24) != 127))) return true;
+        if (s->chosen && !net::guestLan() && (src >> 24) != 127 && src != dst) {
+            bool asked = false;
+            for (u32 a : s->told) if (a == src) asked = true;
+            if (!asked) return true;
+        }
         Guard q(s->qlk);
         if (s->qn < UDP_QUEUE && len <= 1500) {
             Dgram& d = s->q[(s->qh + s->qn) % UDP_QUEUE];
@@ -335,8 +346,9 @@ bool udpBind(Sock* s, u16 port) {
     Guard g(g_udpLk);
     if (!port) {
         for (int tries = 0; tries < 8192 && !port; ++tries) {
-            u16 c = g_nextUdp++;
-            if (g_nextUdp > UDP_LAST) g_nextUdp = UDP_FIRST;
+            u16 c;                                  // случайный: по нему угадывают ответ DNS
+            net::tls::randomBytes(&c, sizeof(c));
+            c = (u16)(UDP_FIRST + c % (UDP_LAST - UDP_FIRST + 1));
             bool used = false;
             for (Sock* o : g_udp) if (o && o->lport == c) used = true;
             if (!used) port = c;
@@ -445,6 +457,7 @@ i64 inetSend(Task* t, Fd* f, Sock* s, const u8* data, u64 n, u32 ip, u16 port, b
         if (!haveAddr) { if (!s->rport) return -89; ip = s->rip; port = s->rport; }   // EDESTADDRREQ
         if (!s->lport && !udpBind(s, 0)) return -E_AGAIN;
         if (n > 1472) return -E_MSGSIZE;
+        { bool was = false; for (u32 a : s->told) if (a == ip) was = true; if (!was) s->told[s->toldAt++ & 7] = ip; }
         if (port == 53) dnsLog("->", s->lport, data, (int)n);
         return net::udpSendTo(ip, s->lport, port, data, (int)n) ? (i64)n : -E_NETUNREACH;
     }
@@ -740,7 +753,7 @@ i64 doBind(Proc* p, Sock* s, u64 uaddr, u64 alen) {
         u32 ip; u16 port;
         int e = sockIn(p, uaddr, alen, ip, port);
         if (e) return e == -101 ? -99 : e;                      // EADDRNOTAVAIL
-        if (s->type == ST_DGRAM) return udpBind(s, port) ? 0 : -E_ADDRINUSE;
+        if (s->type == ST_DGRAM) { if (!udpBind(s, port)) return -E_ADDRINUSE; s->lip = ip; s->chosen = port != 0; return 0; }
         if (s->lport || s->lis >= 0 || s->tcp >= 0) return -E_INVAL;
         if (port && net::tcpPortInUse(port)) return -E_ADDRINUSE;
         s->lip = ip; s->lport = port;                           // слушать начнём в listen
@@ -1084,7 +1097,7 @@ bool sockSyscall(Proc* p, Task* t, u64 nr, const u64* a, i64& ret) {
                     for (u16 c = 40000; c < 49000 && !s->lport; ++c) if (!net::tcpPortInUse(c)) s->lport = c;
                 }
                 int backlog = (int)a[1] > 0 ? (int)a[1] : 1;
-                s->lis = net::tcpListen(s->lip, s->lport, backlog);
+                s->lis = net::tcpListen(s->lip, s->lport, backlog, true);
                 ret = s->lis >= 0 ? 0 : s->lis == -1 ? -E_ADDRINUSE : -E_NOMEM;
                 break;
             }

@@ -14,7 +14,7 @@ const char* fsName(int t) {
     switch (t) {
         case FS_FAT12: return "FAT12"; case FS_FAT16: return "FAT16"; case FS_FAT32: return "FAT32";
         case FS_EXFAT: return "exFAT"; case FS_NTFS: return "NTFS"; case FS_EXT: return "ext2/3/4";
-        case FS_ISO: return "ISO 9660"; case FS_BTRFS: return "Btrfs"; case FS_XFS: return "XFS"; case FS_YVAK: return "ЫвакФС"; case FS_UNKNOWN: return "неизвестная";
+        case FS_ISO: return "ISO 9660"; case FS_BTRFS: return "Btrfs"; case FS_XFS: return "XFS"; case FS_YVAK: return "ЫвакФС"; case FS_UNKNOWN: return "неизвестная"; case FS_NET: return "сетевая папка";
         default: return "пусто";
     }
 }
@@ -79,12 +79,14 @@ u32 dosTime(u16 date, u16 time) {
 
 struct Disk {
     int dev; u64 first, count;
+    u32 writes = 0;                 // по нему кэш чтения узнаёт, что на диск писали
     bool read(u64 sec, void* buf, u32 n) {
         if (sec + n > count) return false;
         return blk::readDev(dev, first + sec, buf, n);
     }
     bool write(u64 sec, const void* buf, u32 n) {
         if (sec + n > count) return false;
+        ++writes;
         return blk::writeDev(dev, first + sec, buf, n);
     }
 };
@@ -130,7 +132,7 @@ u8 lfnSum(const u8* sn) {
 }
 
 void dosNow(u16& date, u16& time, bool local) {
-    rtc::DateTime t = local ? rtc::local() : rtc::now();
+    rtc::DateTime t = local ? rtc::local() : rtc::fromEpoch(rtc::epoch());
     int y = t.year < 1980 ? 1980 : t.year;
     date = (u16)(((y - 1980) << 9) | (t.month << 5) | t.day);
     time = (u16)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
@@ -138,13 +140,19 @@ void dosNow(u16& date, u16& time, bool local) {
 
 // Повторный захват тем же потоком разрешён: копирование внутри одного тома читает его же.
 struct RLock {
+    static constexpr int YIELDS = 100;
     Lock l;
-    volatile int owner = -1;
+    volatile int owner = -1, waiting = 0;
     int depth = 0;
     void lock() {
         int me = sched::current();
         if (owner == me) { ++depth; return; }
-        l.lock();
+        // Держат, пока отвечает диск: ждём во сне, а не крутясь на ядре.
+        if (!l.tryLock()) {
+            __atomic_add_fetch(&waiting, 1, __ATOMIC_RELAXED);
+            for (int tries = 0; !l.tryLock(); ++tries) { if (tries < YIELDS) sched::yield(); else sched::nap(1); }
+            __atomic_sub_fetch(&waiting, 1, __ATOMIC_RELAXED);
+        }
         owner = me; depth = 1;
     }
     void unlock() { if (--depth == 0) { owner = -1; l.unlock(); } }
@@ -155,6 +163,45 @@ struct RGuard {
     explicit RGuard(RLock& x) : r(x) { r.lock(); }
     ~RGuard() { r.unlock(); }
 };
+
+// Последние кластеры, прочитанные ради куска. Разбор тегов и заголовков берёт по нескольку
+// байт подряд, и каждый раз с флешки ехал кластер целиком, а это до 128 КБ.
+struct ClusterCache {
+    static constexpr int SLOTS = 4;            // читают вперемешку: плеер, поиск музыки, стол
+    struct Slot { u8* data = nullptr; u64 sector = ~0ull; u32 used = 0; };
+    Slot slot[SLOTS];
+    u32 writes = 0, tick = 0;
+    ~ClusterCache() { for (Slot& s : slot) if (s.data) heap::kfree(s.data); }
+    const u8* get(Disk& d, u64 sec, u32 sectors) {
+        if (writes != d.writes) { for (Slot& s : slot) s.sector = ~0ull; writes = d.writes; }
+        Slot* old = &slot[0];
+        for (Slot& s : slot) {
+            if (s.sector == sec) { s.used = ++tick; return s.data; }
+            if (s.used < old->used) old = &s;
+        }
+        if (!old->data && !(old->data = static_cast<u8*>(heap::kmalloc((u64)sectors * 512)))) return nullptr;
+        old->sector = ~0ull;
+        if (!d.read(sec, old->data, sectors)) return nullptr;
+        old->sector = sec; old->used = ++tick;
+        return old->data;
+    }
+};
+
+// Большое чтение отпускает том между кусками, если его кто-то ждёт.
+constexpr u64 READ_PIECE = 256u << 10;
+template <class F> i64 readByPieces(RLock& lk, u64 off, void* buf, u64 len, F read) {
+    u64 done = 0;
+    do {
+        const u64 want = len - done < READ_PIECE ? len - done : READ_PIECE;
+        i64 n;
+        { RGuard g(lk); n = read(off + done, static_cast<u8*>(buf) + done, want); }
+        if (n < 0) return done ? (i64)done : -1;
+        done += (u64)n;
+        if ((u64)n < want) break;
+        if (done < len && lk.waiting && lk.owner != sched::current()) sched::nap(1);
+    } while (done < len);
+    return (i64)done;
+}
 
 // Данные для записи: из памяти или по кускам через ReadFn.
 struct Src {
@@ -189,6 +236,8 @@ public:
     u64 freeCache = ~0ull;
     bool fsinfoDirty = false;
     RLock lk;
+    ClusterCache recent;
+    bool readsUnlocked() override { return true; }
 
     struct Block { u64 base; bool valid, dirty; u32 used; u8 data[4096]; };
     static constexpr int NBLK = 16;
@@ -547,7 +596,12 @@ public:
     }
 
     i64 read(u64 loc, u64 fileSize, u64 off, void* buf, u64 len, Cursor* cur) override {
-        RGuard g(lk);
+        Cursor own;
+        if (!cur) cur = &own;
+        return readByPieces(lk, off, buf, len, [&](u64 o, u8* b, u64 n) { return readRaw(loc, fileSize, o, b, n, cur); });
+    }
+
+    i64 readRaw(u64 loc, u64 fileSize, u64 off, void* buf, u64 len, Cursor* cur) {
         if (off >= fileSize) return 0;
         if (len > fileSize - off) len = fileSize - off;
         u8* out = static_cast<u8*>(buf);
@@ -574,10 +628,11 @@ public:
                 done += (u64)run * clusterBytes;
                 cur->cluster = last; cur->index = ci + run - 1;
             } else {
-                if (!d.read(clusLba(c), clusBuf, spc512)) return done ? (i64)done : -1;
+                const u8* whole = recent.get(d, clusLba(c), spc512);
+                if (!whole) return done ? (i64)done : -1;
                 u64 n = clusterBytes - inC;
                 if (n > want) n = want;
-                memcpy(out + done, clusBuf + inC, n);
+                memcpy(out + done, whole + inC, n);
                 done += n;
             }
         }
@@ -1041,8 +1096,9 @@ public:
     }
 
     i64 read(u64 loc, u64 fileSize, u64 off, void* buf, u64 len, Cursor* cur) override {
-        RGuard g(lk);
-        return readRaw(loc, fileSize, off, buf, len, cur);
+        Cursor own;
+        if (!cur) cur = &own;
+        return readByPieces(lk, off, buf, len, [&](u64 o, u8* b, u64 n) { return readRaw(loc, fileSize, o, b, n, cur); });
     }
 
     i64 readRaw(u64 loc, u64 fileSize, u64 off, void* buf, u64 len, Cursor* cur) {
@@ -1071,9 +1127,10 @@ public:
                 done += (u64)run * clusterBytes;
                 if (!(loc & NOCHAIN)) { cur->cluster = last; cur->index = ci + run - 1; }
             } else {
-                if (!d.read(clusLba(c), clusBuf, spc512)) return done ? (i64)done : -1;
+                const u8* whole = recent.get(d, clusLba(c), spc512);
+                if (!whole) return done ? (i64)done : -1;
                 u64 n = clusterBytes - inC; if (n > want) n = want;
-                memcpy(out + done, clusBuf + inC, n);
+                memcpy(out + done, whole + inC, n);
                 done += n;
             }
         }
@@ -1112,6 +1169,8 @@ public:
     }
     // ---- запись ----
     RLock lk;
+    ClusterCache recent;
+    bool readsUnlocked() override { return true; }
     u8* bm = nullptr;
     u64 bmBytes = 0;
     u8* bmDirty = nullptr;
@@ -1549,8 +1608,9 @@ public:
         stamp(set, false);
         if (!writeSet(dr.loc, slot, set, n)) return false;
         if ((u32)oldLoc >= 2 && oldLoc != loc) release(oldLoc, oldLen);
-        return flushBitmap();
+        return true;                                     // карту допишет settle
     }
+    bool settle() override { RGuard g(lk); return flushBitmap(); }
 
     void unreserve(u64 loc, u64 len) override {
         RGuard g(lk);

@@ -12,6 +12,7 @@ inline constexpr const char* TAG_AUTO = "Авто";
 struct ConfOptions {
     yvak::u16 redirectPort = 12345;
     yvak::u16 apiPort = 9090;
+    const char* secret = nullptr;       // ключ к управлению: без него им командовала бы любая страница браузера
     const char* selected = nullptr;     // имя сервера или nullptr - "Авто"
     const char* cachePath = nullptr;    // файл кеша sing-box (запоминает выбор)
     const char* logLevel = "warn";      // info пишет строку на каждое соединение
@@ -234,7 +235,9 @@ inline int buildConfig(const Server* servers, int n, const char (*names)[STR], c
     j.raw(",\"default_domain_resolver\":\"local\"},");
     j.raw("\"experimental\":{\"clash_api\":{\"external_controller\":\"127.0.0.1:");
     j.num(o.apiPort);
-    j.raw("\"}");
+    j.raw("\"");
+    if (o.secret) { j.ch(','); j.kv("secret", o.secret); }
+    j.ch('}');
     if (o.cachePath) { j.raw(",\"cache_file\":{\"enabled\":true,"); j.kv("path", o.cachePath); j.ch('}'); }
     j.raw("}}");
     return j.full ? -1 : j.len;

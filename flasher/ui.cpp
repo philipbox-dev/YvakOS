@@ -4,6 +4,8 @@
 #include "lang.hpp"
 #include "net.hpp"
 #include "os.hpp"
+#include "setup.hpp"
+#include "sha256.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -20,8 +22,9 @@ using namespace flash;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* VERSION = "1.0";
+constexpr const char* VERSION = "1.1";
 constexpr const char* SITE = "https://yvak.ru/yvakos";
+constexpr const char* LINUX = "https://yvak.ru/static/yvakinc/os/linux-2/";
 constexpr int W = 900, H = 660, PAD = 28, COL = 408, ROW = 66;
 constexpr uint32_t PAPER = 0xFBF6EC, CARD = 0xFFFFFF, INK = 0x181D28, DIM = 0x5B6272, RED = 0xE04A2F, SOFT = 0xFBE3DC, LINE = 0xD9D3C4, HOVER = 0xF1EADB, GREEN = 0x2F9E5B;
 constexpr auto RESCAN = std::chrono::milliseconds(1500);
@@ -30,6 +33,7 @@ struct Edition {
     std::string key, version, url, name, about;
     uint64_t build = 0, size = 0;
     std::string file;                                    // свой образ: путь
+    bool trusted = true;                                 // для своего: есть ли подпись
 };
 
 std::string utf8(const fs::path& p) { auto u = p.u8string(); return { u.begin(), u.end() }; }
@@ -57,7 +61,7 @@ std::string site(const std::string& tail) {
 }
 
 class Flasher : public os::App {
-    enum Page { PICK, ASK, WORK, DONE, FAIL };
+    enum Page { PICK, SETUP, ASK, WORK, DONE, FAIL };
     Page page = PICK;
     std::mutex lock;                                     // всё ниже до черты: пишут потоки
     std::vector<Edition> editions;
@@ -73,6 +77,10 @@ class Flasher : public os::App {
     std::vector<std::thread> threads;
     std::string edition = "full", disk;                  // выбранное: ключ сборки и диск
     bool wipe = false, sure = false;
+    Setup setup;
+    int focus = Setup::NAME;
+    bool showPass = false;
+    bool layer = false;                                  // сейчас качается слой Linux
     int scrollE = 0, scrollD = 0, mx = -1, my = -1;
     struct Hot { Rect r; std::function<void()> act; };
     std::vector<Hot> hot;                                // куда можно щёлкнуть, собирает paint
@@ -106,10 +114,10 @@ class Flasher : public os::App {
         std::string bad;
         try {
             Image i = openImage(openFile(path));
-            e.key = "file"; e.version = i.list->version; e.build = i.list->build; e.size = i.src->size(); e.file = path;
+            e.key = "file"; e.version = i.list->version; e.build = i.list->build; e.size = i.src->size(); e.file = path; e.trusted = i.trusted;
             size_t cut = path.find_last_of("/\\");
             e.name = path.substr(cut == std::string::npos ? 0 : cut + 1);
-            e.about = L("Свой образ, версия ", "Own image, version ") + e.version;
+            e.about = L("Свой образ, версия ", "Own image, version ") + e.version + (e.trusted ? "" : L(", без подписи", ", not signed"));
         } catch (const Error& x) { bad = x.what(); }
         std::lock_guard g(lock);
         if (!bad.empty()) { error = bad; page = FAIL; }
@@ -137,14 +145,38 @@ class Flasher : public os::App {
         downloading = net; stage = s; done = d; total = t; touch();
         return !stop;
     }
-    // Образ в "Загрузках": готовый берём как есть, недокачанный продолжаем.
-    std::string fetch(const Edition& e) {
+    std::string fetchImage(const Edition& e) {
+        return fetch({ e.url, e.size }, [&](const std::string& p) {
+            try { Image i = openImage(openFile(p)); return i.list->build == e.build && i.trusted; } catch (const Error&) { return false; }
+        });
+    }
+    // Слой Linux: версию, размер и сумму говорит каталог на сайте.
+    std::string fetchLinux(std::string& version) {
+        auto f = split(split(net::text(std::string(LINUX) + "catalog.txt"), '\n')[0], '\t');
+        if (f.size() < 5 || f[0] != "linux" || f[4].find('/') != std::string::npos) throw Error(L("Каталог программ Linux не загрузился, проверьте интернет", "The Linux catalog did not load, check the internet"));
+        version = f[1];
+        layer = true;
+        return fetch({ LINUX + f[4], strtoull(f[2].c_str(), nullptr, 10) }, [&](const std::string& p) {
+            auto r = openFile(p);
+            std::vector<uint8_t> b(1 << 20);
+            Sha256 s;
+            for (uint64_t at = 0; at < r->size(); at += b.size()) { size_t n = size_t(std::min<uint64_t>(b.size(), r->size() - at)); r->read(at, b.data(), n); s.add(b.data(), n); }
+            uint8_t h[32];
+            s.done(h);
+            std::string hex;
+            for (uint8_t x : h) for (int v : { x >> 4, x & 15 }) hex += "0123456789abcdef"[v];
+            return hex == f[3];
+        });
+    }
+    // Файл в "Загрузках": готовый берём как есть, недокачанный продолжаем.
+    struct Source { std::string url; uint64_t size; };
+    std::string fetch(const Source& e, const std::function<bool(const std::string&)>& valid) {
         fs::path dir = pathOf(os::downloads()), to = dir / e.url.substr(e.url.find_last_of('/') + 1), part = to;
         part += ".part";
         auto good = [&](const fs::path& p) {
             std::error_code x;
             if (fs::file_size(p, x) != e.size || x) return false;
-            try { return openImage(openFile(utf8(p))).list->build == e.build; } catch (const Error&) { return false; }
+            return valid(utf8(p));
         };
         if (good(to)) return utf8(to);
         std::error_code x;
@@ -170,7 +202,7 @@ class Flasher : public os::App {
                 });
                 f.reset();
                 if (full) fs::remove(part, x);
-                if (r.status == 404) throw Error(L("Этого образа на сайте уже нет, обновите список", "This image is no longer on the site, refresh the list"));
+                if (r.status == 404) throw Error(L("Этого файла на сайте уже нет, обновите список", "This file is no longer on the site, refresh the list"));
             }
             if (good(part)) { fs::rename(part, to, x); if (x) throw Error(L("Не переименовался скачанный файл", "Cannot rename the downloaded file")); return utf8(to); }
             if (fs::exists(part) && fs::file_size(part, x) >= e.size) fs::remove(part, x);   // докачали, а он битый
@@ -188,13 +220,17 @@ class Flasher : public os::App {
 
     void start(Edition e, DiskInfo d, bool upd) {
         stop = false; cancelled = false; busy = true; page = WORK;
-        { std::lock_guard g(lock); done = total = 0; downloading = e.file.empty(); stage = S_PREPARE; stageStart = Clock::now(); }
-        spawn([this, e, d, upd] {
+        { std::lock_guard g(lock); done = total = 0; downloading = e.file.empty() || (!upd && setup.linux); layer = false; stage = S_PREPARE; stageStart = Clock::now(); }
+        spawn([this, e, d, upd, want = setup] {
             std::string bad, result = "done";
             try {
-                std::string path = e.file.empty() ? fetch(e) : e.file;
+                Order o;
+                o.image = e.file.empty() ? fetchImage(e) : e.file;
+                o.disk = d.id; o.update = upd; o.unsignedOk = !e.file.empty();
+                if (!upd) o.setup = want.text();
+                if (!upd && want.linux) o.linux = fetchLinux(o.linuxVersion);
                 report(false, S_PREPARE, 0, 0);
-                os::burn(path, d.id, upd, [this](Stage s, uint64_t a, uint64_t b) { return report(false, s, a, b); });
+                os::burn(o, [this](Stage s, uint64_t a, uint64_t b) { return report(false, s, a, b); });
             } catch (const Cancelled&) { bad = (upd || downloading ? L("На диске ничего не испорчено, можно начать сначала.", "Nothing on the disk was damaged, you can start again.") : L("Диск записан не до конца, работать с ним не получится, пока не прошьёте заново.", "The disk is only partly written and will not work until you flash it again.")); cancelled = true; result = "cancel"; }
             catch (const std::exception& x) { bad = x.what(); result = "fail"; }
             {
@@ -326,11 +362,71 @@ class Flasher : public os::App {
         }
         bool upd = d && d->yvak && !wipe;
         std::string note = !e ? L("Выберите, что поставить", "Choose what to install") : !d ? L("Выберите флешку или диск", "Choose a flash drive or a disk") : L("Сайт узнает только сборку и чем кончилось", "The site only learns the edition and the result");
-        c.textIn({ PAD, H - 66, 470, 46 }, note, F_SMALL, DIM);
+        std::string chosen = setup.summary();
+        if (e && d && !upd && !chosen.empty()) note = L("Сразу задано: ", "Set in advance: ") + chosen;
+        bool two = c.measure(note, F_SMALL) > 390;
+        c.wrap({ PAD, H - (two ? 62 : 52), 390, 46 }, note, F_SMALL, DIM, 19);
+        button(c, { W - PAD - 220 - 196, H - 66, 180, 46 }, L("Возможности", "Options"), false, !upd, [this] { page = SETUP; });
         enter = nullptr;
         auto go = [this] { sure = false; page = ASK; };
         if (e && d) enter = go;
         button(c, { W - PAD - 220, H - 66, 220, 46 }, upd ? L("Обновить", "Update") : L("Прошить", "Flash"), true, e && d, go, I_DOWNLOAD);
+    }
+
+    void input(Canvas& c, Rect r, int f, const std::string& label) {
+        std::string& v = setup.field[f];
+        bool secret = f == Setup::PASS || f == Setup::PASS2 || f == Setup::KEY, now = focus == f;
+        c.text(r.x, r.y, label, F_SMALL, DIM);
+        Rect b{ r.x, r.y + 20, r.w, 34 };
+        c.frame(b, 7, CARD, now ? RED : LINE, 2);
+        std::string t = v;
+        if (secret && !showPass) { t.clear(); for (char ch : v) if ((ch & 0xC0) != 0x80) t += "*"; }
+        // Длинное показываю с конца: там, где сейчас пишут.
+        while (c.measure(t, F_BODY) > b.w - 26) { t.erase(0, 1); while (!t.empty() && (t[0] & 0xC0) == 0x80) t.erase(0, 1); }
+        c.textIn({ b.x + 10, b.y, b.w - 20, b.h }, t, F_BODY, INK);
+        if (now) c.fill({ b.x + 11 + c.measure(t, F_BODY), b.y + 8, 2, b.h - 16 }, 0, RED);
+        click({ r.x, r.y, r.w, 56 }, [this, f] { focus = f; });
+    }
+    void tick(Canvas& c, Rect r, bool on, const std::string& t, std::function<void()> f) {
+        if (over(r)) c.fill({ r.x - 6, r.y, r.w + 12, r.h }, 6, HOVER);
+        c.frame({ r.x, r.y + 4, 20, 20 }, 5, on ? RED : CARD, INK, 2);
+        if (on) c.icon({ r.x, r.y + 4, 20, 20 }, I_CHECK, false, 0xFFFFFF);
+        c.textIn({ r.x + 30, r.y, r.w - 30, r.h }, t, F_BODY, INK);
+        click(r, std::move(f));
+    }
+    void paintSetup(Canvas& c) {
+        Rect l{ PAD, 92, COL, 474 }, r{ W - PAD - COL, 92, COL, 474 };
+        listFrame(c, l); listFrame(c, r);
+        int x = l.x + 18, w = l.w - 36, y = l.y + 14, half = (w - 14) / 2;
+        c.text(x, y, L("Пользователь", "User"), F_SEMI, INK);
+        Rect eye{ l.right() - 18 - 170, y, 170, 24 };
+        c.textIn(eye, showPass ? L("Скрыть пароли", "Hide passwords") : L("Показать пароли", "Show passwords"), F_SMALL, over(eye) ? RED : DIM, 2);
+        click(eye, [this] { showPass = !showPass; });
+        input(c, { x, y + 32, w, 0 }, Setup::NAME, L("Имя", "Name"));
+        input(c, { x, y + 94, w, 0 }, Setup::LOGIN, L("Логин, он же папка", "Login, also the folder name"));
+        input(c, { x, y + 156, half, 0 }, Setup::PASS, L("Пароль", "Password"));
+        input(c, { x + half + 14, y + 156, half, 0 }, Setup::PASS2, L("Ещё раз", "Once more"));
+        c.text(x, y + 232, "Wi-Fi", F_SEMI, INK);
+        input(c, { x, y + 264, half, 0 }, Setup::SSID, L("Имя сети", "Network name"));
+        input(c, { x + half + 14, y + 264, half, 0 }, Setup::KEY, L("Пароль сети", "Network password"));
+        c.wrap({ x, y + 338, w, 110 }, L("Можно оставить пустым: тогда всё спросит сама система. На диск ляжет не пароль входа, а его сумма. Пароль Wi-Fi ляжет как есть, система сотрёт этот файл при первом запуске.",
+                                        "Leave anything empty and the system will ask. The login password is stored only as a hash. The Wi-Fi password is stored as is, the system erases this file on the first start."), F_SMALL, DIM, 19);
+        x = r.x + 18; y = r.y + 14;
+        c.text(x, y, L("Что будет в системе", "What the system will have"), F_SEMI, INK);
+        for (size_t i = 0; i < FEATURES.size(); ++i)
+            tick(c, { x, y + 30 + int(i) * 29, w, 28 }, setup.on[i], L(FEATURES[i].ru, FEATURES[i].en), [this, i] { setup.on[i] = !setup.on[i]; });
+        y += 30 + int(FEATURES.size()) * 29 + 12;
+        c.fill({ x, y, w, 1 }, 0, LINE);
+        tick(c, { x, y + 10, w, 28 }, setup.linux, L("Слой Linux сразу на диск, +0,5 ГБ", "Linux layer right on the disk, +0.5 GB"), [this] { setup.linux = !setup.linux; });
+        tick(c, { x, y + 39, w, 28 }, setup.english, L("Язык системы английский", "System language is English"), [this] { setup.english = !setup.english; });
+        c.text(x, y + 76, L("Часовой пояс возьму с этого компьютера", "The time zone is taken from this computer"), F_SMALL, DIM);
+        std::string bad = setup.problem();
+        c.textIn({ PAD, H - 66, 400, 46 }, bad, F_SMALL, RED);
+        auto done = [this] { page = PICK; };
+        button(c, { W - PAD - 220, H - 66, 220, 46 }, L("Готово", "Done"), true, bad.empty(), done);
+        button(c, { W - PAD - 220 - 196, H - 66, 180, 46 }, L("Сбросить", "Reset"), false, true, [this] { setup = Setup(); setup.english = g_english; focus = 0; });
+        enter = nullptr;
+        if (bad.empty()) enter = escape = done;
     }
 
     void paintAsk(Canvas& c) {
@@ -350,7 +446,8 @@ class Flasher : public os::App {
         c.textIn({ k.x + 58, k.y + 8, k.w - 170, 22 }, d->name, F_SEMI, INK);
         c.textIn({ k.x + 58, k.y + 31, k.w - 70, 18 }, d->where, F_SMALL, DIM);
         c.textIn({ k.right() - 110, k.y, 96, k.h }, gb(d->size), F_BODY, DIM, 2);
-        std::string t = upd ? L("Заменю только систему. Файлы, программы и настройки на этом диске останутся.", "Only the system is replaced. Files, apps and settings on this disk stay.")
+        std::string t = !e->trusted ? L("На образе нет подписи Ывак Inc.: он старше 2.1 или его кто-то изменил. Ставьте, только если знаете, откуда он.", "The image is not signed by Yvak Inc.: it is older than 2.1 or someone changed it. Continue only if you know where it came from.")
+                      : upd ? L("Заменю только систему. Файлы, программы и настройки на этом диске останутся.", "Only the system is replaced. Files, apps and settings on this disk stay.")
                             : L("Всё, что на нём есть, пропадёт, вернуть будет нельзя. Проверьте, что это тот диск.", "Everything on it will be gone for good. Make sure this is the right disk.");
         c.wrap({ r.x + 28, r.y + 144, r.w - 56, 50 }, t, F_BODY, INK, 23);
         if (inside) {
@@ -374,7 +471,7 @@ class Flasher : public os::App {
         listFrame(c, r);
         static const char* const RU[] = { "Готовлю диск", "Записываю систему", "Размечаю место для файлов", "Проверяю записанное", "Заканчиваю" };
         static const char* const EN[] = { "Preparing the disk", "Writing the system", "Formatting space for files", "Checking what was written", "Finishing" };
-        std::string t = downloading ? L("Скачиваю образ", "Downloading the image") : (g_english ? EN : RU)[stage];
+        std::string t = downloading ? (layer ? L("Скачиваю слой Linux", "Downloading the Linux layer") : L("Скачиваю образ", "Downloading the image")) : (g_english ? EN : RU)[stage];
         if (stop) t = L("Останавливаю", "Stopping");
         c.text(r.x + 32, r.y + 34, t, F_TITLE, INK);
         c.wrap({ r.x + 32, r.y + 78, r.w - 64, 50 }, downloading ? L("Он останется в папке загрузок, второй раз качать не придётся.", "It stays in the downloads folder, so it is downloaded only once.")
@@ -425,12 +522,21 @@ class Flasher : public os::App {
 
 public:
     explicit Flasher(const char* image) {
+        setup.english = g_english;
         spawn([this] { loadCatalog(); });
         spawn([this] { watchDisks(); });
         if (image) addFile(image);
     }
     ~Flasher() override { quit = stop = true; for (auto& t : threads) t.join(); }
 
+    void type(const os::Input& e) {
+        std::string& v = setup.field[focus];
+        if (e.kind == os::Input::TAB) focus = (focus + 1) % Setup::FIELDS;
+        if (e.kind == os::Input::BACKSPACE) { while (!v.empty() && (v.back() & 0xC0) == 0x80) v.pop_back(); if (!v.empty()) v.pop_back(); }
+        if (e.kind != os::Input::TEXT) return;
+        std::string t = utf8(fs::path(std::u32string(1, char32_t(e.cp))));
+        if (v.size() + t.size() <= Setup::limit(Setup::Field(focus))) v += t;
+    }
     void input(const os::Input& e) override {
         std::function<void()> act;
         {
@@ -439,6 +545,7 @@ public:
             if (e.kind == os::Input::MOVE || e.kind == os::Input::DOWN) { mx = e.x; my = e.y; }
             if (e.kind == os::Input::DOWN) for (auto& h : hot) if (h.r.has(e.x, e.y)) act = h.act;      // верхний лежит последним
             if (e.kind == os::Input::WHEEL && page == PICK) (mx < W / 2 ? scrollE : scrollD) -= e.y * ROW;
+            if (page == SETUP) type(e);
             if (e.kind == os::Input::ENTER) act = enter;
             if (e.kind == os::Input::ESCAPE) act = escape;
         }
@@ -452,6 +559,7 @@ public:
         c.clear(PAPER);
         header(c);
         if (page == PICK || page == ASK) paintPick(c);
+        if (page == SETUP) paintSetup(c);
         if (page == ASK) paintAsk(c);
         if (page == WORK) paintWork(c);
         if (page == DONE || page == FAIL) paintEnd(c);

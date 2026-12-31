@@ -74,5 +74,13 @@ void render(i16* out, u32 frames);
 
 int list(Info* out, int max);
 void scope(i16* out, int n);               // последние n отсчётов музыки и видео до громкости, моно
+// Копия общего выхода: tap 0 для записи экрана, 1 для телефона. Кольцо даёт вызывающий: frames кадров стерео.
+// tapRead отдаёт накопленное; при переполнении теряется самое старое. tapClose - и кольцо
+// снова принадлежит вызывающему.
+constexpr int MAX_TAPS = 2;
+bool tapOpen(i16* ring, u32 frames, int tap = 0);
+u32  tapReady(int tap = 0);
+u32  tapRead(i16* out, u32 max, int tap = 0);
+void tapClose(int tap = 0);
 u32 limited();                             // сколько кадров лимитер поджимал с запуска
 }

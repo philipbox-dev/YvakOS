@@ -80,6 +80,9 @@ def build():
                 (tree / 'models/model.ykm').symlink_to(MODEL)
             subprocess.run(['make','-j16','PROFILE='+profile,'YVAK_BUILD='+BUILD,'iso'], cwd=tree, check=True)
             suffix = '' if profile == 'full' else '-'+profile
+            shown = subprocess.run(['python3', 'tools/updatelist.py', 'show', 'build/yvakos'+suffix+'.iso'], cwd=tree, check=True, capture_output=True, text=True).stdout
+            if '\nend\nsig ' not in shown:
+                raise SystemExit('образ '+profile+' без подписи: нужен ключ, см. docs/obnovleniya.md')
             dest = stage / (PREFIX+suffix+'.iso')
             shutil.copyfile(tree / ('build/yvakos'+suffix+'.iso'), dest)
             outputs.append(dest)

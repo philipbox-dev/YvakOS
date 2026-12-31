@@ -120,7 +120,15 @@ bool wallpaperAllowed(const char* name) {
     return own && same(own, name);
 }
 
+namespace { char g_off[200] = ""; }
+void setOff(const char* list) {
+    int i = 0;
+    for (; list && list[i] && i < (int)sizeof(g_off) - 1; ++i) g_off[i] = list[i];
+    g_off[i] = 0;
+}
+
 bool appAllowed(const char* appId) {
+    if (appId && inList(g_off, appId)) return false;
     const char* list = INFOS[g_id].apps;
     if (!list || !appId) return true;
     return inList(list, appId);

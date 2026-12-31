@@ -14,6 +14,8 @@
 #include "../cpu/smp.hpp"
 #include "../fs/mount.hpp"
 #include "../lib/klog.hpp"
+#include "../lib/mutex.hpp"
+#include "../sched/sched.hpp"
 #include "../lib/string.h"
 #include "../ui/core.hpp"
 #include "../ui/wm.hpp"
@@ -43,7 +45,10 @@ void addHex(char* b, u32 v, int digits) {
 }
 void field(char* b, const char* name, const char* v) { add(b, name); add(b, ": \""); add(b, v); add(b, "\"\n"); }
 
+Mutex g_writing;             // поток по времени и кнопка диагностики сенсора
+
 bool write() {
+    MutexGuard one(g_writing);
     char* b = static_cast<char*>(ui::allocBytes(CAP));
     if (!b) return false;
     b[0] = 0;
@@ -160,13 +165,37 @@ bool write() {
 
 bool bootReportNow() { return write(); }
 
+namespace {
+volatile bool g_asked = false;
+[[noreturn]] void reportThread() {
+    for (;;) {
+        if (g_asked) { g_asked = false; write(); }
+        sched::nap(500);
+    }
+}
+
+// Проверка флешек и запись отчёта занимают секунду и больше: в цикле интерфейса из-за них
+// вставал весь стол. Потока не дали - пишем как раньше.
+void ask() {
+    static bool started = false;
+    if (!started) {
+        const int id = sched::create(reportThread, 128 * 1024);
+        if (id < 0) { write(); return; }
+        sched::setName(id, "Отчёт о загрузке");
+        sched::setAnyCpu(id);
+        started = true;
+    }
+    g_asked = true;
+}
+}
+
 void bootReportTick() {
     static int done = 0;
     static u64 start = 0;
     u64 now = ui::wm::nowMs();
     if (!start) { start = now ? now : 1; return; }
-    if (done == 0 && now - start >= FIRST_MS) { write(); done = 1; }
-    else if (done == 1 && now - start >= SECOND_MS) { write(); done = 2; }
-    else if (done == 2 && now - start >= THIRD_MS) { write(); done = 3; }
+    if (done == 0 && now - start >= FIRST_MS) { ask(); done = 1; }
+    else if (done == 1 && now - start >= SECOND_MS) { ask(); done = 2; }
+    else if (done == 2 && now - start >= THIRD_MS) { ask(); done = 3; }
 }
 }

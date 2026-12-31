@@ -114,7 +114,14 @@ static void vgaBaseFollowsNova() {
     assert(vgaWorkspaceBase(FB, s) == TOP_MB);
 }
 
+static void generationByPciId() {
+    assert(nvidia::adaDevice(0x2882));       // RTX 4060
+    assert(!nvidia::adaDevice(0x25AC));      // RTX 3050 в ноутбуке
+    assert(!nvidia::adaDevice(0x2C02));      // RTX 50
+}
+
 int main() {
+    generationByPciId();
     vgaBaseFollowsNova();
     adaCountsFromUsableMemory();
     readsFinishedBoot(); hiddenGfwIsNotReported(); decodesWpr2Range(); readsFalconFlags();

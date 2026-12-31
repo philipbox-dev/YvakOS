@@ -369,6 +369,19 @@ void xDate() {
     pr("  (UTC"); pr(tz >= 0 ? "+" : "-"); prU64((u64)(tz < 0 ? -tz : tz) / 60); if ((tz < 0 ? -tz : tz) % 60) { pr(":"); prNum2((tz < 0 ? -tz : tz) % 60); } pr(")\n");
 }
 
+// ntpdate [-q] [сервер]: сверить часы. -q только показать разницу.
+void xNtpdate() {
+    const char* server = nullptr;
+    bool set = true;
+    for (int i = 1; i < g_argc; ++i) if (streq(g_argv[i], "-q")) set = false; else server = g_argv[i];
+    i64 off = 0;
+    const char* who = "";
+    if (const char* why = net::ntp::query(server, set, &off, &who)) { prc(term::C_ERROR, "ntpdate: "); prc(term::C_ERROR, why); pr("\n"); g_status = 1; return; }
+    u64 a = (u64)(off < 0 ? -off : off);
+    pr(who); pr(off < 0 ? ": часы спешили на " : ": часы отставали на ");
+    prU64(a / 1000); pr("."); prNum2((int)(a % 1000 / 10)); pr(set ? " с, поправлено\n" : " с\n");
+}
+
 void xCal() {
     rtc::DateTime now = rtc::local();
     int m = toInt(argN(0), now.month), y = toInt(argN(1), now.year);
@@ -426,9 +439,9 @@ void xUsbSpeed() {
     heap::kfree(buf);
 }
 
-// Безвредный вирус для проверки wm: окна трясутся, падают и возвращаются. Esc - стоп.
+// ЫВАК-667: портит картинку на экране, через 40 секунд она собирается обратно. Esc - сразу.
 void xPrank() {
-    if (yvak::desk::startPrank()) pr("ЫВАК-667 запущен. Esc - остановить.\n");
+    if (yvak::desk::startPrank()) pr("ЫВАК-667 запущен.\n");
     else pr("ЫВАК-667 уже работает.\n");
 }
 
@@ -1538,10 +1551,50 @@ void xHostname() {
     if (h && h->data && h->size) { term::printN(h->data, (int)h->size); sbAppend(h->data, h->size); if (h->data[h->size - 1] != '\n') pr("\n"); }
     else pr("yvakos\n");
 }
+void prWhen(u32 stamp) { char d[48]; yvak::desk::dateText(stamp, d); pr(d); }
+// backup: список копий; window - окном, run, stop, open <номер>, check <номер>.
+void xBackup() {
+    namespace bk = yvak::desk::backups;
+    const char* what = argN(0);
+    if (what && streq(what, "window")) { yvak::desk::launch("backup"); return; }
+    auto* s = new bk::State(bk::state());
+    int k = toInt(argN(1), 0);
+    if (!s->on) pr("Резервные копии не настроены. Окно: backup window\n");
+    else if (what && streq(what, "run")) pr(bk::run() ? "Копия делается, ход виден в окне \"Резервные копии\" и по команде backup\n" : "Сейчас занято\n");
+    else if (what && streq(what, "stop")) bk::stop();
+    else if (what && (streq(what, "open") || streq(what, "check"))) {
+        if (k < 1 || k > s->n) { pr("Такой копии нет, номера показывает backup\n"); g_status = 1; }
+        else if (!(streq(what, "open") ? bk::open(s->copies[k - 1]) : bk::verify(s->copies[k - 1]))) pr("Сейчас занято\n");
+    } else {
+        if (!s->here) pr("Диск с копиями не подключён\n");
+        if (s->op != bk::B_NONE) { pr("Идёт работа: "); prU64(s->done >> 20); pr(" из "); prU64(s->total >> 20); pr(" МБ\n"); }
+        if (s->trouble[0]) { prc(term::C_ERROR, s->trouble); pr("\n"); }
+        if (s->note[0]) { pr(s->note); pr("\n"); }
+        for (int i = 0; i < s->n; ++i) { prU64((u64)i + 1); pr("  "); prWhen(s->copies[i]); pr("\n"); }
+    }
+    delete s;
+}
+void xVersions() {
+    namespace vs = yvak::desk::versions;
+    const char* a = argN(0);
+    fs::Node* f = a ? fs::resolve(a, g_cwd) : nullptr;
+    if (!f || f->isDir) { prc(term::C_ERROR, "versions: нужен файл\n"); g_status = 1; return; }
+    char p[1024];
+    fs::pathOf(f, p, sizeof(p));
+    const char* w = argN(1);
+    if (w && streq(w, "window")) { vs::launchVersions(p); return; }
+    vs::Item it[64];
+    int n = vs::list(p, it, 64);
+    if (!n) pr("Прежних версий нет\n");
+    for (int i = 0; i < n; ++i) { prWhen(it[i].stamp); pr("  "); prU64(it[i].size); pr(" Б\n"); }
+}
 void xBeep() { audio::play(audio::SND_NOTIFY); }
 
 #include "shell_files.inc"
 #include "shell_ip.inc"
+#include "shell_ssh.inc"
+#include "shell_bt.inc"
+#include "shell_kbd.inc"
 #include "shell_sys.inc"
 #include "shell_core.inc"
 
@@ -1593,6 +1646,9 @@ const Cmd CMDS[] = {
     { "wm", nullptr, "[float|tile|monocle|grid]", "раскладка окон: плавающие, плитка, монокль, сетка", 3, xWm },
     { "neofetch", "fetch", "[-w]", "сведения о системе со знаком (-w - большая надпись ЫвакОС)", 2, xFetch },
     { "date", nullptr, "", "дата и время", 2, xDate },
+    { "backup", nullptr, "[window | run | stop | open N | check N]", "резервные копии: список, сделать, открыть, проверить", 0, xBackup },
+    { "versions", nullptr, "<файл> [window]", "прежние версии файла, списком или окном", 0, xVersions },
+    { "ntpdate", nullptr, "[-q] [сервер]", "сверить часы с интернетом (-q - только показать)", 2, xNtpdate },
     { "cal", nullptr, "[месяц] [год]", "календарь на месяц", 2, xCal },
     { "tz", nullptr, "[часы]", "часовой пояс (tz 3 - Москва)", 2, xTz },
     { "uptime", nullptr, "[-p | -s]", "сколько работает система", 2, xUptime },
@@ -1640,7 +1696,7 @@ const Cmd CMDS[] = {
     { "gfx", nullptr, "backend [cpu|gpu]", "кто рисует кадр", 5, xGfx },
     { "perf", nullptr, "[on|off]", "замер кадров экрана в dmesg", 5, xPerf },
     { "usbspeed", nullptr, "", "скорость чтения флешек", 5, xUsbSpeed },
-    { "virus", "вирус", "", "безвредный вирус ЫВАК-667 (Esc - стоп)", 5, xPrank },
+    { "virus", "вирус", "", "ЫВАК-667 (Esc - стоп)", 5, xPrank },
     { "night", "ночь", "[0..100|off]", "ночной свет", 5, xNight },
     { "reboot", nullptr, "", "перезагрузка (с сохранением файлов)", 4, xReboot },
     { "shutdown", "poweroff", "", "выключение (с сохранением файлов)", 4, xShutdown },
@@ -1687,6 +1743,11 @@ const Cmd CMDS[] = {
     { "traceroute", "tracepath", "[-m хопов] [-q N] <адрес>", "через какие узлы идёт путь", 7, xTraceroute },
     { "nc", "netcat", "[-z] [-v] [-l] <адрес> <порт>", "соединиться с портом, проверить порты, ждать соединения", 7, xNc },
     { "dig", "nslookup", "[@сервер] <имя> [тип] [+short]", "записи DNS: A, AAAA, MX, NS, TXT", 7, xDig },
+    { "ssh", nullptr, "[-p порт] [-t] [кто@]сервер [команда]", "терминал другого компьютера по SSH", 7, xSsh },
+    { "scp", nullptr, "[-r] [-P порт] откуда... куда", "копировать файлы по SSH: scp файл кто@сервер:папка", 7, xScp },
+    { "ssh-keygen", nullptr, "[-R сервер]", "свой ключ SSH: создать, показать; забыть ключ сервера", 7, xSshKeygen },
+    { "ssh-copy-id", nullptr, "[-p порт] [кто@]сервер", "чтобы сервер пускал по ключу, без пароля", 7, xSshCopyId },
+    { "sshd", nullptr, "[on | off | add <ключ> | password on|off | kick]", "пускать на этот компьютер по SSH", 7, xSshd },
     { "whois", nullptr, "<домен>", "кому принадлежит домен или адрес", 7, xWhois },
     { "ping", nullptr, "[-c N] [-t] <адрес>", "проверить связь (Ctrl+C - стоп)", 7, xPing },
     { "host", nullptr, "<имя>", "узнать адрес по имени (DNS)", 7, xHost },
@@ -1696,6 +1757,8 @@ const Cmd CMDS[] = {
     { "journal", "журнал", "[-1 | <номер> | найти <слово> | тг | дисплей | сейчас]", "постоянный журнал по загрузкам (на флешке)", 2, xJournal },
     { "vpn", nullptr, "[вкл | выкл | добавить <ссылка> | серверы | выбрать <№> | ...]", "VPN через sing-box: подписки VLESS и Hysteria2", 7, xVpn },
     { "tgnet", "тгсеть", "", "соединения Телеграма: адреса, попытки, обрывы, тишина", 7, xTgNet },
+    { "kbd", nullptr, "[us,ru | next | list]", "раскладки клавиатуры", 2, xKbd },
+    { "bt", "bluetooth", "[search | connect N | disconnect N | forget N | on | off | net | sms | play]", "Bluetooth: устройства, музыка, интернет, сообщения", 7, xBt },
     { "wifi", nullptr, "[start | stop]", "Wi-Fi Intel 7260/3160: состояние, запуск", 7, xWifi },
     { "doctext", "catdoc", "<документ>", "текст из doc, docx, xls, pptx, odt, epub...", 1, xDocText },
     { "file", nullptr, "<файл>...", "что это за файл на самом деле", 0, xFile },
@@ -1843,7 +1906,8 @@ u64 g_sudoUntil = 0;
 bool sudoFresh() { return !deskapi::passwordSet() || pit::ticks() < g_sudoUntil; }
 void sudoTouch() { u64 hz = pit::hz() ? pit::hz() : 1000; g_sudoUntil = pit::ticks() + 5 * 60 * hz; }
 
-u16 curUid() { return (g_root || g_rootShell) ? fs::UID_ROOT : fs::UID_USER; }
+// Команда по сети (shell_ssh.inc) не бывает root никогда.
+u16 curUid() { return (g_root || g_rootShell) && !g_remote ? fs::UID_ROOT : fs::UID_USER; }
 
 const char* ownerName(u16 id) {
     switch (id) {
@@ -2028,6 +2092,7 @@ void xGroups() {
 
 void sudoInline() {
     if (g_argc < 2) { pr("sudo <команда>\n"); return; }
+    if (g_remote) { fail(1, "по сети не работает, только за самим компьютером"); return; }
     if (!sudoFresh()) {
         prc(term::C_ERROR, "sudo: в конвейере пароль не спросить - сначала выполните sudo -v\n");
         return;

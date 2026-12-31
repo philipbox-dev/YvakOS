@@ -47,6 +47,7 @@ public:
     bool paused() const override { return paused_; }
     void pause(bool p) override { paused_ = p; pauseWanted_ = true; }
     bool seekMs(u64 ms) override { seekTo_ = ms; seekWanted_ = true; ended_ = false; return true; }
+    void setSpeed(int pct) override { speed_ = pct; speedWanted_ = true; }
     bool pump(u64) override {
         u64 made = made_;
         bool fresh = made != shown_;
@@ -60,6 +61,7 @@ public:
     void left() { leaving_ = false; }
     void step(u64 now) {
         if (pauseWanted_) { pauseWanted_ = false; in_->pause(paused_); }
+        if (speedWanted_) { speedWanted_ = false; in_->setSpeed(speed_); }
         if (seekWanted_) { seekWanted_ = false; in_->seekMs(seekTo_); }
         if (in_->pump(now)) copyFrame();
         pos_ = in_->posMs();
@@ -81,10 +83,10 @@ private:
     int w_, h_;
     u64 dur_;
     ui::Surface buf_[2];
-    volatile int front_ = 0;
+    volatile int front_ = 0, speed_ = 100;
     volatile u64 made_ = 0, pos_ = 0, seekTo_ = 0;
     u64 shown_ = 0;
-    volatile bool ended_ = false, paused_ = false, pauseWanted_ = false, seekWanted_ = false, leaving_ = false;
+    volatile bool ended_ = false, paused_ = false, pauseWanted_ = false, seekWanted_ = false, speedWanted_ = false, leaving_ = false;
 };
 
 [[noreturn]] void thread() {

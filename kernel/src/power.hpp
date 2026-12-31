@@ -27,12 +27,15 @@ yvak::u32 pmTimerRead();
 bool pmDelayUs(yvak::u64 us);
 // Для uACPI (acpi/): физический адрес RSDP, отображение без кэша, передача событий.
 yvak::u64 rsdpPhys();
+// Перейти в режим ACPI. Звать до xhci/usb2, сразу после init.
+void enterAcpiMode();
+const char* acpiModeText();
+void logOff();                          // чем будем выключать, строкой в журнал
 void* mapAcpi(yvak::u64 pa, yvak::u64 len);
 // После этого pollEvents молчит, а кнопку питания сообщает uACPI через notePowerButton.
 void handOverEvents();
 void notePowerButton();
 void noteEcEvent(int q);
-void logOff();                          // чем будем выключать, строкой в журнал
 [[noreturn]] void reboot();
 [[noreturn]] void shutdown();
 }

@@ -4,6 +4,8 @@
 #pragma once
 #include "widgets.hpp"
 
+namespace yvak::doc { class PdfWriter; }
+
 namespace yvak::ui {
 
 enum RtFlag : yvak::u8 { RT_BOLD = 1, RT_UNDER = 2, RT_STRIKE = 4, RT_MONO = 8 };
@@ -19,6 +21,10 @@ struct Attr {
 };
 
 constexpr int RT_COLORS = 8;
+// В байте цвета младшие три бита - цвет, старшие пять - шрифт: 0 обычный, иначе семейство
+// VEC_FAMILY + n - 1. Прежние версии системы такой цвет показывают обычным.
+constexpr int RT_FONT_SHIFT = 3, RT_FONTS = 31;
+inline int rtFont(const Attr& a) { return a.color >> RT_FONT_SHIFT; }
 Color rtColor(int idx);
 
 class RichEdit : public Widget {
@@ -57,6 +63,7 @@ public:
     void toggleFlag(yvak::u8 flag);
     void setSize(int pt);
     void setColor(int idx);
+    void setFont(int idx);                // 0 - обычный
     void setAlign(int a);
     void setHeading(int level);
     void toggleList(bool numbered);
@@ -68,6 +75,8 @@ public:
 
     yvak::u8* save(int& outLen) const;
     bool load(const yvak::u8* d, int n);
+    // Весь документ на листы w x h пунктов, той же раскладкой, что на экране.
+    void writePdf(doc::PdfWriter& out, float w, float h);
 
     int pageW = 760;         // ширина листа в точках
     int margin = 64;         // поля листа

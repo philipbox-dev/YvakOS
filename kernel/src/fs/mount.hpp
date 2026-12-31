@@ -13,6 +13,7 @@ struct Mounted {
     yvak::u32 gen;
     bool removable;
     char name[64];
+    bool remote;                  // папка на другом компьютере, dev = -1
 };
 constexpr int MAX_MOUNTS = 16;
 
@@ -37,6 +38,8 @@ int  allParts(part::Part* out, int max);
 // файлы пишутся на него сразу, а не копятся в памяти до снимка.
 bool mountHome();
 bool homeOnDisk();
+int  homeDev();                    // номер диска в blk, -1 - дом в памяти
+yvak::u32 changes();            // растёт, когда диск подключили или вынули
 bool onHome(fs::Node* n);
 const char* homeLabel();
 int  homeFsType();
@@ -49,6 +52,8 @@ vol::Volume* openPack(bool onHomePart, const char* path);
 // его могут дочитывать помощники распаковки.
 fs::Node* attachVolume(fs::Node* parent, const char* name, vol::Volume* v);
 void detachVolume(fs::Node* n);
+// Сетевая папка в /media, видна в Файлах среди устройств. Номер или -1. Убирает её eject.
+int attachRemote(const char* name, vol::Volume* v);
 
 // Кладёт файл в корень раздела EFI на диске, с которого загрузились.
 bool saveToBootEsp(const char* name, const char* data, yvak::u64 len);

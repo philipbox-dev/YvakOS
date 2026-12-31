@@ -233,7 +233,7 @@ public:
             e.dir = n.flags & FLAG_DIR;
             e.hidden = false;
             e.size = n.size;
-            e.mtime = n.mtime;
+            e.mtime = vol::fromUnix(n.mtime);
             e.loc = i;
             e.slot = (u32)i;
             if (!fn(ctx, e)) break;

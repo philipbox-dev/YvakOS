@@ -1,9 +1,11 @@
 // ЫвакОС - Фото: галерея по папкам и просмотрщик (PNG, BMP, QOI, YKT2).
 
+#include "printing.hpp"
 #include "applist.hpp"
 #include "../ui/locale.hpp"
 #include "../fs/paths.hpp"
 #include "fileutil.hpp"
+#include "photo_edit.hpp"
 #include "photo_loader.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../ui/image.hpp"
@@ -79,7 +81,8 @@ public:
     int dragX = 0, dragY = 0;
     float dragPX = 0, dragPY = 0;
     bool badImage = false;
-    Button *bBack, *bPrev, *bNext, *bZoomOut, *bZoomIn, *bFit, *bRot, *bWall, *bLock, *bDel, *bEdit;
+    Button *bBack, *bPrev, *bNext, *bZoomOut, *bZoomIn, *bFit, *bRot, *bWall, *bLock, *bDel, *bEdit, *bTune, *bPrint;
+    int edits = photoEditCount(nullptr);
 
     Photos() : Form("Фото", 1180, 760) {
         minW = 640; minH = 420;
@@ -124,7 +127,11 @@ public:
         bWall->onClick = [self]() { self->toWallpaper(); };
         bLock = tb("lock", "", BTN_SECONDARY);
         bLock->onClick = [self]() { self->toLockScreen(); };
-        bEdit = tb("paintbrush", "Изменить", BTN_SECONDARY);
+        bTune = tb("sliders-horizontal", "Правка", BTN_SECONDARY);
+        bTune->onClick = [self]() { if (self->cur >= 0 && !self->badImage) { char p[256]; fs::pathOf(self->items[self->cur], p, sizeof(p)); launch("photoedit", p); } };
+        bPrint = tb("printer", "", BTN_SECONDARY);
+        bPrint->onClick = [self]() { self->print(); };
+        bEdit = tb("paintbrush", "", BTN_SECONDARY);
         bEdit->onClick = [self]() { if (self->cur >= 0) { char p[256]; fs::pathOf(self->items[self->cur], p, sizeof(p)); launch("paint", p); } };
         bDel = tb("trash-2", "");
         bDel->onClick = [self]() { self->removeCur(); };
@@ -180,7 +187,7 @@ public:
         viewer = false;
         dragging = false;
         nav->visible = true;
-        Button* vb[] = { bBack, bPrev, bNext, bZoomOut, bZoomIn, bFit, bRot, bWall, bLock, bDel, bEdit };
+        Button* vb[] = { bBack, bPrev, bNext, bZoomOut, bZoomIn, bFit, bRot, bWall, bLock, bDel, bEdit, bTune, bPrint };
         for (Button* b : vb) b->visible = false;
         setTitle(dir ? dir->name : "Фото");
         layout();
@@ -200,6 +207,17 @@ public:
         requestFocus();
     }
 
+    void print() {
+        if (cur < 0 || badImage) return;
+        int n = 0;
+        char* d = readAll(items[cur], &n);
+        Surface full;                                      // на экране уменьшенная, на бумагу нужна вся
+        if (d && decodeImage((const u8*)d, (u64)n, full)) printImage(this, full, items[cur]->name);
+        else notify("Печать", "Картинка не открылась.", "app-docs", N_WARN);
+        full.release();
+        freeBytes(d);
+    }
+
     void dropSpare() {
         photoload::cancel(this, spareKey);
         spareImg.release(); spareFit.release();
@@ -217,7 +235,7 @@ public:
         viewer = true;
         dragging = false;
         nav->visible = false;
-        Button* vb[] = { bBack, bPrev, bNext, bZoomOut, bZoomIn, bFit, bRot, bWall, bLock, bDel, bEdit };
+        Button* vb[] = { bBack, bPrev, bNext, bZoomOut, bZoomIn, bFit, bRot, bWall, bLock, bDel, bEdit, bTune, bPrint };
         for (Button* b : vb) b->visible = true;
         photoload::cancel(this, viewKey);
         viewKey = 0;
@@ -350,7 +368,9 @@ public:
         place(bDel, 36);
         place(bLock, 36);
         place(bWall, 120);
-        place(bEdit, 130);
+        place(bEdit, 36);
+        place(bPrint, 36);
+        place(bTune, 110);
         place(bRot, 36);
         x -= 10;
         place(bFit, 100);
@@ -559,6 +579,7 @@ public:
             if (e.key == K_ENTER && nitems) { showImage(imax(0, gHover)); return true; }
             return false;
         }
+        if ((e.mods & M_CTRL) && e.key == 'p') { print(); return true; }
         switch (e.key) {
             case K_LEFT: step(-1); return true;
             case K_RIGHT: case ' ': step(1); return true;
@@ -569,13 +590,17 @@ public:
             case '0': if (!ready()) return true; fit = true; updateFitBtn(); invalidate(); return true;
             case '1': if (!ready()) return true; fit = false; zoom = 1; panX = panY = 0; updateFitBtn(); invalidate(); return true;
             case 'r': rotate(); return true;
+            case 'e': bTune->onClick(); return true;
             case K_F11: wm::toggleMaximize(this); return true;
             default: return false;
         }
     }
 
+    bool sessionItem(int i, char* out, int cap) override { if (i || !(viewer && cur >= 0 && !fs::gone(items[cur]))) return false; fs::pathOf(items[cur], out, cap); return true; }
     void onTimer() override {
         Form::onTimer();
+        const char* fresh = nullptr;
+        if (int n = photoEditCount(&fresh); n != edits) { edits = n; afterEdit(fresh); }
         photoload::Done d;
         while (photoload::take(this, d)) accept(d);
         if (viewKey && wm::nowMs() - viewSince >= WAIT_LABEL_MS && !labelShown) { labelShown = true; invalidate(canvas()); }
@@ -584,6 +609,16 @@ public:
         // Во время перетаскивания и быстрого листания лишнего не прошу.
         if (visible && !minimized && !dragging && !viewKey && wm::nowMs() >= idleAfter) { askSpare(); waiting = askThumbs(); }
         setTimer(viewKey || spareKey || waiting || wm::nowMs() < idleAfter ? BUSY_TICK_MS : IDLE_TICK_MS);
+    }
+
+    // В этой папке сохранили правку: перечитать и показать её.
+    void afterEdit(const char* path) {
+        fs::Node* f = fs::resolve(path, nullptr);
+        if (!f || !dir || f->parent != dir) return;
+        bool was = viewer;
+        openDir(dir);
+        if (was) for (int i = 0; i < nitems; ++i) if (items[i] == f) { showImage(i); return; }
+        if (was) showGallery();
     }
 
     void accept(photoload::Done& d) {

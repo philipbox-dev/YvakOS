@@ -969,6 +969,10 @@ bool insideDamage(const Rect& r) {
     return false;
 }
 
+bool g_fpsCounter = false;
+constexpr int FPS_W = 64, FPS_H = 30, FPS_MARGIN = 10;
+Rect fpsRect(const Target& t) { return Rect(t.logical.right() - FPS_W - FPS_MARGIN, t.logical.y + FPS_MARGIN, FPS_W, FPS_H); }
+
 void takeSpecks() {
     g_speckNow ^= 1;
     int& n = g_nSpecks[g_speckNow];
@@ -977,13 +981,14 @@ void takeSpecks() {
     const Rect* list = nullptr;
     int count = winter::collect(list);
     // Курсор, подсказки и след лежат выше снега: задела снежинка - перерисовать целиком.
-    Rect over[6];
+    Rect over[5 + fb::MAX_OUTPUTS];
     int m = 0;
     if (!g_cursorHidden && !cursorOnCard()) over[m++] = g_cursorRect;
     if (g_dragOn) over[m++] = g_dragRect;
     if (g_launchIcon[0]) over[m++] = g_launchRect;
     if (!g_snapPreview.empty()) over[m++] = g_snapPreview;
     if (g_trail.style != trail::NONE) over[m++] = g_trail.lastBounds;
+    for (int i = 0; g_fpsCounter && i < g_targets; ++i) over[m++] = fpsRect(g_target[i]);
     for (int k = 0; k < m; ++k)
         for (int i = 0; i < count; ++i) if (list[i].intersects(over[k])) { wm::damage(over[k]); break; }
     for (int i = 0; i < count && n < MAX_SPECKS; ++i) if (!insideDamage(list[i])) g_specks[g_speckNow][n++] = list[i];
@@ -1125,10 +1130,6 @@ void checkPlane() {
     if (!w) return;
     if (w->dead || !shown(w) || w->minimized || w->animKind || !planeUnobscured(w, w->frame)) dropPlane();
 }
-
-bool g_fpsCounter = false;
-constexpr int FPS_W = 64, FPS_H = 30, FPS_MARGIN = 10;
-Rect fpsRect(const Target& t) { return Rect(t.logical.right() - FPS_W - FPS_MARGIN, t.logical.y + FPS_MARGIN, FPS_W, FPS_H); }
 
 void composeOverlays(Target& target, Rect D) {
     if (D.empty()) return;
@@ -1562,6 +1563,36 @@ void mouseWheel(int dz) {
 u64 g_lastInputMs = 0;
 u32 g_keyPresses = 0;          // нажатия клавиш с загрузки: есть ли у машины живая клавиатура
 
+Window* g_lockWin = nullptr;        // окно, которое захватило мышь (wm::lockMouse)
+int g_lockBtn = 0;
+
+// Сначала сравнение с фокусом: окна, которого уже нет, в фокусе не бывает.
+bool mouseLocked() {
+    if (!g_lockWin) return false;
+    if (g_lockWin == g_focus && !g_lockWin->dead && g_op == OP_NONE && !modalChildOf(g_lockWin)) return true;
+    wm::lockMouse(nullptr);
+    return false;
+}
+void lockedMouse(int dx, int dy, int b, int dz) {
+    g_lastInputMs = wm::nowMs();
+    if (!dx && !dy && !dz && b == g_lockBtn) return;
+    g_lockBtn = b;
+    appguard::Scope guard(g_lockWin);
+    g_lockWin->onMouseMoved(dx, dy, b, dz);
+}
+
+void dispatchKey(const KeyEvent& e) {
+    g_lastInputMs = wm::nowMs();
+    if (e.down && e.key == keyboard::K_ESC && mouseLocked()) { wm::lockMouse(nullptr); return; }
+    if (g_dragOn && e.down && e.key == keyboard::K_ESC) { dragEnd(false); return; }
+    if (g_keyHook && g_keyHook(e)) return;
+    if (!g_focus || g_focus->dead) return;
+    Window* m = modalChildOf(g_focus);
+    Window* kw = m ? m : g_focus;
+    appguard::Scope guard(kw);
+    kw->onKey(e);
+}
+
 void processMouse(int x, int y, int buttons, int dz) {
     g_lastInputMs = wm::nowMs();
     if (x != g_mx || y != g_my) {
@@ -1705,6 +1736,14 @@ void touchInput() {
 namespace wm {
 void setTouchGrab(Window* w) { g_touchGrab = w; if (!w) g_grabbed = false; }
 Window* touchGrab() { return g_touchGrab; }
+void lockMouse(Window* w) {
+    if (w == g_lockWin) return;
+    if (w) processMouse(g_mx, g_my, 0, 0);      // кнопку, которой щёлкнули по окну, для стола отпускаем
+    g_lockWin = w;
+    g_lockBtn = 0;
+    setCursorHidden(w != nullptr);
+}
+Window* mouseLock() { return mouseLocked() ? g_lockWin : nullptr; }
 bool touchRecent(u64 ms) { return g_lastTouchMs && wm::nowMs() - g_lastTouchMs < ms; }
 void setTextFocusHook(TextFocusHook h) { g_textFocusHook = h; }
 void textFocused() { if (g_textFocusHook) g_textFocusHook(); }
@@ -1723,6 +1762,11 @@ void pollInput() {
             int x = (int)((i64)a.x * g_W / 65536);
             int y = (int)((i64)a.y * g_H / 65536);
             int b = (a.left ? BTN_LEFT : 0) | (a.right ? BTN_RIGHT : 0) | (a.middle ? BTN_MIDDLE : 0);
+            // Планшет в виртуальной машине шлёт место, а не сдвиг: считаем разницу.
+            static int lockX = 0, lockY = 0;
+            int mdx = x - lockX, mdy = y - lockY;
+            lockX = x; lockY = y;
+            if (mouseLocked()) { lockedMouse(mdx, mdy, b, wheelPref(a.dz)); continue; }
             touchCursor(false);
             processMouse(x, y, b, wheelPref(a.dz));
         }
@@ -1731,6 +1775,10 @@ void pollInput() {
     const mouse::Prefs& pr = mouse::prefs();
     static const int SPEED[6] = { 0, 2, 3, 4, 6, 8 };
     while (mouse::poll(d)) {
+        if (mouseLocked()) {
+            lockedMouse(d.dx, d.dy, (d.left ? BTN_LEFT : 0) | (d.right ? BTN_RIGHT : 0) | (d.middle ? BTN_MIDDLE : 0), wheelPref(d.dz));
+            continue;
+        }
         touchCursor(false);
         int adx = d.dx < 0 ? -d.dx : d.dx, ady = d.dy < 0 ? -d.dy : d.dy;
         int sp = adx + ady;
@@ -1772,13 +1820,7 @@ void pollInput() {
     while (keyboard::pollEvent(ke)) {
         g_lastInputMs = wm::nowMs();
         if (ke.down) ++g_keyPresses;
-        KeyEvent e{ ke.cp, ke.key, ke.mods, ke.down != 0 };
-        if (g_dragOn && e.down && e.key == keyboard::K_ESC) { dragEnd(false); continue; }
-        if (g_keyHook && g_keyHook(e)) continue;
-        if (g_focus && !g_focus->dead) {
-            Window* m = modalChildOf(g_focus);
-            { Window* kw = m ? m : g_focus; appguard::Scope guard(kw); kw->onKey(e); }
-        }
+        dispatchKey(KeyEvent{ ke.cp, ke.key, ke.mods, ke.down != 0 });
     }
 }
 
@@ -2007,6 +2049,14 @@ Window::Window(const char* t, int cw, int ch, u32 fl) : flags(fl) {
 }
 
 Window::~Window() { surf.release(); }
+
+void Window::onPaste() {
+    KeyEvent e{ 'v', 'v', keyboard::M_CTRL, true };
+    onKey(e);
+    if (dead) return;
+    e.down = false;
+    onKey(e);
+}
 
 Color Window::background() const { return (flags & WF_POPUP) ? theme().menu : theme().window; }
 
@@ -2570,7 +2620,25 @@ int workspace() { return g_workspace; }
 int workspaceCount() { return g_workspaces; }
 void setWorkspaceCount(int count) {
     g_workspaces = iclamp(count, 1, 9);
+    // Столов стало меньше: окна с убранных иначе остались бы там, куда уже не попасть.
+    for (int i = 0; i < g_n; ++i) if (g_wins[i]->workspace >= g_workspaces) g_wins[i]->workspace = g_workspaces - 1;
     if (g_workspace >= g_workspaces) setWorkspace(g_workspaces - 1);
+    g_changed = true;
+    damageAll();
+}
+void dropWorkspace(int index) {
+    if (g_workspaces < 2 || index < 0 || index >= g_workspaces) return;
+    auto shift = [index](int& w) { if (w > index || (w == index && w > 0)) --w; };
+    for (int i = 0; i < g_n; ++i) shift(g_wins[i]->workspace);
+    g_wsFrom = -1;
+    shift(g_workspace);
+    setWorkspaceCount(g_workspaces - 1);
+}
+bool alive(const Window* w) { return w && indexOf(w) >= 0 && !w->dead; }
+int outputIndex(int x, int y) { int i = fb::outputAt(x, y); return i >= 0 ? i : fb::primaryOutput(); }
+void paintWallpaper(Painter& p, int output, Rect to) {
+    if (output >= 0 && output < g_targets && g_target[output].hasWall) p.blitScaled(g_target[output].wall, to, true);
+    else p.fill(to, rgb(0x1A2030));
 }
 bool onWorkspace(const Window* w) { return onCurrent(w); }
 void setWorkspace(int index) {
@@ -2589,6 +2657,7 @@ void setWorkspace(int index) {
 void moveToWorkspace(Window* w, int index) {
     if (!w) return;
     w->workspace = iclamp(index, 0, g_workspaces - 1);
+    for (int i = 0; i < g_n; ++i) if (g_wins[i]->owner == w) g_wins[i]->workspace = w->workspace;   // и его диалоги
     if (g_focus == w && !onCurrent(w)) refocusFrom(w);
     g_changed = true;
     damageAll();
@@ -2693,6 +2762,8 @@ void setVideoPlanes(bool on) {
     if (!on) dropPlane();
 }
 
+void dropVideo(Window* w) { if (g_planeWindow == w) dropPlane(); }
+
 bool presentVideo(Window* w, const Surface& frame, Rect area) {
     if (!g_planesOn || !fb::planeOps() || !cursorOnCard() || !frame.px || !shown(w) || w->minimized || w->animKind) return false;
     Rect screen(w->toScreen(area.x, area.y).x, w->toScreen(area.x, area.y).y, area.w, area.h);
@@ -2779,6 +2850,29 @@ bool screenshot(Surface& out) {
     return true;
 }
 
+void pointerInput(int x, int y, int buttons, int wheel) {
+    touchCursor(false);
+    processMouse(iclamp(x, 0, g_W - 1), iclamp(y, 0, g_H - 1), buttons, wheel);
+}
+void keyInput(const KeyEvent& e) { dispatchKey(e); }
+bool copyRegion(Rect r, Surface& out) {
+    for (int n = 0; n < g_targets; ++n) {
+        const Target& t = g_target[n];
+        if (!t.logical.contains(r.x + r.w / 2, r.y + r.h / 2)) continue;
+        r = r.intersect(t.logical);
+        int k = t.k, w = r.w * k, h = r.h * k;
+        if (w <= 0 || h <= 0) return false;
+        if ((!out.px || out.w != w || out.h != h) && !out.alloc(w, h)) return false;
+        for (int y = 0; y < h; ++y) {
+            const u32* s = t.back.row((r.y - t.logical.y) * k + y) + (r.x - t.logical.x) * k;
+            u32* d = out.row(y);
+            for (int x = 0; x < w; ++x) d[x] = s[x] | 0xFF000000u;
+        }
+        return true;
+    }
+    return false;
+}
+
 void setFrozen(bool on) { g_frozen = on; }
 
 void setCursorHidden(bool on) {
@@ -2790,6 +2884,8 @@ void setCursorHidden(bool on) {
 volatile u64 g_beat = 0, g_flushes = 0;
 volatile int g_beatThread = -1;
 volatile bool g_pendingDamage = false;
+
+u32 flushes() { return (u32)g_flushes; }
 
 void stallProbe(StallProbe& p) {
     p.beat = g_beat; p.flushes = g_flushes; p.thread = g_beatThread; p.damagePending = g_pendingDamage;

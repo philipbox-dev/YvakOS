@@ -48,8 +48,9 @@ struct Uhci {
 Uhci g_u[MAX_UHCI];
 
 // Раскладка страницы misc.
-constexpr u32 M_INTR_QH = 0, M_ASYNC_QH = 16 * MAX_INTR, M_INTR_TD = 256, M_INTR_BUF = 512,
-              M_SETUP = 1024;
+constexpr u32 M_INTR_QH = 0, M_ASYNC_QH = 16 * MAX_INTR, M_INTR_TD = 256, M_INTR_BUF = 1024,
+              M_SETUP = 2048;
+static_assert(M_INTR_TD + 32 * MAX_INTR <= M_INTR_BUF && M_INTR_BUF + 64 * MAX_INTR <= M_SETUP);
 
 Qh& intrQh(Uhci& u, int i) { return *reinterpret_cast<Qh*>(u.misc + M_INTR_QH + 16 * i); }
 u32 intrQhPhys(Uhci& u, int i) { return u.miscPhys + M_INTR_QH + 16 * (u32)i; }

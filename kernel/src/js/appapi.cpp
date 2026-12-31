@@ -11,6 +11,7 @@
 #include "../desk/desk.hpp"
 #include "../desk/fileutil.hpp"
 #include "../fs/ramfs.hpp"
+#include "../fs/guest.hpp"
 #include "../net/net.hpp"
 #include "../net/http.hpp"
 #include "../net/tls.hpp"
@@ -1167,9 +1168,11 @@ bool api2MayRead(void* app, const char* full) {
     // Ключи Телеграма не получает никто, как и в старом fs.read.
     for (const char* s = full; *s; ++s) if (!strncmp(s, "/.telegram", 10) && (s[10] == '/' || !s[10])) return false;
     State* st = stateOf(app);
+    if (st && (under(full, st->h.dir(app)) || under(full, st->data))) return true;
+    for (int i = 0; st && i < st->ngrants; ++i) if (!strcmp(st->grants[i], full)) return true;
+    // Право files это файлы пользователя, а не ключи и настройки системы.
+    if (!fs::guestMay(full, false)) return false;
     if (!st || st->api < 2 || (st->perms & PERM_FILES)) return true;
-    if (under(full, st->h.dir(app)) || under(full, st->data)) return true;
-    for (int i = 0; i < st->ngrants; ++i) if (!strcmp(st->grants[i], full)) return true;
     // Системное только читать: значки, звуки, примеры.
     return !strncmp(full, "/usr/share/", 11);
 }
@@ -1178,10 +1181,9 @@ bool api2MayWrite(void* app, const char* full) {
     State* st = stateOf(app);
     if (!st) return false;
     if (!st->h.mayWrite(app, full)) return false;
-    if (st->api < 2 || (st->perms & PERM_FILES)) return true;
     if (under(full, st->h.dir(app)) || under(full, st->data)) return true;
     for (int i = 0; i < st->ngrants; ++i) if (!strcmp(st->grants[i], full)) return true;
-    return false;
+    return (st->api < 2 || (st->perms & PERM_FILES)) && fs::guestMay(full, true);
 }
 
 void api2Tick(void* app) {

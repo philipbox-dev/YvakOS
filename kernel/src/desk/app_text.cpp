@@ -1,8 +1,11 @@
 // ЫвакОС - Текст: документы с оформлением.
+#include "ownfonts.hpp"
+#include "printing.hpp"
 #include "../ui/locale.hpp"
 #include "applist.hpp"
 #include "docload.hpp"
 #include "fileutil.hpp"
+#include "pdfexport.hpp"
 #include "../doc/office.hpp"
 #include "../mem/heap.hpp"
 #include "../drivers/keyboard.hpp"
@@ -22,13 +25,13 @@ public:
     RichEdit* ed;
     char path[256];
     char suggest[160] = "";       // имя для сохранения, если открыт чужой формат
-    Button *bNew, *bOpen, *bSave;
+    Button *bNew, *bOpen, *bSave, *bPdf, *bPrint;
     Button *bBold, *bUnder, *bStrike;
     Button *bMinus, *bPlus;
     Button *bLeft, *bCenter, *bRight;
     Button *bH1, *bH2, *bBody;
     Button *bBullet, *bNum;
-    Button *bColor;
+    Button *bColor, *bFont;
     Label* sizeLbl;
     Label* stats;
     bool closing = false;
@@ -43,6 +46,9 @@ public:
         bNew = tool("file-plus");     bNew->onClick = [self]() { self->askSave([self]() { self->newDoc(); }); };
         bOpen = tool("folder-open");  bOpen->onClick = [self]() { self->openDlg(); };
         bSave = tool("save");         bSave->onClick = [self]() { self->save(false, nullptr); };
+        bPdf = tool("file-text");     bPdf->onClick = [self]() { self->toPdf(); };
+
+        bPrint = tool("printer");     bPrint->onClick = [self]() { printRich(self, *self->ed, self->fileName()); };
 
         bBold = tool("bold");         bBold->onClick = [self]() { self->ed->toggleFlag(RT_BOLD); self->setFocus(self->ed); self->refresh(); };
         bUnder = tool("underline");   bUnder->onClick = [self]() { self->ed->toggleFlag(RT_UNDER); self->setFocus(self->ed); self->refresh(); };
@@ -67,6 +73,9 @@ public:
         bNum = tool("list-ordered");   bNum->onClick = [self]() { self->ed->toggleList(true); self->setFocus(self->ed); self->refresh(); };
 
         bColor = tool("palette");      bColor->onClick = [self]() { self->colorMenu(); };
+
+        bFont = add(new Button("Обычный шрифт", BTN_GHOST, "type"));
+        bFont->onClick = [self]() { self->fontMenu(); };
 
         stats = add(new Label("", fonts().small));
         stats->role = 1;
@@ -115,8 +124,20 @@ public:
         }, 180);
     }
 
+    void fontMenu() {
+        TextApp* self = this;
+        static MenuItem mi[MAX_FONT_MENU];
+        int cur = rtFont(ed->attrAtCaret());
+        int k = fontMenuItems(mi, RT_FONTS + 1, 0, cur ? VEC_FAMILY + cur - 1 : 0, false), m = 0;
+        for (int i = 0; i < k; ++i) if (mi[i].id <= RT_FONTS) mi[m++] = mi[i];
+        Point sp = toScreen(bFont->r.x, bFont->r.bottom() + 4);
+        showMenu(this, sp.x, sp.y, mi, m, [self](int id) { self->ed->setFont(id); self->setFocus(self->ed); self->refresh(); }, 220);
+    }
+
     void refresh() {
         Attr a = ed->attrAtCaret();
+        const char* fname = rtFont(a) ? vecFamilyName(VEC_FAMILY + rtFont(a) - 1) : "";
+        scopy(bFont->text, fname[0] ? fname : "Обычный шрифт", sizeof(bFont->text));
         bBold->checked = (a.flags & RT_BOLD) != 0;
         bUnder->checked = (a.flags & RT_UNDER) != 0;
         bStrike->checked = (a.flags & RT_STRIKE) != 0;
@@ -151,7 +172,7 @@ public:
         int w = clientW(), h = clientH();
         int x = 12;
         auto place = [&](Button* b, int bw) { b->r = Rect(x, 10, bw, 38); x += bw + 4; };
-        place(bNew, 38); place(bOpen, 38); place(bSave, 38);
+        place(bNew, 38); place(bOpen, 38); place(bSave, 38); place(bPdf, 38); place(bPrint, 38);
         x += 12;
         place(bBold, 38); place(bUnder, 38); place(bStrike, 38);
         x += 12;
@@ -169,7 +190,7 @@ public:
         int y2 = 56;
         int x2 = 12;
         auto place2 = [&](Button* b, int bw) { b->r = Rect(x2, y2, bw, 34); x2 += bw + 6; };
-        place2(bH1, 110); place2(bH2, 136); place2(bBody, 104);
+        place2(bH1, 110); place2(bH2, 136); place2(bBody, 104); place2(bFont, 190);
 
         stats->r = Rect(w - 220, y2, 208, 34);
 
@@ -217,6 +238,7 @@ public:
     }
     void onDrop(int, int, const DragData& d, int) override { load(d.paths[0]); requestFocus(); }
 
+    bool sessionItem(int i, char* out, int cap) override { if (i || !path[0]) return false; scopy(out, path, cap); return true; }
     void load(const char* p) {
         fs::Node* f = fs::resolve(p, nullptr);
         if (!f || f->isDir) { messageBox(this, "Не открылось", "Файл не найден.", "ОК", DLG_ERROR, nullptr); newDoc(); return; }
@@ -286,6 +308,8 @@ public:
         if (then) then();
     }
 
+    void toPdf() { savePdfDialog(this, *ed, path, fileName()); }
+
     void askSave(Fn<void()> then) {
         if (!ed->modified) { if (then) then(); return; }
         TextApp* self = this;
@@ -311,6 +335,8 @@ public:
         TextApp* self = this;
         if (ctrl && e.key == 's') { save(shift, nullptr); return true; }
         if (ctrl && e.key == 'o') { openDlg(); return true; }
+        if (ctrl && e.key == 'e') { toPdf(); return true; }
+        if (ctrl && e.key == 'p') { printRich(this, *ed, fileName()); return true; }
         if (ctrl && e.key == 'n') { askSave([self]() { self->newDoc(); }); return true; }
         return false;
     }

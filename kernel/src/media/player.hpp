@@ -18,6 +18,8 @@ public:
     virtual bool paused() const = 0;
     virtual void pause(bool p) = 0;
     virtual bool seekMs(yvak::u64 ms) = 0;
+    // Скорость в процентах, 50-200. Высота голоса не меняется.
+    virtual void setSpeed(int pct) = 0;
     virtual bool pump(yvak::u64 nowMs) = 0;
     virtual const yvak::ui::Surface& frame() const = 0;
 };

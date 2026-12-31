@@ -38,7 +38,9 @@ struct Options {
     const char* headers = nullptr;   // свои строки "Имя: значение\r\n" (XHR, fetch)
     const char* userAgent = nullptr; // свой User-Agent вместо общего (подписки VPN смотрят на него)
     const char* wantHeader = nullptr; // какой заголовок ответа сохранить в Response::header
+    bool noLocal = false;            // запрос от страницы из сети: к 127.0.0.1 нельзя
     bool direct = false;             // мимо VPN (подписка VPN, когда сам VPN не работает)
+    bool quiet = false;              // адрес в журнал не писать: частый опрос
     Progress progress = nullptr;
     void* ctx = nullptr;
 };
@@ -49,6 +51,6 @@ void free(Response& r);
 void cookiesClear();
 void setUserAgent(const char* ua);
 const char* userAgent();
-void cookieString(const char* host, char* out, int cap);   // "a=1; b=2" для document.cookie
-void cookieSet(const char* host, const char* v);
+void cookieString(const char* host, char* out, int cap, bool secure);   // "a=1; b=2" для document.cookie
+void cookieSet(const char* host, const char* v, bool secure);
 }

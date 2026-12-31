@@ -118,6 +118,8 @@ bool tryStats(Stats* out);
 yvak::u64 subtreeBytes(Node* n);
 
 bool  list(Node* dir);
+// Прочитать сетевую папку заново: на сервере её меняют другие. Остальных папок не трогает.
+bool  relist(Node* dir);
 bool  load(Node* file);
 // Копия содержимого в буфере heap::kmalloc, узел не меняется. Освобождать heap::kfree.
 char* readTemp(Node* file, yvak::u64& n);
@@ -126,7 +128,10 @@ yvak::u64 sizeOf(Node* n);
 bool  readOnly(Node* n);
 bool  gone(Node* n);
 
-Node* attachNode(Node* parent, const char* name, bool isDir);
+Node* attachNode(Node* parent, const char* name, bool isDir, Node* last = nullptr);
+// Папка, в которой создавать, удалять и переименовывать может только ядро (attachNode, detachNode).
+void  setClosedDir(Node* dir);
+bool  inClosedDir(Node* n);
 
 // Права как в Unix. root может всё, кроме запуска файла без битов x.
 bool  permits(Node* n, yvak::u16 uid, int bits);
@@ -142,6 +147,16 @@ void  chownTree(Node* n, yvak::u16 uid, yvak::u16 gid);
 // Переносит в домашнюю папку то, что старые версии держали в корне.
 void  migrateLegacy(Node* home);
 
+// Кто хранит прежние версии файлов (desk/versions.cpp). Всё зовётся под замком дерева и должно
+// быть быстрым: before - сейчас содержимое f заменят, removed - узел сейчас удалят.
+struct Keeper {
+    void (*before)(Node* f);
+    void (*moved)(const char* from, const char* to);
+    void (*removed)(Node* n);
+};
+void  setKeeper(const Keeper* k);
+void  keepVersion(Node* f);          // для тех, кто заменяет файл переименованием
+
 // Узлы на подключённых дисках (запись сразу на том).
 bool  sameStore(Node* a, Node* b);
 Node* extCreate(Node* dir, const char* name, bool isDir);
@@ -156,8 +171,33 @@ void  detachNode(Node* n);
 // данные пишутся bigPart без общего замка ФС, файл получает их в bigCommit.
 // Не дошло до конца - bigAbort отдаёт место.
 struct BigWrite { void* v = nullptr; yvak::u64 loc = 0, len = 0; };
+// Узел освобождают: кто читает его без общего замка, узнает об этом. Под treeLock.
+void  nodeFreed(Node* n);
+// Метка "этот узел сейчас читают без общего замка". Узел за это время могут освободить,
+// трогать его после чтения можно, только если метка цела. Ставится и снимается под treeLock.
+struct Reading {
+    Node* node = nullptr;
+    int slot = -1;
+    bool begin(Node* n);
+    bool end();                  // false - узла больше нет
+};
+// Загрузить файл в память без общего замка: begin под treeLock, run без него.
+enum Loaded { LOADED, LOST, LOCKED_ONLY };       // LOST - файл удалили, LOCKED_ONLY - читать под замком
+class LoadJob {
+public:
+    bool begin(Node* f);
+    Loaded run();
+    Node* node() const { return mark_.node; }    // после run; nullptr - файл удалили
+private:
+    Reading mark_;
+    void* v_ = nullptr;
+    yvak::u64 loc_ = 0, size_ = 0;
+};
 bool  bigBegin(Node* f, yvak::u64 len, BigWrite& b);
 bool  bigPart(BigWrite& b, yvak::u64 off, const void* data, yvak::u64 n);
 bool  bigCommit(Node* f, BigWrite& b);
 void  bigAbort(BigWrite& b);
+// Затереть нулями то место на диске, где файл лежит сейчас: обычная запись кладёт новое
+// содержимое рядом, а старое остаётся в свободном месте. Только exFAT.
+bool  wipeFile(Node* f);
 }

@@ -262,6 +262,7 @@ public:
         eBody = add(new TextEditor());
         eBody->border = true;
         eBody->padding = 14;
+        eBody->spell = true;
         scopy(eBody->placeholder, "Текст заметки…", 96);
         eBody->onChange = [self]() { self->changed(); };
         for (int i = 0; i < NCOLORS; ++i) {

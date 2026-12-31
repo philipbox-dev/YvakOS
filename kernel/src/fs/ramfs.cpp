@@ -29,6 +29,8 @@ bool g_lastSaveOk = true;
 bool g_loading = false;
 int g_creator = -1;
 
+const Keeper* g_keeper = nullptr;
+
 u64 msNow() { u64 hz = pit::hz() ? pit::hz() : 1000; return pit::ticks() * 1000 / hz; }
 
 int strcmpz(const char* a, const char* b) {
@@ -49,7 +51,8 @@ void bump() {
     g_lastChangeMs = msNow();
 }
 
-Node* newNode(const char* name, bool isDir, Node* parent) {
+// last - последний ребёнок папки, если известен: иначе его ищут с начала списка.
+Node* newNode(const char* name, bool isDir, Node* parent, Node* last = nullptr) {
     auto* n = static_cast<Node*>(heap::kmalloc(sizeof(Node)));
     if (!n) return nullptr;
     strcpyz(n->name, name, NAME_MAX + 1);
@@ -73,7 +76,7 @@ Node* newNode(const char* name, bool isDir, Node* parent) {
     if (parent) {
         if (!parent->firstChild) parent->firstChild = n;
         else {
-            Node* c = parent->firstChild;
+            Node* c = last && last->parent == parent ? last : parent->firstChild;
             while (c->nextSibling) c = c->nextSibling;
             c->nextSibling = n;
         }
@@ -82,6 +85,20 @@ Node* newNode(const char* name, bool isDir, Node* parent) {
     if (!parent || !(parent->flags & NF_VOLATILE)) bump();
     return n;
 }
+
+// Путь узла до и после переезда, для хранителя версий.
+struct MoveNote {
+    Node* n;
+    char* was = nullptr;
+    explicit MoveNote(Node* node) : n(node) {
+        if (!g_keeper || g_loading) return;
+        was = static_cast<char*>(heap::kmalloc(2 * CAP));
+        if (was) pathOf(n, was, CAP);
+    }
+    void done() { if (was) { pathOf(n, was + CAP, CAP); g_keeper->moved(was, was + CAP); } }
+    ~MoveNote() { if (was) heap::kfree(was); }
+    static constexpr u64 CAP = 1024;
+};
 
 void unlink(Node* node) {
     Node* p = node->parent;
@@ -107,10 +124,10 @@ void link(Node* node, Node* parent) {
 
 u32 nowStamp() { return (u32)rtc::epoch(); }
 
-Node* attachNode(Node* parent, const char* name, bool isDir) {
+Node* attachNode(Node* parent, const char* name, bool isDir, Node* last) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     bool l = g_loading; g_loading = true;
-    Node* n = newNode(name, isDir, parent);
+    Node* n = newNode(name, isDir, parent, last);
     g_loading = l;
     return n;
 }
@@ -155,7 +172,7 @@ bool canCreateIn(Node* dir, u16 uid) {
 
 bool canChange(Node* n, u16 uid) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    if (!n || n == g_root || !n->parent || readOnly(n) || (n->flags & NF_VIRTUAL)) return false;
+    if (!n || n == g_root || !n->parent || readOnly(n) || inClosedDir(n) || (n->flags & NF_VIRTUAL)) return false;
     Node* p = n->parent;
     if (!permits(p, uid, M_W | M_X)) return false;
     return !(p->mode & M_STICKY) || uid == UID_ROOT || uid == n->uid || uid == p->uid;
@@ -183,6 +200,12 @@ void chownTree(Node* n, u16 uid, u16 gid) {
     bump();
 }
 
+void setKeeper(const Keeper* k) { MutexGuard fsLock_(treeLock()); g_keeper = k; }
+void keepVersion(Node* f) {
+    MutexGuard fsLock_(treeLock());
+    if (g_keeper && !g_loading && f && !f->isDir && !(f->flags & (NF_VIRTUAL | NF_GONE))) g_keeper->before(f);
+}
+
 Node* find(Node* dir, const char* name) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (!dir || !dir->isDir) return nullptr;
@@ -194,9 +217,19 @@ Node* find(Node* dir, const char* name) {
 }
 
 Node* resolve(const char* path, Node* cwd) {
-    MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+    constexpr u64 LOAD_MAX = 16ull << 20;
+    LoadJob job;
+    {
+        MutexGuard fsLock_(treeLock());
+        Node* n = lookup(path, cwd);
+        if (!n || !n->ext || n->isDir || n->data || sizeOf(n) > LOAD_MAX) return n;
+        if (!job.begin(n)) { load(n); return n; }
+    }
+    // Само содержимое - уже без общего замка: пока оно едет с флешки, стол не должен ждать.
+    if (job.run() != LOCKED_ONLY) return job.node();
+    MutexGuard fsLock_(treeLock());
     Node* n = lookup(path, cwd);
-    if (n && n->ext && !n->isDir && !n->data && sizeOf(n) <= (16ull << 20)) load(n);
+    if (n && n->ext && !n->isDir && !n->data && sizeOf(n) <= LOAD_MAX) load(n);
     return n;
 }
 
@@ -276,6 +309,7 @@ bool write(Node* file, const char* data, u64 len, bool append) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (!file || file->isDir || readOnly(file)) return false;
     if (file->flags & NF_VIRTUAL) return procfs::write(file, data, len);
+    if (!append) keepVersion(file);      // дозапись старого не портит
     if (file->flags & NF_EXTERNAL) return extWrite(file, data, len, append);
     u64 newSize = append ? file->size + len : len;
     if (newSize > file->cap || (!append && file->cap > 4096 && newSize < file->cap / 4)) {
@@ -330,13 +364,14 @@ void freeTree(Node* n) {
     Node* c = n->firstChild;
     while (c) { Node* nx = c->nextSibling; freeTree(c); c = nx; }
     if (n->data && !(n->flags & NF_BORROWED)) heap::kfree(n->data);
-    if (n->ext) { forgetWrites(n); heap::kfree(n->ext); }
+    if (n->ext) { nodeFreed(n); forgetWrites(n); heap::kfree(n->ext); }
     heap::kfree(n);
 }
 
 bool remove(Node* node) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    if (!node || node == g_root || readOnly(node) || (node->flags & NF_VIRTUAL)) return false;
+    if (!node || node == g_root || inClosedDir(node) || readOnly(node) || (node->flags & NF_VIRTUAL)) return false;
+    if (g_keeper && !g_loading) g_keeper->removed(node);
     if (node->flags & NF_EXTERNAL) {
         if ((node->flags & NF_MOUNT) || !extRemove(node)) return false;
         if (node->parent) { node->parent->mtime = nowStamp(); unlink(node); }
@@ -355,11 +390,13 @@ bool remove(Node* node) {
 
 bool rename(Node* node, const char* newName) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    if (!node || node == g_root || readOnly(node) || (node->flags & NF_VIRTUAL) || !validName(newName)) return false;
+    if (!node || node == g_root || inClosedDir(node) || readOnly(node) || (node->flags & NF_VIRTUAL) || !validName(newName)) return false;
     Node* ex = find(node->parent, newName);
     if (ex && ex != node) return false;
+    MoveNote note(node);
     if ((node->flags & NF_EXTERNAL) && !extRename(node, newName)) return false;
     strcpyz(node->name, newName, NAME_MAX + 1);
+    note.done();
     node->mtime = nowStamp();
     bump();
     return true;
@@ -373,7 +410,7 @@ bool isAncestor(Node* a, Node* n) {
 
 bool move(Node* node, Node* np) {
     MutexGuard fsLock_(treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    if (!node || !np || !np->isDir || node == g_root || readOnly(node) || readOnly(np)) return false;
+    if (!node || !np || !np->isDir || node == g_root || inClosedDir(node) || readOnly(node) || readOnly(np)) return false;
     if ((node->flags | np->flags) & NF_VIRTUAL) return false;
     if (node->parent == np) return true;
     if (isAncestor(node, np)) return false;
@@ -384,9 +421,11 @@ bool move(Node* node, Node* np) {
         if (!c) return false;
         return remove(node);
     }
+    MoveNote note(node);
     if ((node->flags & NF_EXTERNAL) && !extMove(node, np)) return false;
     unlink(node);
     link(node, np);
+    note.done();
     np->mtime = nowStamp();
     bump();
     return true;

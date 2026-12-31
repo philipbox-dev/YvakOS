@@ -3,6 +3,7 @@
 #include "../lang/host.hpp"
 #include "../mem/heap.hpp"
 #include "../fs/ramfs.hpp"
+#include "../fs/guest.hpp"
 #include "../cpu/pit.hpp"
 
 namespace yvak::host {
@@ -65,6 +66,7 @@ void memPoke(u64 addr, int width, u64 val) {
 }
 
 int fileOpen(const char* path, int mode) {
+    if (!fs::guestMay(path, mode != 0)) return -1;
     fs::Node* n = fs::resolve(path, fs::root());
     if (mode == 0) { if (!n || n->isDir) return -1; }
     else {

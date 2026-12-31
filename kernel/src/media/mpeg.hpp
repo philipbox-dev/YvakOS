@@ -7,6 +7,7 @@
 #include "media.hpp"
 #include "player.hpp"
 #include "resample.hpp"
+#include "speed_voice.hpp"
 #include "../../third_party/pl_mpeg/plmbridge.h"
 
 namespace yvak::media::mpeg {
@@ -26,6 +27,7 @@ public:
     bool paused() const override { return paused_; }
     void pause(bool p) override;
     bool seekMs(yvak::u64 ms) override;
+    void setSpeed(int pct) override { speed_ = pct; if (sound_) voice_.speed(pct); }
 
     // Докручивает проигрывание до nowMs. true, если кадр обновился.
     bool pump(yvak::u64 nowMs) override;
@@ -43,7 +45,8 @@ private:
     yvak::ui::Surface surf_;
     Resampler rs_;
     bool sound_ = false;
-    audio::Voice voice_;
+    SpeedVoice voice_;
+    int speed_ = 100;
     yvak::u32 frames_ = 0;
 
     friend void onVideo(void*, void*, void*);

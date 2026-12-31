@@ -2,7 +2,10 @@
 #include "applist.hpp"
 #include "desk.hpp"
 #include "player.hpp"
+#include "video_subs.hpp"
 #include "../media/player.hpp"
+#include "../media/video_marks.hpp"
+#include "../ui/locale.hpp"
 #include "../audio/audio.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../lib/string.h"
@@ -14,6 +17,14 @@ using namespace yvak::ui;
 using namespace yvak::keyboard;
 
 constexpr int BAR_H = 64;
+constexpr int SPEEDS[] = { 50, 75, 100, 125, 150, 175, 200 };
+constexpr const char* SPEED_NAMES[] = { "0,5x", "0,75x", "1x", "1,25x", "1,5x", "1,75x", "2x" };
+constexpr int NSPEEDS = 7, NORMAL_SPEED = 2;
+constexpr int MAX_SUBS = 8;
+constexpr u64 TOAST_MS = 5000;
+constexpr u64 SETTLE_MS = 3000;       // столько после открытия место ещё не запоминаем
+constexpr u64 SAVE_EVERY_MS = 60000;
+constexpr u64 STEP_CHAIN_MS = 600;
 
 void scopy(char* d, const char* s, int cap) { int i = 0; if (s) for (; s[i] && i < cap - 1; ++i) d[i] = s[i]; d[i] = 0; }
 
@@ -34,17 +45,117 @@ public:
     media::Player* mov = nullptr;
     char name[128] = "";
     char err[96] = "";
+    char path[1024] = "";
     bool barHot = false;
     u64 lastMove = 0, lastBar = 0;
+    int speed = NORMAL_SPEED;
+    SubTrack subs;
+    char subPath[300] = "";
+    char found[MAX_SUBS][300];
+    int nfound = 0;
+    char toast[96] = "";
+    u64 toastUntil = 0, openedAt = 0, savedAt = 0, stepTo = 0, stepAt = 0;
 
     Video() : Form("Видео", 860, 560) {
         placeKey = "Видео";
         minW = 420; minH = 300;
         setTimer(16);
     }
-    ~Video() override { delete mov; }
+    ~Video() override { remember(); delete mov; }
+
+    bool sessionItem(int i, char* out, int cap) override { if (i || !(mov && path[0])) return false; scopy(out, path, cap); return true; }
+    void sessionSelect(int) override { if (mov) mov->pause(true); }     // само после входа не играет
+    // Место, на котором остановились. Досмотренное и едва начатое забываем.
+    void remember() {
+        u64 now = wm::nowMs();
+        if (!mov || !path[0] || now - openedAt < SETTLE_MS) return;
+        savedAt = now;
+        u64 pos = mov->posMs();
+        setVideoMark(path, !mov->ended() && media::marks::worth(pos, mov->durationMs()) ? pos : 0);
+    }
+
+    void say(const char* s) {
+        scopy(toast, s, sizeof(toast));
+        toastUntil = wm::nowMs() + TOAST_MS;
+        overlayChanged();
+    }
+    bool overlay() const { return toast[0] || subs.showing(); }
+    void overlayChanged() { wm::dropVideo(this); invalidate(videoRect()); }
+
+    void resume() {
+        u64 ms = videoMark(path);
+        if (!media::marks::worth(ms, mov->durationMs())) return;
+        mov->seekMs(ms);
+        char t[16], m[96];
+        timeStr(t, ms);
+        int k = 0;
+        const char* const pieces[] = { locale::part("Продолжаю с "), t, locale::part(". Home - с начала") };
+        for (const char* piece : pieces)
+            for (const char* c = piece; *c && k < (int)sizeof(m) - 1; ++c) m[k++] = *c;
+        m[k] = 0;
+        say(m);
+    }
+
+    void setSpeed(int i) {
+        if (!mov) return;
+        speed = iclamp(i, 0, NSPEEDS - 1);
+        mov->setSpeed(SPEEDS[speed]);
+        say(SPEED_NAMES[speed]);
+        invalidate();
+    }
+
+    bool loadSubs(const char* p) {
+        if (!subs.load(fs::resolve(p, nullptr))) { subPath[0] = 0; say("В этом файле нет субтитров"); return false; }
+        scopy(subPath, p, sizeof(subPath));
+        overlayChanged();
+        return true;
+    }
+    void noSubs() { subs.clear(); subPath[0] = 0; overlayChanged(); }
+    void toggleSubs() {
+        if (subs.loaded()) noSubs();
+        else if (nfound) loadSubs(found[0]);
+        else say("Рядом с фильмом нет субтитров");
+    }
+
+    Rect subsBtn() const { return Rect(clientW() - 48, clientH() - BAR_H + 14, 36, 36); }
+    Rect speedBtn() const { return Rect(clientW() - 112, clientH() - BAR_H + 14, 60, 36); }
+
+    void speedMenu() {
+        MenuItem m[NSPEEDS];
+        for (int i = 0; i < NSPEEDS; ++i) m[i] = { SPEED_NAMES[i], nullptr, nullptr, i, false, i == speed };
+        Point at = toScreen(speedBtn().x, speedBtn().y);
+        Video* self = this;
+        showMenu(this, at.x, at.y - NSPEEDS * 36, m, NSPEEDS, [self](int id) { self->setSpeed(id); }, 130);
+    }
+    void subsMenu() {
+        enum { NONE = 100, PICK };
+        MenuItem m[MAX_SUBS + 2];
+        int n = 0;
+        m[n++] = { "Без субтитров", nullptr, nullptr, NONE, false, !subs.loaded() };
+        for (int i = 0; i < nfound; ++i) {
+            const char* nm = found[i];
+            for (const char* c = nm; *c; ++c) if (*c == '/') nm = c + 1;
+            m[n++] = { nm, nullptr, nullptr, i, false, subs.loaded() && !strcmp(found[i], subPath) };
+        }
+        m[n++] = { "Выбрать файл...", "folder-open", nullptr, PICK, false, false };
+        Point at = toScreen(subsBtn().x, subsBtn().y);
+        Video* self = this;
+        showMenu(this, at.x, at.y - n * 36, m, n, [self](int id) {
+            if (id == NONE) self->noSubs();
+            else if (id == PICK) fileDialog(self, FD_OPEN, "Файл субтитров", nullptr, nullptr, [self](const char* p) { if (p && p[0]) self->loadSubs(p); });
+            else if (id >= 0 && id < self->nfound) self->loadSubs(self->found[id]);
+        });
+    }
+
+    int onDragOver(int, int, const DragData& d) override { return mov && d.count == 1 ? DROP_OPEN : DROP_NONE; }
+    void onDrop(int, int, const DragData& d, int) override { loadSubs(d.paths[0]); requestFocus(); }
 
     bool openFile(fs::Node* f) {
+        remember();
+        subs.clear();
+        subPath[0] = toast[0] = 0;
+        nfound = 0;
+        speed = NORMAL_SPEED;
         delete mov;
         mov = nullptr;
         err[0] = 0;
@@ -59,7 +170,12 @@ public:
             return false;
         }
         scopy(name, f->name, sizeof(name));
+        fs::pathOf(f, path, sizeof(path));
         setTitle(name);
+        openedAt = savedAt = wm::nowMs();
+        nfound = findSubs(f, found, MAX_SUBS);
+        if (nfound && cfgInt("video.subs", 1)) loadSubs(found[0]);
+        if (cfgInt("video.resume", 1)) resume();
         invalidate();
         return true;
     }
@@ -77,7 +193,7 @@ public:
         return Rect((w - sw) / 2, (h - sh) / 2, sw, sh);
     }
 
-    Rect seekRect() const { return Rect(90, clientH() - BAR_H + 26, imax(10, clientW() - 190), 12); }
+    Rect seekRect() const { return Rect(90, clientH() - BAR_H + 26, imax(10, clientW() - 310), 12); }
 
     void paintContent(Painter& p) override {
         const Theme& t = theme();
@@ -85,11 +201,17 @@ public:
         p.fill(Rect(0, 0, clientW(), clientH()), rgb(0x101014));
         if (!mov) {
             p.textIn(Rect(0, 0, clientW(), clientH() - BAR_H),
-                     err[0] ? err : "Откройте файл .mpg", F.body, rgb(0xC8C8D0), AL_CENTER | AL_VCENTER);
+                     err[0] ? err : "Откройте файл .mp4 или .mpg", F.body, rgb(0xC8C8D0), AL_CENTER | AL_VCENTER);
         } else {
             Rect r = videoRect();
             const Surface& s = mov->frame();
             if (s.px && r.w > 0) p.blitScaled(s, r, false);
+            subs.paint(p, r);
+            if (toast[0]) {
+                Rect b(r.x + 16, r.y + 16, textWidth(F.body, locale::tr(toast)) + 28, 36);
+                p.fillRound(b, 8, rgba(0x000000, 170));
+                p.textIn(b, toast, F.body, rgb(0xFFFFFF), AL_CENTER | AL_VCENTER);
+            }
         }
 
         Rect bar(0, clientH() - BAR_H, clientW(), BAR_H);
@@ -116,6 +238,8 @@ public:
         for (const char* c = b; *c; ++c) l[k++] = *c;
         l[k] = 0;
         p.text(sr.right() + 14, bar.y + 22, l, F.small, t.textDim);
+        p.textIn(speedBtn(), SPEED_NAMES[speed], F.bodySemi, speed == NORMAL_SPEED ? t.text : t.accent, AL_CENTER | AL_VCENTER);
+        p.iconCentered("captions", 22, subsBtn(), subs.loaded() ? t.accent : t.textDim);
     }
 
     void onTimer() override {
@@ -124,7 +248,11 @@ public:
         bool fresh = mov->pump(wm::nowMs());
         // Полоску времени обновляем раз в полсекунды, кадр - как придёт.
         u64 now = wm::nowMs();
-        if (fresh && !wm::presentVideo(this, mov->frame(), videoRect())) invalidate(videoRect());
+        if (toast[0] && now >= toastUntil) { toast[0] = 0; overlayChanged(); }
+        if (subs.at(mov->posMs())) overlayChanged();
+        // Плоскость видеокарты закрыла бы субтитры, с ними кадр рисуем в окно.
+        if (fresh && (overlay() || !wm::presentVideo(this, mov->frame(), videoRect()))) invalidate(videoRect());
+        if (!mov->paused() && now - savedAt > SAVE_EVERY_MS) remember();
         if (now - lastBar > 500) { lastBar = now; invalidate(Rect(0, clientH() - BAR_H, clientW(), BAR_H)); }
     }
 
@@ -132,22 +260,29 @@ public:
         if (!mov) return;
         if (mov->ended()) mov->seekMs(0);
         mov->pause(!mov->paused());
+        if (mov->paused()) remember();
         invalidate();
     }
 
     void step(i64 deltaMs) {
         if (!mov) return;
-        i64 pos = (i64)mov->posMs() + deltaMs;
+        // Перемотку делает другой поток: при быстрых нажатиях считаем от того места, куда
+        // уже попросили, иначе четыре раза по 5 секунд давали одни 5.
+        u64 now = wm::nowMs();
+        i64 pos = (i64)(now - stepAt < STEP_CHAIN_MS ? stepTo : mov->posMs()) + deltaMs;
         if (pos < 0) pos = 0;
         u64 dur = mov->durationMs();
         if (dur && (u64)pos > dur - 1000) pos = (i64)dur - 1000;
-        mov->seekMs((u64)pos);
+        stepTo = (u64)pos; stepAt = now;
+        mov->seekMs(stepTo);
         invalidate();
     }
 
     void onMouseContent(const MouseEvent& e) override {
         if (e.type != MOUSE_DOWN) return;
         if (e.x < 60 && e.y > clientH() - BAR_H) { toggle(); return; }
+        if (mov && speedBtn().contains(e.x, e.y)) { speedMenu(); return; }
+        if (mov && subsBtn().contains(e.x, e.y)) { subsMenu(); return; }
         Rect sr = seekRect();
         if (mov && sr.inset(-6, -10).contains(e.x, e.y) && mov->durationMs()) {
             i64 ms = (i64)mov->durationMs() * (e.x - sr.x) / imax(1, sr.w);
@@ -165,6 +300,10 @@ public:
             case K_LEFT: step(-5000); return true;
             case K_RIGHT: step(5000); return true;
             case K_HOME: if (mov) { mov->seekMs(0); invalidate(); } return true;
+            case '[': setSpeed(speed - 1); return true;
+            case ']': setSpeed(speed + 1); return true;
+            case 's': if (mov) toggleSubs(); return true;
+            case K_F11: wm::toggleMaximize(this); return true;
             default: return false;
         }
     }

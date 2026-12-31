@@ -99,6 +99,35 @@ int main(int argc, char** argv) {
         CHECK(!strcmp(t.title, "Что"));
         CHECK(!strcmp(t.artist, "Кто"));
     }
+    // M4A: всё лежит в moov, обложка и длительность тоже. Обрезанный файл не роняет разбор.
+    {
+        auto box = [](const char* type, const std::string& body) {
+            const u32 n = (u32)body.size() + 8;
+            std::string s;
+            for (int i = 3; i >= 0; --i) s += (char)(n >> (8 * i));
+            return s + std::string(type, 4) + body;
+        };
+        auto item = [&](const char* type, const std::string& v) { return box(type, box("data", std::string(8, '\0') + v)); };
+        const std::string mvhd = std::string(12, '\0') + std::string("\0\0\x03\xE8", 4) + std::string("\0\x02\x49\xF0", 4) + std::string(80, '\0');
+        const std::string ilst = item("\xA9nam", "Песня") + item("\xA9" "ART", "Певец") + item("\xA9" "alb", "Пластинка") +
+                                 item("\xA9" "day", "1987-05-01") + item("trkn", std::string("\0\0\0\x07\0\x0C\0\0", 8)) + item("covr", "картинка");
+        const std::string f = box("ftyp", "M4A 0000") + box("mdat", std::string(500, 'z')) +
+                              box("moov", box("mvhd", mvhd) + box("udta", box("meta", std::string(4, '\0') + box("hdlr", std::string(25, '\0')) + box("ilst", ilst))));
+        Mem m;
+        m.d.assign(f.begin(), f.end());
+        media::Tags t;
+        CHECK(media::readTags(&m, "01 файл.m4a", t, true));
+        CHECK(!strcmp(t.title, "Песня") && !strcmp(t.artist, "Певец") && !strcmp(t.album, "Пластинка"));
+        CHECK(t.year == 1987 && t.track == 7 && t.durationMs == 150000);
+        CHECK(t.coverLen == strlen("картинка") && t.cover && !memcmp(t.cover, "картинка", t.coverLen));
+        heap::kfree(t.cover);
+        for (size_t cut = 0; cut < f.size(); ++cut) {
+            Mem c;
+            c.d.assign(f.begin(), f.begin() + (long)cut);
+            media::readTags(&c, "x.m4a", t, true);
+            if (t.cover) heap::kfree(t.cover);
+        }
+    }
     // Настоящий гимн из репозитория.
     if (argc > 1) {
         FILE* f = fopen(argv[1], "rb");

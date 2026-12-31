@@ -155,21 +155,35 @@ void icmpInput(Netif* nif, u32 src, const u8* ip, const u8* d, int len, int ttl)
 struct UdpWait { bool active = false; u32 ip = 0; u16 port = 0, local = 0; u8 data[1500]; int len = -1; };
 UdpWait g_ask;
 
-UdpHook g_udpHook = nullptr;
+// Ответы на udpAskAll подряд: адрес, длина, данные.
+struct UdpGather { bool active = false; u16 local = 0; int len = 0; u8 data[32768]; };
+UdpGather g_gather;
+
+UdpHook g_udpHook = nullptr, g_udpService = nullptr;
+u16 g_udpServicePort = 0;
 
 void udpInput(Netif* nif, u32 src, u32 dst, const u8* d, int len) {
     if (len < 8) return;
     u16 sport = rd16(d), dport = rd16(d + 2), ulen = rd16(d + 4);
     if (ulen < 8 || ulen > len) return;
-    (void)sport; (void)dst;
     const u8* p = d + 8;
     int n = ulen - 8;
     if (g_ask.active && g_ask.len < 0 && src == g_ask.ip && sport == g_ask.port && dport == g_ask.local) {
+        if (n > (int)sizeof(g_ask.data)) n = sizeof(g_ask.data);     // кадр бывает длиннее обычного
         memcpy(g_ask.data, p, (usize)n);
         g_ask.len = n;
         return;
     }
-    if (g_udpHook && g_udpHook(src, sport, dport, p, n)) return;
+    if (g_gather.active && dport == g_gather.local) {
+        if (g_gather.len + 6 + n <= (int)sizeof(g_gather.data)) {
+            u8* q = g_gather.data + g_gather.len;
+            wr32(q, src); wr16(q + 4, (u16)n); memcpy(q + 6, p, (usize)n);
+            g_gather.len += 6 + n;
+        }
+        return;
+    }
+    if (g_udpService && dport == g_udpServicePort && g_udpService(src, dst, sport, dport, p, n)) return;
+    if (g_udpHook && g_udpHook(src, dst, sport, dport, p, n)) return;
     if (dport == 68) dhcpInput(nif, p, n);
     else if (sport == 53) dnsInput(src, dport, p, n);
 }
@@ -194,7 +208,7 @@ bool isLoopback(u32 dst) {
 
 void ensureLo() {
     if (g_lo.configured) return;
-    g_lo.name[0] = 'l'; g_lo.name[1] = 'o'; g_lo.name[2] = 0;
+    g_lo.loop = true; g_lo.name[0] = 'l'; g_lo.name[1] = 'o'; g_lo.name[2] = 0;
     g_lo.ip = 0x7F000001; g_lo.mask = 0xFF000000;
     g_lo.mtu = LO_MTU; g_lo.link = true; g_lo.configured = true;
 }
@@ -248,7 +262,10 @@ void ipInput(Netif* nif, const u8* p, int len) {
     if ((rd16(p + 6) & 0x3FFF) != 0) return;
     u32 src = rd32(p + 12), dst = rd32(p + 16);
     bool bcast = dst == 0xFFFFFFFFu || (nif->mask && (dst | nif->mask) == 0xFFFFFFFFu);
-    if (nif == &g_lo ? !isLoopback(dst) : (nif->ip && dst != nif->ip && !bcast)) return;
+    // Из сети петля и наш собственный адрес прийти не могут: так выдают себя за программу на этом
+    // же компьютере. До получения адреса принимаем только то, что нужно DHCP.
+    if (nif == &g_lo) { if (!isLoopback(dst)) return; }
+    else if (isLoopback(src) || (dst >> 24) == 127 || (nif->ip ? dst != nif->ip && !bcast : p[9] != PROTO_UDP)) return;
 
     const u8* d = p + ihl;
     int n = total - ihl;
@@ -402,6 +419,9 @@ bool ipSend(u32 dst, u8 proto, const u8* payload, int len, Netif* via, u32 src, 
     bool bcast = dst == 0xFFFFFFFFu || (nif->mask && (dst | nif->mask) == 0xFFFFFFFFu);
     if (bcast) {
         memcpy(f, BCAST, 6);
+    } else if ((dst >> 28) == 14) {                        // многоадресный: MAC считается из адреса
+        const u8 m[6] = { 1, 0, 0x5E, (u8)(dst >> 16 & 0x7F), (u8)(dst >> 8), (u8)dst };
+        memcpy(f, m, 6);
     } else {
         ArpEntry* e = arpFind(hop);
         if (e && e->resolved) {
@@ -422,6 +442,7 @@ bool ipSend(u32 dst, u8 proto, const u8* payload, int len, Netif* via, u32 src, 
 }
 
 void setUdpHook(UdpHook h) { g_udpHook = h; }
+void setUdpService(u16 port, UdpHook h) { g_udpServicePort = port; g_udpService = h; }
 bool udpSendTo(u32 dst, u16 srcPort, u16 dstPort, const void* data, int len) {
     return udpSend(dst, srcPort, dstPort, static_cast<const u8*>(data), len);
 }
@@ -639,6 +660,26 @@ int udpAsk(u32 ip, u16 port, const void* req, int reqLen, void* out, int cap, in
     if (n > cap) n = cap;
     memcpy(out, g_ask.data, (usize)n);
     return n;
+}
+
+bool udpAskAll(u32 ip, u16 port, const void* req, int reqLen, int ms, UdpAnswer got, void* ctx) {
+    static Lock one;
+    static u16 local = 42000;
+    Guard only(one);
+    {
+        Guard g(g_lock);
+        g_gather.local = ++local; g_gather.len = 0; g_gather.active = true;
+        if (!udpSend(ip, g_gather.local, port, static_cast<const u8*>(req), reqLen)) { g_gather.active = false; return false; }
+    }
+    sched::nap(ms);
+    { Guard g(g_lock); g_gather.active = false; }
+    for (int at = 0; at + 6 <= g_gather.len;) {
+        const u8* q = g_gather.data + at;
+        int n = rd16(q + 4);
+        got(ctx, rd32(q), q + 6, n);
+        at += 6 + n;
+    }
+    return true;
 }
 
 void setStatic(Netif* nif, u32 ip, u32 mask, u32 gw, u32 dns) {

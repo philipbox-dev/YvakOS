@@ -3,11 +3,14 @@
 // клавиатуры и мыши. Сверху меню, снизу подсказки клавиш, посередине один экран:
 // Консоль, Командир, Редактор, Python, Система. Мышь - инверсная клетка, как в DOS.
 #include "../ui/locale.hpp"
+#include "sshd.hpp"
 #include "applist.hpp"
 #include "text_grid.hpp"
 #include "text_commander.hpp"
 #include "text_editor.hpp"
 #include "text_telegram.hpp"
+#include "text_player.hpp"
+#include "../media/media.hpp"
 #include "../apps/shell.hpp"
 #include "../apps/term.hpp"
 #include "../drivers/keyboard.hpp"
@@ -24,13 +27,13 @@ namespace yvak::desk {
 namespace {
 using namespace tgrid;
 
-enum Mode { M_CONSOLE, M_COMMANDER, M_SYSTEM, M_VIEW, M_EDIT, M_HELP, M_LOGIN, M_TG };
+enum Mode { M_CONSOLE, M_COMMANDER, M_SYSTEM, M_VIEW, M_EDIT, M_HELP, M_LOGIN, M_TG, M_PLAYER };
 
 struct MenuItem { const char* label; int mode; };
 constexpr int MENU_PYTHON = 100, MENU_LOGOUT = 101;
 const MenuItem MENU[] = {
     { "Alt+1 Консоль", M_CONSOLE }, { "Alt+2 Командир", M_COMMANDER }, { "Alt+3 Ыпитон", MENU_PYTHON },
-    { "Alt+4 Система", M_SYSTEM }, { "Alt+5 Ывакграм", M_TG }, { "Alt+6 Выход", MENU_LOGOUT }, { "F1 Справка", M_HELP },
+    { "Alt+4 Система", M_SYSTEM }, { "Alt+5 Ывакграм", M_TG }, { "Alt+6 Плеер", M_PLAYER }, { "Alt+7 Выход", MENU_LOGOUT }, { "F1 Справка", M_HELP },
 };
 constexpr int NMENU = sizeof(MENU) / sizeof(MENU[0]);
 
@@ -113,6 +116,7 @@ bool isTextFile(fs::Node* f) {
 
 class TextUi {
 public:
+    bool loggedIn() const { return mode_ != M_LOGIN && shell::hasUser(); }
     void start() {
         tvideo::init();
         cols_ = tvideo::cols(); rows_ = tvideo::rows();
@@ -125,6 +129,7 @@ public:
 
     void tick() {
         tg_.tick();
+        player_.tick();
         pollKeys();
         pollMouse();
         u64 now = pit::ticks();
@@ -154,6 +159,7 @@ private:
     Commander cmd_;
     Editor ed_;
     TextTg tg_;
+    TextPlayer player_;
     char viewPath_[256] = "";
     int viewTop_ = 0;
     char login_[64] = "";
@@ -220,6 +226,7 @@ private:
     void onWheel(int dz) {
         if (mode_ == M_CONSOLE) scroll_ = imax(0, scroll_ + (dz > 0 ? 3 : -3));
         if (mode_ == M_VIEW) viewTop_ = imax(0, viewTop_ + (dz > 0 ? -3 : 3));
+        if (mode_ == M_PLAYER) player_.wheel(dz);
     }
 
     void onClick(int col, int row, bool dbl) {
@@ -228,6 +235,7 @@ private:
             for (int i = 0; i < NMENU; ++i) if (col >= menuX_[i] && col < menuX_[i + 1]) { choose(MENU[i].mode); return; }
             return;
         }
+        if (mode_ == M_PLAYER) { player_.click(col, row, dbl); return; }
         if (mode_ == M_COMMANDER) { char buf[300]; handleReq(cmd_.click(col, row, dbl, buf, sizeof(buf)), buf); }
     }
 
@@ -237,6 +245,7 @@ private:
         if (mode_ == M_LOGIN) { loginKey(e); return; }
         if (mode_ == M_EDIT) { if (!ed_.key(e)) { mode_ = M_COMMANDER; cmd_.refresh(); } return; }
         if (mode_ == M_TG && !alt) { if (!tg_.key(e)) choose(M_CONSOLE); return; }
+        if (mode_ == M_PLAYER && !alt && !ctrl && e.key != K_F1) { if (!player_.key(e)) choose(M_CONSOLE); return; }
         // F1 Справка последняя и по Alt не открывается, поэтому NMENU - 1.
         if (alt && e.key >= '1' && e.key <= '0' + NMENU - 1) { choose(MENU[e.key - '1'].mode); return; }
         if (ctrl && e.key == 'o') { choose(mode_ == M_COMMANDER ? M_CONSOLE : M_COMMANDER); return; }
@@ -252,6 +261,8 @@ private:
     void choose(int m) {
         if (m == MENU_LOGOUT) {
             if (shell::jobActive()) return;          // команда ещё идёт от имени текущего
+            player_.forget();
+            sshd::userLeft();
             mode_ = M_LOGIN;
             loginLen_ = 0; login_[0] = 0;
             scopy(loginMsg_, "Вы вышли. Tab - другой пользователь", sizeof(loginMsg_));
@@ -267,6 +278,7 @@ private:
             mode_ = m;
             if (m == M_COMMANDER) cmd_.refresh();
             if (m == M_TG) tg_.open();
+            if (m == M_PLAYER) player_.open();
         }
         scroll_ = 0;
     }
@@ -278,7 +290,9 @@ private:
             case Commander::RUN: mode_ = M_CONSOLE; typeCommand(arg); break;
             case Commander::EDIT: ed_.open(arg); mode_ = M_EDIT; break;
             case Commander::VIEW: case Commander::OPEN: {
-                fs::Node* f = fs::resolve(arg, nullptr);
+                fs::Node* f = fs::lookup(arg, nullptr);
+                if (f && !f->isDir && media::isAudioName(f->name)) { choose(M_PLAYER); player_.playFile(f); break; }
+                f = fs::resolve(arg, nullptr);
                 if (!isTextFile(f)) { note("Это не текст", "картинки, видео и PDF показывает графическая сборка"); break; }
                 scopy(viewPath_, arg, sizeof(viewPath_)); viewTop_ = 0; mode_ = M_VIEW;
                 break;
@@ -374,6 +388,7 @@ private:
             case M_HELP: paintHelp(g); break;
             case M_LOGIN: paintLogin(g); break;
             case M_TG: tg_.paint(g, 0, 1, cols_, rows_ - 2); break;
+            case M_PLAYER: player_.paint(g, 0, 1, cols_, rows_ - 2); break;
             default: paintConsole(g); break;
         }
         paintKeys(g);
@@ -382,21 +397,33 @@ private:
     void paintMenu(Grid& g) {
         g.fill(0, 0, cols_, 1, CYAN);
         const char* name = profile::info().name;
-        g.text(1, 0, name, BLACK, CYAN);
         int x = 2 + cpCount(name) + 2;
-        // Не влезает до часов (80 колонок, 7 пунктов) - пишем без "Alt+": "1 Консоль".
-        int full = x;
-        for (int i = 0; i < NMENU; ++i) full += cpCount(MENU[i].label) + 3;
-        bool shortLabels = full > cols_ - 7;
+        // Не влезает до часов - пишем без "Alt+": "1 Консоль". На 80 колонках тесно и так:
+        // тогда без имени сборки и вплотную, "1Консоль".
+        int full = x, brief = x;
+        for (int i = 0; i < NMENU; ++i) {
+            const int n = cpCount(MENU[i].label);
+            full += n + 3;
+            brief += n + 3 - (MENU[i].label[0] == 'A' ? 4 : 0);
+        }
+        const bool shortLabels = full > cols_ - 7, tight = brief > cols_ - 7;
+        if (tight) x = 0; else g.text(1, 0, name, BLACK, CYAN);
         for (int i = 0; i < NMENU; ++i) {
             menuX_[i] = x;
             bool on = MENU[i].mode == mode_ || (MENU[i].mode == M_COMMANDER && (mode_ == M_VIEW || mode_ == M_EDIT));
             const char* lab = MENU[i].label;
             if (shortLabels && lab[0] == 'A' && lab[1] == 'l' && lab[2] == 't' && lab[3] == '+') lab += 4;
-            int w = cpCount(lab) + 2;
+            char one[48];
+            if (tight) {
+                int k = 0;
+                for (int j = 0; lab[j] && k < static_cast<int>(sizeof(one)) - 1; ++j) if (lab[j] != ' ') one[k++] = lab[j];
+                one[k] = 0;
+                lab = one;
+            }
+            int w = cpCount(lab) + (tight ? 1 : 2);
             g.fill(x, 0, w, 1, on ? BLACK : CYAN);
-            g.text(x + 1, 0, lab, on ? LCYAN : BLACK, on ? BLACK : CYAN);
-            x += w + 1;
+            g.text(x + (tight ? 0 : 1), 0, lab, on ? LCYAN : BLACK, on ? BLACK : CYAN);
+            x += w + (tight ? 0 : 1);
         }
         menuX_[NMENU] = x;
         rtc::DateTime d = rtc::local();
@@ -411,6 +438,7 @@ private:
         if (note_[0] && pit::ticks() - noteAt_ < NOTE_MS) { g.text(0, r, note_, YELLOW, RED, cols_); return; }
         if (mode_ == M_LOGIN) return;
         if (mode_ == M_TG) { g.text(1, r, tg_.keysHint(), GRAY, BLACK, cols_ - 2); return; }
+        if (mode_ == M_PLAYER) { g.text(1, r, player_.keysHint(), GRAY, BLACK, cols_ - 2); return; }
         static const char* const CONSOLE[] = { "Справка" };
         static const char* const COMMANDER[] = { "", "", "Смотр", "Правка", "Копия", "Перенос", "Папка", "Удал", "", "" };
         static const char* const VIEW[] = { "", "", "Выход", "Правка", "", "", "", "", "", "Выход" };
@@ -531,7 +559,8 @@ private:
             "Alt+3  Ыпитон: интерактивный, блок заканчивается пустой строкой, выход exit().",
             "Alt+4  Система: версия, процессор, память, сеть.",
             "Alt+5  Ывакграм: вход, чаты, переписка. Сессия общая с графическими сборками.",
-            "Alt+6  Выход: экран входа, Tab выбирает другого пользователя.",
+            "Alt+6  Плеер: музыка из папки Музыка и с флешек, V меняет визуализатор.",
+            "Alt+7  Выход: экран входа, Tab выбирает другого пользователя.",
             "Ctrl+O переключает Командир и консоль, как в Нортоне.",
             "",
             "Сеть, ping, wget, python, linux работают из консоли.",
@@ -577,6 +606,7 @@ void textModeStart() {
 }
 
 void textModeTick() { g_ui.tick(); }
+bool textModeLoggedIn() { return g_ui.loggedIn(); }
 
 // Уведомления системы в текстовом режиме: строкой внизу, а не всплывающим окном.
 void textModeNote(const char* title, const char* text) { g_ui.note(title, text); }

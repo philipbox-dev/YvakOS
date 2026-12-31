@@ -16,6 +16,7 @@ struct Battery {
 };
 
 void start();
+void disable();                       // acpi=off: start() поток не заводит
 bool ready();
 bool battery(Battery& out);    // false, если батареи нет или ACPI не поднялся
 int  acPower();                // 1 от сети, 0 от батареи, -1 не знаем

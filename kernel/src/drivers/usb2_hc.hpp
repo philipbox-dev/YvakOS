@@ -2,7 +2,7 @@
 // (usb2.cpp) просит у контроллера. Так флешка и мышь не знают, через какой он их видит.
 #pragma once
 #include "../types.h"
-#include "../lib/lock.hpp"
+#include "../lib/mutex.hpp"
 #include "../cpu/pit.hpp"
 #include "../sched/sched.hpp"
 
@@ -29,6 +29,9 @@ struct Pipe {
     bool in = false;
     yvak::u16 mps = 8;
     int hcData = -1;
+    bool bulk = false;            // приём без ожидания (intrOpen) из объёмной точки
+    // Медленное устройство за быстрым хабом: с ним говорит переводчик (TT) этого хаба.
+    yvak::u8 ttAddr = 0, ttPort = 0;
 };
 
 struct HcOps {
@@ -40,9 +43,11 @@ struct HcOps {
     int  (*portReset)(void* hc, int port);
     int  (*control)(void* hc, Pipe& p, const Setup& s, void* data);
     int  (*bulk)(void* hc, Pipe& p, void* data, yvak::u32 len);
-    // Опрос точки прерываний (клавиатура, мышь). slot 0..MAX_INTR-1.
+    // Приём без ожидания: точка прерываний (клавиатура, мышь) или объёмная (данные Bluetooth).
+    // slot 0..MAX_INTR-1, len - не больше пакета и INTR_BYTES.
     bool (*intrOpen)(void* hc, int slot, Pipe& p, yvak::u16 len);
-    // Байт нового отчёта, 0 - пока нечего, <0 - ошибка (опрос перезапущен).
+    // Байт нового отчёта, 0 - пока нечего, <0 - ошибка (опрос перезапущен). После X_STALL
+    // точку надо снять с отказа и открыть заново.
     int  (*intrPoll)(void* hc, int slot, yvak::u8* out);
     void (*intrClose)(void* hc, int slot);
     // Точку больше не трогаем: контроллер забывает всё, что держал за ней.
@@ -52,7 +57,8 @@ struct HcOps {
     yvak::u32 maxXfer;   // байт за один вызов bulk
 };
 
-constexpr int MAX_INTR = 8;
+constexpr int MAX_INTR = 10;          // 8 - клавиатуры и мыши, 2 - Bluetooth
+constexpr int INTR_BYTES = 512;
 
 struct Hc {
     const HcOps* ops = nullptr;
@@ -61,7 +67,7 @@ struct Hc {
     yvak::u16 vendor = 0, device = 0;
     yvak::u8 bus = 0, slot = 0, func = 0;
     int perCompanion = 0;        // EHCI: портов на один компаньон (N_PCC)
-    Lock lock;                   // передачи по нулевой точке и накопителю - по одной
+    Mutex lock;                  // передачи по нулевой точке и накопителю - по одной
 };
 
 inline yvak::u64 nowMs() {

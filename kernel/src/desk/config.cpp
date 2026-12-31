@@ -1,4 +1,5 @@
 // ЫвакОС - настройки рабочего стола: /etc/desk.conf, строки "ключ=значение".
+#include "ownfonts.hpp"
 #include "desk.hpp"
 #include "../lib/string.h"
 #include "../fs/writeback.hpp"
@@ -14,6 +15,8 @@ bool g_loaded = false;
 const char* PATH = "/etc/desk.conf";
 
 void scopy(char* d, const char* s, int cap) { int i = 0; if (s) for (; s[i] && i < cap - 1; ++i) d[i] = s[i]; d[i] = 0; }
+// Значения приходят и из сети (названия страниц, имена): перевод строки добавил бы чужую настройку.
+void oneLine(char* s) { for (; *s; ++s) if ((u8)*s < 32) *s = ' '; }
 bool eq(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; }
 
 // Системные ключи общие и живут в /etc/desk.conf: железо, загрузка, пароли и всё,
@@ -21,7 +24,7 @@ bool eq(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } ret
 bool isSystemKey(const char* k) {
     static const char* const SYS[] = { "display.", "snd.", "sound.", "touch.", "touchpad.", "mouse.", "board.",
         "pass", "boot.", "tz", "gfx.", "power.", "net.", "wifi.", "vpn.", "linux.", "profile.", "full.",
-        "diag.", "fps", "lock.", "anim.login", "install.", nullptr };
+        "diag.", "fps", "lock.", "anim.login", "install.", "ntp.", "admin.", nullptr };
     for (int i = 0; SYS[i]; ++i) {
         int n = (int)strlen(SYS[i]);
         if (!strncmp(k, SYS[i], (u64)n)) return true;
@@ -73,10 +76,17 @@ void parseInto(fs::Node* f, Entry* tab, int& n, Keep keep) {
     }
 }
 
+// Тут суммы паролей. Файл от прошлых версий лежит открытым, поэтому и при чтении тоже.
+void guard(fs::Node* f) {
+    if (!f) return;
+    f->flags |= fs::NF_SYSTEM; f->mode = 0600; f->uid = f->gid = 0;
+}
+
 void load() {
     g_loaded = true;
     g_n = 0; g_ntpl = 0;
     fs::Node* sys = fs::resolve(PATH, nullptr);
+    guard(sys);
     parseInto(sys, g_e, g_n, [](const char* k) { return isSystemKey(k); });
     parseInto(sys, g_tpl, g_ntpl, [](const char* k) { return !isSystemKey(k); });
     char up[200];
@@ -101,7 +111,7 @@ void save() {
     for (int i = 0; i < g_n; ++i) if (isSystemKey(g_e[i].key)) p = putEntry(buf, p, g_e[i]);
     for (int i = 0; i < g_ntpl; ++i) p = putEntry(buf, p, g_tpl[i]);
     fs::Node* f = fs::writePath(PATH, buf, (u64)p);
-    if (f) f->flags |= fs::NF_SYSTEM;
+    guard(f);
     char up[200];
     if (userPath(up, sizeof(up))) {
         p = 0;
@@ -131,7 +141,7 @@ static void dropOldPlace() {
 }
 
 // Пользователь сменился: перечитать, свои ключи теперь из его дома.
-void cfgReload() { load(); }
+void cfgReload() { load(); setUiFont(fontChosen("ui.font", 0)); }
 
 const char* cfg(const char* key, const char* def) {
     Entry* e = findE(key);
@@ -175,7 +185,14 @@ int cfgInt(const char* key, int def) {
     return v * sign;
 }
 
-void setCfg(const char* key, const char* value) {
+void setCfg(const char* key, const char* rawValue) {
+    Entry clean;
+    scopy(clean.key, key, sizeof(clean.key));
+    scopy(clean.val, rawValue, sizeof(clean.val));
+    oneLine(clean.key); oneLine(clean.val);
+    for (char* c = clean.key; *c; ++c) if (*c == '=') *c = ' ';
+    key = clean.key;
+    const char* value = clean.val;
     Entry* e = findE(key);
     if (e && eq(e->val, value)) return;
     if (!e) {

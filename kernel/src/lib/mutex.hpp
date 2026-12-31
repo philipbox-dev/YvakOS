@@ -6,12 +6,13 @@
 
 namespace yvak {
 struct Mutex {
+    static constexpr int YIELDS = 100;
     Lock spin;
     volatile int owner = -1;
     int depth = 0;
     void lock() {
         int me = sched::current();
-        for (;;) {
+        for (int tries = 0;; ++tries) {
             spin.lock();
             if (owner < 0 || owner == me) {
                 owner = me;
@@ -20,7 +21,8 @@ struct Mutex {
                 return;
             }
             spin.unlock();
-            sched::yield();
+            // Держат долго (ждут диск) - спим, а не крутимся: иначе ожидание грело процессор.
+            if (tries < YIELDS) sched::yield(); else sched::nap(1);
         }
     }
     // Взять, только если свободен (или уже наш). Для тех, кто не может ждать: цикл

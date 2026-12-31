@@ -182,12 +182,14 @@ extern "C" void* isr_dispatch(Registers* r) {
     } else if (r->vector == smp::TIMER_VECTOR) {
         smp::eoi();
         lx::tick(r);
+        process::onTick(r);
         ret = sched::onTimer(r);
     } else if (r->vector == smp::BSP_TICK_VECTOR) {
         // Тик первого ядра без 8254 (панель Мостех): без lx::tick часы программ Linux стоят
         // на нуле, и WebKit останавливает себя.
         smp::eoi();
         lx::tick(r);
+        process::onTick(r);
         pit::tick();
         ret = sched::onTimer(r);
     } else if (r->vector == smp::TLB_VECTOR) {
@@ -203,6 +205,7 @@ extern "C" void* isr_dispatch(Registers* r) {
         u8 irq = static_cast<u8>(r->vector - 32);
         if (r->vector == 32) {
             lx::tick(r);
+            process::onTick(r);
             pit::tick();
             ret = sched::onTimer(r);
         } else if (g_handlers[r->vector]) {

@@ -1,6 +1,11 @@
 // ЫвакОС - страницы настроек по образцу KDE (см. settings_pages.hpp).
+#include "../ui/spell.hpp"
+#include "../lib/mutex.hpp"
+#include "fileutil.hpp"
 #include "../ui/locale.hpp"
 #include "settings_pages.hpp"
+#include "newyear.hpp"
+#include "settings_keys.hpp"
 #include "applist.hpp"
 #include "fileutil.hpp"
 #include "../audio/audio.hpp"
@@ -18,7 +23,7 @@ namespace yvak::desk {
 namespace {
 using namespace ui;
 
-enum Kind { R_CARD, R_SWITCH, R_CHOICE, R_SLIDER, R_SOUNDS, R_PERCENT, R_DB, R_LAUNCH, R_PICK, R_BATTERY };
+enum Kind { R_CARD, R_SWITCH, R_CHOICE, R_SLIDER, R_SOUNDS, R_PERCENT, R_DB, R_LAUNCH, R_PICK, R_BATTERY, R_OWN, R_TRY };
 
 struct Row {
     Kind kind;
@@ -92,6 +97,32 @@ const Row WIDGET_ROWS[] = {
     { R_CHOICE, "Вид", "Тема может выбрать свой", "widget.style", 0, ITEMS(WIDGET_STYLES) },
     { R_CARD, "Свои виджеты", "Свой виджет собирается из часов, текста, картинок и полосок, как форма в Qt Designer", nullptr, 0, nullptr, 0 },
     { R_LAUNCH, "Конструктор виджетов", nullptr, "widgetmaker", 0, nullptr, 0 },
+};
+
+const char* const HOURS[] = { "0:00", "1:00", "2:00", "3:00", "4:00", "5:00", "6:00", "7:00", "8:00", "9:00", "10:00", "11:00",
+                              "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00" };
+const char* const ZOOM_ITEMS[] = { "150%", "200%", "300%", "400%", "600%", "800%" };
+const Row ACCESS_ROWS[] = {
+    { R_CARD, "Не беспокоить", "Уведомления копятся молча, колокольчик на панели перечёркнут. Будильник и таймер звонят всё равно", nullptr, 0, nullptr, 0 },
+    { R_SWITCH, "Включить сейчас", "Win+N", "notify.dnd", 0, nullptr, 0 },
+    { R_SWITCH, "Когда программа на весь экран", "Видео, игра, показ", "notify.dndFull", 1, nullptr, 0 },
+    { R_SWITCH, "По часам", nullptr, "notify.dndTime", 0, nullptr, 0 },
+    { R_CHOICE, "С", nullptr, "notify.dndFrom", 22, ITEMS(HOURS) },
+    { R_CHOICE, "До", nullptr, "notify.dndTo", 8, ITEMS(HOURS) },
+    { R_CARD, "Чтобы лучше видеть", nullptr, nullptr, 0, nullptr, 0 },
+    { R_SWITCH, "Высокий контраст", "Белое и жёлтое на чёрном, толстые рамки", "a11y.contrast", 0, nullptr, 0 },
+    { R_CHOICE, "Увеличение лупы", "Win+= включает лупу и увеличивает, Win+- уменьшает и выключает", "a11y.zoom", 1, ITEMS(ZOOM_ITEMS) },
+};
+
+const Row BT_ROWS[] = {
+    { R_CARD, "Bluetooth", "Наушники, клавиатуры и мыши. С телефона: музыка, интернет и сообщения", nullptr, 0, nullptr, 0 },
+    { R_LAUNCH, "Устройства", "Найти новое, подключить, отключить, забыть", "bluetooth", 0, nullptr, 0 },
+    { R_LAUNCH, "Сообщения телефона", "Прочитать СМС и ответить", "sms", 0, nullptr, 0 },
+};
+const Row SSH_ROWS[] = {
+    { R_CARD, "Вход с другого компьютера", "Терминал и файлы по SSH из домашней сети. Адрес и ключ покажет команда sshd", nullptr, 0, nullptr, 0 },
+    { R_SWITCH, "Пускать по SSH", "Входить может только тот, кто сейчас вошёл за самим компьютером. sudo по сети нет", "ssh.on", 0, nullptr, 0 },
+    { R_SWITCH, "Пускать по паролю", "Без этого только по ключу, так надёжнее. Ключ добавляет ssh-copy-id или команда sshd add", "ssh.pass", 0, nullptr, 0 },
 };
 
 const Row SOUND_ROWS[] = {
@@ -192,6 +223,35 @@ const Row TOUCH_ROWS[] = {
     { R_SWITCH, "Отразить сверху вниз", nullptr, "touch.invY", 0, nullptr, 0 },
 };
 
+const char* const KB_SWITCH[] = { "Alt+Shift", "Ctrl+Shift", "Alt+Shift и Ctrl+Shift", "Caps Lock", "Правый Ctrl", "Только Win+Пробел" };
+const char* const KB_CAPS[] = { "Большие буквы", "Ctrl", "Esc", "Backspace", "Ничего" };
+const char* const KB_RALT[] = { "Как принято в раскладке", "Всегда третий знак", "Всегда Alt" };
+const char* const KB_DELAY[] = { "Очень быстро", "Быстро", "Обычно", "Не спеша", "Через секунду" };
+const char* const KB_RATE[] = { "Не повторять", "10 в секунду", "20 в секунду", "30 в секунду", "50 в секунду", "80 в секунду" };
+const Row KEYS_ROWS[] = {
+    { R_CARD, "Раскладки", "Переключаются по кругу в этом порядке. Первая включается при входе", nullptr, 0, nullptr, 0 },
+    { R_OWN, nullptr, nullptr, "layouts", 0, nullptr, 0 },
+    { R_CARD, "Переключение", nullptr, nullptr, 0, nullptr, 0 },
+    { R_CHOICE, "Чем переключать", "Win+Пробел и кнопка на панели работают всегда. Большие буквы при выборе Caps Lock включает Shift+Caps Lock", "kb.switch", 0, ITEMS(KB_SWITCH) },
+    { R_SWITCH, "Своя раскладка у каждого окна", "Вернулись в окно, вернулась и раскладка", "kb.perWin", 0, nullptr, 0 },
+    { R_SWITCH, "Плашка посреди экрана", "Название раскладки, когда она сменилась", "osd.layout", 1, nullptr, 0 },
+    { R_CARD, "Клавиши", nullptr, nullptr, 0, nullptr, 0 },
+    { R_CHOICE, "Caps Lock", nullptr, "kb.caps", 0, ITEMS(KB_CAPS) },
+    { R_CHOICE, "Правый Alt", "Третий знак на клавише: евро, собака в немецкой, буквы в татарской", "kb.ralt", 0, ITEMS(KB_RALT) },
+    { R_SWITCH, "Num Lock включён", "Выключенный превращает цифровой блок в стрелки", "kb.num", 1, nullptr, 0 },
+    { R_CHOICE, "Повтор начинается", "Когда клавишу держат", "kb.delay", 2, ITEMS(KB_DELAY) },
+    { R_CHOICE, "Скорость повтора", "Встроенные клавиатуры ноутбуков быстрее 30 не умеют", "kb.rate", 3, ITEMS(KB_RATE) },
+    { R_CARD, "Попробовать", nullptr, nullptr, 0, nullptr, 0 },
+    { R_TRY, "Печатайте здесь", nullptr, nullptr, 0, nullptr, 0 },
+    { R_LAUNCH, "Проверка клавиш", "Какой код шлёт каждая кнопка", "keydiag", 0, nullptr, 0 },
+    { R_LAUNCH, "Экранная клавиатура", nullptr, "osk", 0, nullptr, 0 },
+};
+const Row HOTKEY_ROWS[] = {
+    { R_CARD, "Сочетания клавиш", "Первые пять закреплены за окнами, остальные можно поменять", nullptr, 0, nullptr, 0 },
+    { R_LAUNCH, "Изменить сочетания", nullptr, "do:hotkeys", 0, nullptr, 0 },
+    { R_OWN, nullptr, nullptr, "hotkeys", 0, nullptr, 0 },
+};
+
 struct PageDef { const char* title; const char* icon; const Row* rows; int n; };
 const char* const LID_ACTIONS[] = { "Выключить звук", "Ничего не делать", "Выключить компьютер", "Сон" };
 const Row BATTERY_ROWS[] = {
@@ -251,6 +311,11 @@ const PageDef PAGES[] = {
     { "Сенсорный экран", "mouse-pointer-2", ITEMS(TOUCH_ROWS) },
     { "Батарея", "power", ITEMS(BATTERY_ROWS) },
     { "Зима", "snowflake", ITEMS(WINTER_ROWS) },
+    { "Доступность и тишина", "eye", ITEMS(ACCESS_ROWS) },
+    { "Вход по SSH", "lock", ITEMS(SSH_ROWS) },
+    { "Bluetooth", "bluetooth", ITEMS(BT_ROWS) },
+    { "Клавиатура", "keyboard", ITEMS(KEYS_ROWS) },
+    { "Сочетания клавиш", "languages", ITEMS(HOTKEY_ROWS) },
 };
 constexpr int PAGE_N = sizeof(PAGES) / sizeof(PAGES[0]);
 static_assert(PAGE_N == EXTRA_PAGES, "EXTRA_PAGES в settings_pages.hpp должен совпадать с таблицей");
@@ -294,6 +359,7 @@ int hintExtra(const Row& r, int w) {
 int rowHeight(const Row& r, int w) {
     switch (r.kind) {
         case R_CARD: return CARD_GAP + (r.hint ? CARD_HEAD_HINT : CARD_HEAD);
+        case R_OWN: return keysWidgetHeight(r.key);
         case R_BATTERY: { acpi::Battery b; acpi::battery(b); return 66 + 12 + 190 + batteryDetailsHeight(b) + PAD; }
         case R_SOUNDS: return ((PREVIEW_N + previewsPerLine(w) - 1) / previewsPerLine(w)) * (PREVIEW_H + PREVIEW_GAP) + PAD;
         default: return r.hint ? ROW_HINT_H + hintExtra(r, w) : ROW_H;
@@ -378,6 +444,11 @@ Widget* makeRow(Form* f, const Row& r) {
             return b;
         }
         case R_LAUNCH: {
+            if (!strcmp(key, "do:hotkeys")) {
+                Button* b = f->add(new Button("Изменить", BTN_PRIMARY, "pencil"));
+                b->onClick = []() { openHotkeyEditor(); };
+                return b;
+            }
             if (!strncmp(key, "do:", 3)) {
                 Button* b = f->add(new Button("Запустить", BTN_SECONDARY, "play"));
                 b->onClick = [key]() { winterAction(key + 3); };
@@ -388,6 +459,8 @@ Widget* makeRow(Form* f, const Row& r) {
             b->onClick = [key]() { launch(key); };
             return b;
         }
+        case R_OWN: return keysWidget(f, key);
+        case R_TRY: return f->add(new TextField(r.label));
         case R_DB: {
             Slider* s = f->add(new Slider(0, 2 * audio::dsp::MAX_DB, iclamp(cfgInt(key, r.def), 0, 2 * audio::dsp::MAX_DB)));
             s->wheelAlways = false;
@@ -455,6 +528,8 @@ void extraPagesLayout(int page, int x, int y, int w) {
         if (Widget* wd = g_widgets[page][i]) {
             if (r.kind == R_SWITCH) wd->r = Rect(x + w - PAD - SWITCH_W, y + (h - SWITCH_H) / 2, SWITCH_W, SWITCH_H);
             if (r.kind == R_CHOICE || r.kind == R_LAUNCH || r.kind == R_PICK) wd->r = Rect(x + w - PAD - CHOICE_W, y + (h - CHOICE_H) / 2, CHOICE_W, CHOICE_H);
+            if (r.kind == R_OWN) wd->r = Rect(x + PAD, y, w - 2 * PAD, h);
+            if (r.kind == R_TRY) wd->r = Rect(x + PAD, y + 6, w - 2 * PAD, 44);
             if (r.kind == R_SLIDER) wd->r = Rect(x + w - PAD - sliderW, y + 4, sliderW, 36);
             if (r.kind == R_PERCENT || r.kind == R_DB) wd->r = Rect(x + w - PAD - 64 - sliderW, y + (h - 36) / 2, sliderW, 36);
         }
@@ -493,7 +568,7 @@ void extraPagesPaint(Painter& p, int page, int x, int y, int w) {
                 paintBatteryGraph(p, Rect(x + PAD, hy, w - 2 * PAD, 180));
                 paintBatteryDetails(p, Rect(x + PAD, hy + 190, w - 2 * PAD, 140), b);
             }
-        } else if (r.label) {
+        } else if (r.label && r.kind != R_TRY) {
             int ty = r.hint ? y + 12 : y + (h - 22) / 2;
             p.text(x + PAD, ty, r.label, F.body, t.text);
             if (r.hint) p.textWrap(Rect(x + PAD, ty + 26, hintWidth(r, w), HINT_LINE + hintExtra(r, w)), r.hint, F.small, t.textDim, HINT_LINE);
@@ -530,8 +605,24 @@ void closeFxSound(int kind) {
     audio::play(EV[kind]);
 }
 
+// Свои слова лежат в домашней папке, у каждого пользователя свои.
+constexpr const char* OWN_WORDS = ".slovar.txt";
+void applySpelling() {
+    ui::spelling::enabled = cfgInt("spell.on", 1) != 0;
+    ui::spelling::setSave([](const char* text, int len) { writeAll(homeDir(), OWN_WORDS, text, (u64)len); });
+    MutexGuard g(fs::treeLock());
+    fs::Node* f = homeDir() ? fs::lookup(OWN_WORDS, homeDir()) : nullptr;
+    u64 n = f && !f->isDir ? fs::sizeOf(f) : 0;
+    char* b = n && n < 64 * 1024 ? static_cast<char*>(allocBytes(n)) : nullptr;
+    if (b && fs::readAt(f, 0, b, n) == (i64)n) ui::spelling::setOwn(b, (int)n);
+    else ui::spelling::setOwn("", 0);
+    if (b) freeBytes(b);
+}
 void applyLookSettings() {
+    ui::setHighContrast(cfgInt("a11y.contrast", 0) != 0);
     ui::locale::english = cfgInt("ui.en", 0) == 1;
+    applySpelling();
+    applyKeyboard();
     wm::AnimConfig a;
     a.speed = SPEED_PERCENT[speedSliderValue()];
     a.open = iclamp(cfgInt("anim.open", wm::ANIM_GLIDE), 0, wm::ANIM_NONE);
@@ -559,7 +650,7 @@ void applyLookSettings() {
     for (int c = 0; c < 5; ++c) audio::setCategoryVolume(c, cfgInt(CAT_KEYS[c], 100));
     audio::setDucking(cfgInt("snd.duck", 1) != 0);
     hda::setLatencyMs((u32)LATENCY_MS[iclamp(cfgInt("snd.latency", 1), 0, 3)]);
-    audio::setOutput(cfgInt("snd.out", 0));
+    if (audio::output() != audio::OUT_BT) audio::setOutput(cfgInt("snd.out", 0));
     {
         audio::dsp::Params dp;
         dp.eq = cfgInt("snd.eq.on", 0) != 0;
@@ -580,7 +671,7 @@ void applyLookSettings() {
 
 void autoLockTick() {
     int minutes = LOCK_MINUTES[iclamp(cfgInt("lock.after", 0), 0, 6)];
-    if (!minutes || locked()) return;
+    if (!minutes || locked() || newyearBusy()) return;
     if (wm::idleMs() < (u64)minutes * 60000) return;
     lockAfterIdle(GRACE_SECONDS[iclamp(cfgInt("lock.grace", 0), 0, 4)] * 1000);
 }

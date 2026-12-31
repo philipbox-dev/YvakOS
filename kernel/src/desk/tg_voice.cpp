@@ -1,7 +1,7 @@
 // ЫвакОС - голосовые сообщения Телеграма: запись с входа карты, сжатие в Opus на лету,
 // волна для пузыря (100 уровней по 5 бит) и отправка как voice.ogg.
 #include "tg_app.hpp"
-#include "../drivers/hda.hpp"
+#include "../audio/mic.hpp"
 #include "../media/opusenc.hpp"
 #include "../lib/new.hpp"
 #include "../ui/wm.hpp"
@@ -21,10 +21,13 @@ int g_npeaks = 0;
 u32 g_blockPeak = 0, g_blockN = 0;
 int g_level = 0;
 char g_err[96] = "";
-i16 g_st[2048 * 2], g_mono[2048];
+i16 g_mono[2048];
+int g_mic = -1;
+
+void stopMic() { if (g_mic >= 0) audio::mic::close(g_mic); g_mic = -1; }
 
 void stopAll() {
-    hda::captureStop();
+    stopMic();
     delete g_w;
     g_w = nullptr;
 }
@@ -40,10 +43,10 @@ u32 tgVoiceMs() { return g_w ? g_w->durationMs() : 0; }
 bool tgVoiceStart(PeerKey to) {
     g_err[0] = 0;
     if (g_w) return true;
-    if (!hda::captureAvailable()) { copy(g_err, "Нет входа для записи: микрофон не найден.", sizeof(g_err)); return false; }
+    if (!audio::mic::available()) { copy(g_err, "Нет входа для записи: микрофон не найден.", sizeof(g_err)); return false; }
     g_w = new media::OpusWriter();
     if (!g_w || !g_w->begin(1, BITRATE, true)) { stopAll(); copy(g_err, "Кодировщик Opus не запустился.", sizeof(g_err)); return false; }
-    if (!hda::captureStart()) { stopAll(); copy(g_err, "Запись не запустилась.", sizeof(g_err)); return false; }
+    if ((g_mic = audio::mic::open()) < 0) { stopAll(); copy(g_err, "Запись не запустилась.", sizeof(g_err)); return false; }
     g_to = to;
     g_startMs = wm::nowMs();
     g_npeaks = 0; g_blockPeak = 0; g_blockN = 0; g_level = 0;
@@ -54,11 +57,10 @@ bool tgVoiceStart(PeerKey to) {
 void tgVoicePump() {
     if (!g_w) return;
     for (;;) {
-        u32 n = hda::captureRead(g_st, 2048);
+        u32 n = audio::mic::read(g_mic, g_mono, 2048);
         if (!n) break;
         for (u32 i = 0; i < n; ++i) {
-            i32 m = ((i32)g_st[i * 2] + g_st[i * 2 + 1]) / 2;
-            g_mono[i] = (i16)m;
+            const i32 m = g_mono[i];
             u32 a = (u32)(m < 0 ? -m : m);
             if (a > g_blockPeak) g_blockPeak = a;
             if (++g_blockN == 4800) {           // 100 мс
@@ -78,7 +80,7 @@ void tgVoiceSend() {
     if (!g_w) return;
     tgVoicePump();
     if (!g_w) return;
-    hda::captureStop();
+    stopMic();
     u32 ms = g_w->durationMs();
     if (ms < 500) { stopAll(); copy(g_err, "Слишком короткое голосовое.", sizeof(g_err)); return; }
     if (!g_w->finish()) { stopAll(); copy(g_err, "Кодировщик Opus не дописал файл.", sizeof(g_err)); return; }

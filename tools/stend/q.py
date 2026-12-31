@@ -5,6 +5,7 @@
 # Образ берётся из $ISO (по умолчанию ~/.cache/yvak-g/build/yvakos.iso), снимки и журнал
 # пишутся в $STEND_OUT (по умолчанию /tmp/yvak-stend). Мышь: MACH=q35 (VMMouse), координаты
 # в точках экрана W x H (по умолчанию 1920x1080).
+# FW=bios-256k.bin - старый BIOS (SeaBIOS) вместо UEFI. USBHC= - без xHCI, остальное в QEXTRA.
 import json, os, socket, subprocess, sys, time
 OUT = os.environ.get('STEND_OUT', '/tmp/yvak-stend')
 os.makedirs(OUT, exist_ok=True)
@@ -47,8 +48,8 @@ if c == 'start':
         '-m', '6G', '-smp', a[1] if len(a) > 1 else '4', '-display', 'none', '-vga', os.environ.get('VGA', 'std'),
         '-serial', 'stdio', '-no-reboot', '-qmp', 'unix:' + SOCK + ',server,nowait',
         '-device', 'intel-hda', '-audiodev', os.environ.get('AUDIODEV', 'none,id=snd0'), '-device', os.environ.get('HDACODEC', 'hda-output') + ',audiodev=snd0',
-        '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd',
-        '-bios', OVMF, '-cdrom', os.environ.get('ISO', G + '/build/yvakos.iso'),
+        *os.environ.get('USBHC', '-device qemu-xhci,id=xhci -device usb-kbd').split(),
+        '-bios', os.environ.get('FW', OVMF), '-cdrom', os.environ.get('ISO', G + '/build/yvakos.iso'),
         '-drive', 'id=disk,if=none,file=' + disk + ',format=raw', '-device', 'ide-hd,drive=disk'] + os.environ.get('QEXTRA', '').split(),
         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     time.sleep(1)
@@ -64,7 +65,8 @@ elif c == 'type':
         time.sleep(0.07)
 elif c == 'shot':
     ppm = OUT + '/' + a[1] + '.ppm'
-    qmp('screendump', filename=ppm); time.sleep(0.3)
+    # Третье слово - другой экран: id устройства из QEXTRA.
+    qmp('screendump', filename=ppm, **({'device': a[2]} if len(a) > 2 else {})); time.sleep(0.3)
     subprocess.run(['magick', ppm, OUT + '/' + a[1] + '.png']); os.unlink(ppm)
 elif c == 'click':
     pos(int(a[1]), int(a[2])); time.sleep(0.1)

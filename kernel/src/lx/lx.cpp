@@ -207,7 +207,7 @@ int readOutput(int pid, char* buf, int cap) {
     for (int i = 0; i < n; ++i) buf[i] = t->out[(t->outHead + i) % OUT_CAP];
     t->outHead = (t->outHead + n) % OUT_CAP;
     t->outLen -= n;
-    if (n && t->pty) lxKick();          // программа могла ждать места в выводе
+    if (n && (t->pty || t->lossless)) lxKick();          // программа могла ждать места в выводе
     return n;
 }
 
@@ -331,6 +331,13 @@ void writeInput(int pid, const char* s, int n) {
         ++y->inLen;
     }
     lxKick();
+}
+
+int inputRoom(int pid) {
+    Proc* p = topByPid(pid);
+    if (!p || !p->tty) return 0;
+    Guard g(p->tty->lk);
+    return Tty::IN_CAP - p->tty->inLen;
 }
 
 void closeInput(int pid) {

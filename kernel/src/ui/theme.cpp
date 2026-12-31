@@ -33,6 +33,7 @@ const Accent ACCENTS[ACCENT_COUNT] = {
 
 constexpr u32 SLOT_TITLE_TEXT = 1u << 25, SLOT_BAR_TEXT = 1u << 26;
 bool g_fontsReady = false;
+int g_uiFont = 0;
 int g_fontFamily = 0, g_fontSize = FONT_SIZE_BASE;
 
 Color lighten(Color c, int amt) {
@@ -521,6 +522,32 @@ Color wallAccentPreview() {
     return rgb(wallcolor::uiAccent(g_wallAcc, g_theme.dark));
 }
 
+namespace {
+bool g_contrast = false;
+void applyHighContrast(Theme& t) {
+    const Color black = rgb(0x000000), white = rgb(0xFFFFFF), yellow = rgb(0xFFE600), cyan = rgb(0x3FF2FF);
+    t.dark = true;
+    t.window = t.sidebar = t.card = t.titlebar = t.titleActive = t.taskbar = t.menu = t.tooltip = black;
+    t.text = t.textDim = t.textFaint = t.textOnDark = t.titleText = t.barText = white;
+    t.ink = t.inkSoft = t.border = t.divider = white;
+    t.accent = t.accentHover = t.accentPressed = yellow;
+    t.onAccent = black;
+    t.accentSoft = t.selected = t.selText = rgb(0x5A4F00);
+    t.hover = t.pressed = rgb(0x333333);
+    t.hardShadow = black;
+    t.danger = rgb(0xFF7A7A); t.success = rgb(0x5CFF7A); t.warning = yellow; t.info = cyan;
+    t.scroll = white;
+    t.material = 0; t.matAlpha = 255; t.bevel = false; t.skin = 0;
+    t.borderPx = imax(t.borderPx, 3);
+}
+}
+bool highContrast() { return g_contrast; }
+void setHighContrast(bool on) {
+    if (on == g_contrast) return;
+    g_contrast = on;
+    if (g_fontsReady) setTheme(g_dark, g_accent);
+}
+
 void setTheme(bool dark, int accent) {
     const ThemeSpec* sp = g_hasSpec ? &g_spec : nullptr;
     g_dark = sp && sp->dark >= 0 ? sp->dark != 0 : dark;
@@ -530,6 +557,7 @@ void setTheme(bool dark, int accent) {
     bool shownDark = g_wallDark && g_wallOk && !(sp && sp->dark >= 0) ? g_wallLum < 118 : g_dark;
     themeBuild(g_theme, shownDark, g_accent, sp);
     applyWall(g_theme);
+    if (g_contrast) applyHighContrast(g_theme);
     RADIUS = sp && sp->radius >= 0 ? sp->radius : 10;
     RADIUS_S = sp && sp->radiusS >= 0 ? sp->radiusS : (RADIUS * 7 + 5) / 10;
     RADIUS_L = sp && sp->radiusL >= 0 ? sp->radiusL : imin(16, (RADIUS * 14 + 5) / 10);
@@ -574,12 +602,19 @@ u32 themeGeneration() { return g_gen; }
 
 // Тема двигает только текст интерфейса (до заголовков окон). Крупные надписи
 // и моноширинный шрифт редакторов остаются своими: они подобраны под вёрстку.
+void setUiFont(int family) {
+    if (family == g_uiFont) return;
+    g_uiFont = family;
+    if (g_fontsReady) fontsSetup();
+    ++g_gen;
+}
+
 void fontsSetup() {
     Fonts& f = g_fonts;
     g_fontFamily = g_hasSpec && g_spec.fontFamily >= 0 ? g_spec.fontFamily : 0;
     g_fontSize = g_hasSpec && g_spec.fontSize >= 0 ? g_spec.fontSize : FONT_SIZE_BASE;
     g_fontsReady = true;
-    int fam = g_fontFamily ? MONO : SANS;
+    int fam = g_uiFont ? g_uiFont : g_fontFamily ? MONO : SANS;
     int d = g_fontSize - FONT_SIZE_BASE;
     f.caption  = font(12 + d, REGULAR, fam);
     f.small    = font(13 + d, REGULAR, fam);

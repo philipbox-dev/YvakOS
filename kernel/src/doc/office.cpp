@@ -43,6 +43,14 @@ namespace {
 void esc(Text& t, const char* s, u64 n) { for (u64 i = 0; i < n; ++i) switch (s[i]) { case '&': t.add("&amp;"); break; case '<': t.add("&lt;"); break; case '>': t.add("&gt;"); break; default: t.add(s + i, 1); } }
 }
 
+// Имя шрифта из списка в конце документа, без списка - встроенный под этим номером.
+static const char* fontOf(const u8* y, u64 n, u64 len, int id) {
+    const u8* t = y + 12 + len * 5; u64 rest = n - 12 - len * 5;
+    if (rest >= 5 && !memcmp(t, "YFNT", 4) && rest >= 5 + (u64)t[4] * 64)
+        for (int i = 0; i < t[4]; ++i) if (t[5 + i * 64] == id && !t[5 + i * 64 + 63]) return reinterpret_cast<const char*>(t + 5 + i * 64 + 1);
+    return fontName(id);
+}
+
 u8* toDocx(const u8* y, u64 n, u64& outLen) {
     outLen = 0; if (n < 12 || memcmp(y, "YKTX", 4)) return nullptr;
     u64 len = rd32(y + 8); if (12 + len * 5 > n) return nullptr;
@@ -55,8 +63,9 @@ u8* toDocx(const u8* y, u64 n, u64& outLen) {
         t.add("<w:p><w:pPr>"); if (h) { t.add("<w:pStyle w:val=\"Heading"); t.num(h); t.add("\"/>"); } if (para & (P_BULLET | P_NUM)) t.add(para & P_NUM ? "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr>" : "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>"); if (para & 3) { t.add("<w:jc w:val=\""); t.add(JC[para & 3]); t.add("\"/>"); } t.add("</w:pPr>");
         for (u64 b = i; b < e;) {
             u64 k = b + 1; while (k < e && a[k].flags == a[b].flags && a[k].size == a[b].size && a[k].color == a[b].color) ++k;
-            const Fmt& f = a[b]; t.add("<w:r><w:rPr>"); if (f.flags & F_MONO) t.add("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>"); if (f.flags & F_BOLD) t.add("<w:b/>"); if (f.flags & F_STRIKE) t.add("<w:strike/>");
-            if (f.color && f.color < 8) { t.add("<w:color w:val=\""); t.add(COL[f.color]); t.add("\"/>"); } if (!h && f.size) { t.add("<w:sz w:val=\""); t.num(f.size * 3 / 2); t.add("\"/>"); } if (f.flags & F_UNDER) t.add("<w:u w:val=\"single\"/>"); t.add("</w:rPr>");
+            const Fmt& f = a[b]; t.add("<w:r><w:rPr>"); if (f.color >> C_FONT_SHIFT) { const char* nm = fontOf(y, n, len, f.color >> C_FONT_SHIFT); if (nm[0]) { t.add("<w:rFonts w:ascii=\""); esc(t, nm, strlen(nm)); t.add("\" w:hAnsi=\""); esc(t, nm, strlen(nm)); t.add("\" w:cs=\""); esc(t, nm, strlen(nm)); t.add("\"/>"); } }
+            else if (f.flags & F_MONO) t.add("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>"); if (f.flags & F_BOLD) t.add("<w:b/>"); if (f.flags & F_STRIKE) t.add("<w:strike/>");
+            if (f.color & 7) { t.add("<w:color w:val=\""); t.add(COL[f.color & 7]); t.add("\"/>"); } if (!h && f.size) { t.add("<w:sz w:val=\""); t.num(f.size * 3 / 2); t.add("\"/>"); } if (f.flags & F_UNDER) t.add("<w:u w:val=\"single\"/>"); t.add("</w:rPr>");
             for (u64 q = b; q < k;) { u64 z = q; while (z < k && s[z] != '\t') ++z; if (z > q) { t.add("<w:t xml:space=\"preserve\">"); esc(t, s + q, z - q); t.add("</w:t>"); } if (z < k) { t.add("<w:tab/>"); ++z; } q = z; }
             t.add("</w:r>"); b = k;
         }

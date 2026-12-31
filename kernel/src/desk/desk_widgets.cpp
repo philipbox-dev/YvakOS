@@ -2,6 +2,7 @@
 #include "../ui/locale.hpp"
 #include "desk_widgets.hpp"
 #include "applist.hpp"
+#include "now_playing.hpp"
 #include "player.hpp"
 #include "../drivers/rtc.hpp"
 #include "../mem/meminfo.hpp"
@@ -218,7 +219,7 @@ void paintSystem(Painter& p, const DeskWidget& w) {
     net::Netif* pr = net::primary();
     if (pr) {
         char ip[20]; net::ipStr(pr->ip, ip);
-        scopy(l, pr->kind == 1 ? "Модем" : pr->kind == 2 ? "Wi-Fi" : "Кабель", sizeof(l));
+        scopy(l, pr->kind == 1 || pr->kind == net::NIF_BT ? "Модем" : pr->kind == 2 ? "Wi-Fi" : "Кабель", sizeof(l));
         scat(l, ": ", sizeof(l)); scat(l, ip, sizeof(l));
     } else if (net::wifi::state() == net::wifi::ST_CONNECTED) {
         scopy(l, "Wi-Fi: ", sizeof(l)); scat(l, net::wifi::connectedSsid(), sizeof(l));
@@ -234,18 +235,25 @@ void paintSystem(Painter& p, const DeskWidget& w) {
 // полоса - строка с ходом, большой - пластинка, ход и кнопки перемотки.
 int playerMode(const DeskWidget& w) { return w.r.w < 200 ? PM_ICON : w.r.h >= 200 ? PM_BIG : PM_STRIP; }
 
+int stripHead(const DeskWidget& w) { return w.r.h < 120 ? 10 : 38; }      // под заголовком карточки
+constexpr int SKIP_W = 270;                      // уже - в полосе остаётся одна кнопка
+
 Rect widgetPlayBtn(const DeskWidget& w) {
     Rect r = w.r;
     switch (playerMode(w)) {
         case PM_ICON: return Rect(r.x + (r.w - 52) / 2, r.y + imax(10, (r.h - 52) / 2 - 12), 52, 52);
         case PM_BIG: return Rect(r.x + (r.w - 52) / 2, r.bottom() - 70, 52, 52);
-        default: return Rect(r.right() - 64, r.y + imax(10, (r.h + 40) / 2 - 42), 44, 44);
+        default: {
+            const int head = stripHead(w), side = 42;
+            return Rect(r.right() - (r.w >= SKIP_W ? 84 : 58), r.y + head + (r.h - head - 10 - side) / 2, side, side);
+        }
     }
 }
 
-Rect widgetSeekBtn(const DeskWidget& w, int dir) {
-    if (playerMode(w) != PM_BIG) return Rect();
+Rect widgetSkipBtn(const DeskWidget& w, int dir) {
     Rect b = widgetPlayBtn(w);
+    if (playerMode(w) == PM_STRIP && w.r.w >= SKIP_W) return Rect(dir < 0 ? b.x - 32 : b.right() + 6, b.y + 3, 28, 36);
+    if (playerMode(w) != PM_BIG) return Rect();
     return Rect(dir < 0 ? b.x - 64 : b.right() + 20, b.y + 6, 44, 40);
 }
 
@@ -255,8 +263,9 @@ void paintPlayer(Painter& p, const DeskWidget& w) {
     Rect r = w.r;
     widgetFrame(p, w, 0);
     bool act = player::active();
-    fs::Node* cur = player::current();
-    const char* title = act && cur ? cur->name : "Ничего не играет";
+    const NowPlaying& now = nowPlaying();
+    const char* title = act && now.title[0] ? now.title : "Ничего не играет";
+    const char* sub = !act ? "Открыть Audias" : now.artist[0] ? now.artist : player::format();
     u64 dur = player::durMs();
     int pct = dur ? (int)(player::posMs() * 100 / dur) : 0;
     int mode = playerMode(w);
@@ -265,9 +274,14 @@ void paintPlayer(Painter& p, const DeskWidget& w) {
     if (mode == PM_ICON) {
         p.textIn(Rect(r.x + 8, b.bottom() + 8, r.w - 16, 20), title, F.small, t.text, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
     } else if (mode == PM_BIG) {
-        // Пластинка: круг цвета акцента, крутится только в воображении.
+        // Обложка, а без неё пластинка: круг цвета акцента.
         int disc = imin(r.w - 40, r.h - 190);
-        if (disc >= 48) {
+        if (disc >= 48 && now.art.px) {
+            Rect art(r.x + (r.w - disc) / 2, r.y + 24, disc, disc);
+            p.fillRound(art.offset(3, 3), RADIUS, t.hardShadow);
+            p.blitScaledRound(now.art, art, RADIUS);
+            p.strokeRound(art, RADIUS, 2, t.ink);
+        } else if (disc >= 48) {
             float cx = r.x + r.w / 2.0f, cy = r.y + 24 + disc / 2.0f;
             p.fillCircle(cx + 3, cy + 3, disc / 2.0f, t.hardShadow);
             p.fillCircle(cx, cy, disc / 2.0f, mix(t.accent, rgb(0x161B26), act ? 60 : 140));
@@ -277,19 +291,26 @@ void paintPlayer(Painter& p, const DeskWidget& w) {
         }
         int ty = b.y - 92;
         p.textIn(Rect(r.x + 18, ty, r.w - 36, 24), title, F.bodySemi, t.text, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
-        p.textIn(Rect(r.x + 18, ty + 24, r.w - 36, 20), act ? player::format() : "Открыть Audias", F.caption, t.textDim, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
+        p.textIn(Rect(r.x + 18, ty + 24, r.w - 36, 20), sub, F.caption, t.textDim, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
         bar(p, Rect(r.x + 18, ty + 54, r.w - 36, 8), act ? pct : 0, t.accent);
-        for (int d = -1; d <= 1; d += 2) {
-            Rect s = widgetSeekBtn(w, d);
-            p.iconCentered(d < 0 ? "rotate-ccw" : "rotate-cw", 20, Rect(s.x, s.y, s.w, 26), act ? t.text : t.textFaint);
-            p.textIn(Rect(s.x - 6, s.y + 24, s.w + 12, 16), d < 0 ? "-10 с" : "+10 с", F.caption, t.textDim, AL_CENTER | AL_VCENTER);
-        }
     } else {
-        int tw = r.w - 110;
-        int top = r.h < 120 ? 14 : 48;
-        p.textIn(Rect(r.x + 18, r.y + top, tw, 24), title, F.bodySemi, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
-        p.textIn(Rect(r.x + 18, r.y + top + 24, tw, 20), act ? player::format() : "Открыть Audias", F.caption, t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
-        bar(p, Rect(r.x + 18, r.y + top + 54, tw, 8), act ? pct : 0, t.accent);
+        int left = r.x + 14, right = (r.w >= SKIP_W ? widgetSkipBtn(w, -1).x : b.x) - 4;
+        const int head = stripHead(w), body = r.h - head - 10, side = imin(body - 4, 64);
+        if (side >= 40 && right - left - side >= 90) {
+            Rect art(left, r.y + head + (body - side) / 2, side, side);
+            if (now.art.px) p.blitScaledRound(now.art, art, RADIUS_S);
+            else { p.fillRound(art, RADIUS_S, act ? t.accent : t.hover); p.iconCentered("disc-3", side / 2, art, act ? t.onAccent : t.textDim); }
+            p.strokeRound(art, RADIUS_S, 2, t.ink);
+            left = art.right() + 10;
+        }
+        const int tw = right - left, top = head + imax(0, (body - 62) / 2);
+        p.textIn(Rect(left, r.y + top, tw, 24), title, F.bodySemi, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+        p.textIn(Rect(left, r.y + top + 24, tw, 20), sub, F.caption, t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+        bar(p, Rect(left, r.y + top + 54, tw, 8), act ? pct : 0, t.accent);
+    }
+    for (int d = -1; d <= 1; d += 2) {
+        Rect s = widgetSkipBtn(w, d);
+        if (!s.empty()) p.iconCentered(d < 0 ? "skip-back" : "skip-forward", 20, s, player::stepper() ? t.text : t.textFaint);
     }
     p.fillCircle(b.x + rad + 3.0f, b.y + rad + 3.0f, (float)rad, t.hardShadow);
     p.fillCircle(b.x + (float)rad, b.y + (float)rad, (float)rad, t.accent);

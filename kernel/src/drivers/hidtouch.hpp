@@ -99,7 +99,7 @@ inline bool parse(const u8* rp, int len, Layout& out) {
     int depth = 0;
 
     // Текущая прикладная коллекция.
-    enum AppKind { A_NONE, A_TOUCH, A_PEN, A_OTHER };
+    enum AppKind { A_NONE, A_TOUCH, A_PEN, A_PAD, A_OTHER };
     AppKind app = A_NONE;
     Contact fingers[MAX_CONTACTS]; int nf = 0, fingerDepth = -1, finger = -1;
     int appReport = 0; Field appCount;
@@ -165,7 +165,7 @@ inline bool parse(const u8* rp, int len, Layout& out) {
                 ++depth;
                 if (depth == 1) {
                     closeApp();
-                    app = u == 0x000D0004 ? A_TOUCH : u == 0x000D0002 ? A_PEN : A_OTHER;
+                    app = u == 0x000D0004 ? A_TOUCH : u == 0x000D0002 ? A_PEN : u == 0x000D0005 ? A_PAD : A_OTHER;
                     if (app == A_PEN) out.pen = true;
                 }
                 // Палец: коллекция Finger, а у части рамок (Мостех) только первая так
@@ -180,6 +180,9 @@ inline bool parse(const u8* rp, int len, Layout& out) {
                 int* off = tag == 8 ? inBits : featBits;
                 int base = off[g.id];
                 bool isConst = data & 1, relative = data & 4;
+                // Тачпад (Precision Touchpad): до смены режима он сам работает мышью из соседней
+                // коллекции, а его координаты - не точка экрана.
+                if (app == A_PAD) isConst = true;
                 for (int f = 0; f < g.count && !isConst; ++f) {
                     u32 u = usageAt(f);
                     int bit = base + f * g.size;

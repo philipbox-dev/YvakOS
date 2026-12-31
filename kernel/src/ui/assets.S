@@ -15,4 +15,11 @@ yvak_uiicons_start:
     .incbin "ui.yki2.z"
 .global yvak_uiicons_end
 yvak_uiicons_end:
+.balign 16
+/* Векторные шрифты: tools/genfonts.py, внутри каждый файл уже сжат. */
+.global yvak_fonts_start
+yvak_fonts_start:
+    .incbin "fonts.ypf"
+.global yvak_fonts_end
+yvak_fonts_end:
 .section .note.GNU-stack,"",@progbits

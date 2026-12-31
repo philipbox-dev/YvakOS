@@ -63,6 +63,7 @@ struct Tty {
     // Псевдотерминал окна (lx::spawnPty): программа видит настоящий терминал - termios,
     // размер, сырой режим; вывод не теряется, а ждёт, пока окно заберёт.
     bool pty = false;
+    bool lossless = false;           // не терминал, а канал (SSH): байты как есть, вывод тоже ждёт
     Termios tio = defaultTermios();
     LineEdit edit;
     u16 rows = 30, cols = 100;

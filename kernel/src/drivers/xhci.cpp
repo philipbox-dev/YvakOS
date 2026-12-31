@@ -5,10 +5,17 @@
 #include "pci.hpp"
 #include "keyboard.hpp"
 #include "mouse.hpp"
+#include "hidinput_kernel.hpp"
 #include "hidtouch.hpp"
 #include "touch.hpp"
 #include "board.hpp"
 #include "uac.hpp"
+#include "uvc.hpp"
+#include "camera.hpp"
+#include "btusb.hpp"
+#include "../net/bt/ath3k.hpp"
+#include "../net/bt/service.hpp"
+#include "../ui/core.hpp"
 #include "cdcncm.hpp"
 #include "../audio/audio.hpp"
 #include "../audio/mic.hpp"
@@ -28,6 +35,7 @@ namespace {
 struct [[gnu::packed]] Trb { u64 param; u32 status; u32 control; };
 
 constexpr int RING = 64;
+constexpr int EVT_RING = 256;       // страница: камера даёт до 8 событий в миллисекунду
 
 struct Ring { Trb* trb; u64 phys; int enq; u8 cycle; };
 
@@ -170,7 +178,7 @@ int waitEvent(Trb* out, u64 timeoutMs, int wantType, u64 wantTrb = 0) {
         if ((e->control & 1) == g_evtCcs) {
             Trb cur = *e;
             g_anyEvents = g_anyEvents + 1;
-            if (++g_evtDeq == RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
+            if (++g_evtDeq == EVT_RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
             wr64(g_rt, 0x20 + 0x18, (g_evtPhys + (u64)g_evtDeq * sizeof(Trb)) | (1u << 3));
             int type = (cur.control >> 10) & 0x3F;
             g_evType[type & 63] = g_evType[type & 63] + 1;
@@ -232,9 +240,9 @@ struct Dev {
     int reportCount = 0;
     u8 usbKeyPrevious[8] = {};
 
-    bool mouseLayout = false;
-    int reportId = 0;
-    int xBit = 0, xSize = 0, yBit = 0, ySize = 0, wBit = 0, wSize = 0, btnBit = 0;
+    hidinput::Map in;           // клавиши, мышь и мультимедиа по описанию отчётов
+    bool byMap = false;         // отчёты разбирать по нему, а не как загрузочные
+    u8 media[keyboard::USB_MEDIA] = {};
 
     // Сенсорный экран или абсолютный указатель (type 3): раскладка отчёта и главный палец.
     hidtouch::Layout touch;
@@ -514,6 +522,21 @@ void micDrop(int port);
 Dev& uaDevRef();
 bool uaPresent();
 bool uaOnPort(int hc, int port);
+// Камеры (xhci_cam.inc).
+bool setupCam(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u32 speed, const uvc::Desc& desc, int cfgValue, int nameIdx);
+bool camEvent(int c, const Trb& ev, int cc);
+void camDrop(int port);
+void serviceCam();
+// Bluetooth (xhci_bt.inc).
+void setupBt(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u32 speed, const btusb::Desc& desc, u16 rev);
+bool btEvent(int c, const Trb& ev, int cc);
+void btDrop(int port);
+void btBehind(int hc, int rootPort, u32 route, u32 mask);
+void serviceBt();
+bool btPresent();
+bool camAny();
+bool micPresent();
+Dev& camDev(int slot);
 
 void ep0Reset(Dev& d);
 void freePage(void* v);
@@ -598,56 +621,6 @@ void ep0Reset(Dev& d) {
 
 u32 portSpeedToMps(u32 speed) {
     switch (speed) { case 1: return 8; case 2: return 8; case 3: return 64; default: return speed >= 4 ? 512 : 64; }
-}
-
-i32 getBits(const u8* data, int bitOff, int nbits, bool sign) {
-    u32 v = 0;
-    for (int i = 0; i < nbits && i < 32; ++i) {
-        int bit = bitOff + i;
-        if (data[bit >> 3] & (1 << (bit & 7))) v |= (1u << i);
-    }
-    if (sign && nbits < 32 && (v & (1u << (nbits - 1)))) v |= ~((1u << nbits) - 1u);
-    return (i32)v;
-}
-
-bool parseMouseLayout(Dev& d, const u8* rp, int len) {
-    int page = 0, repSize = 0, repCount = 0, repId = 0, dataBit = 0;
-    int usages[16], nUse = 0, uMin = -1;
-    bool gotX = false, gotY = false, gotBtn = false;
-    for (int i = 0; i < len;) {
-        u8 b = rp[i];
-        if (b == 0xFE) { i += 3 + (i + 1 < len ? rp[i + 1] : 0); continue; }
-        int bSize = b & 3; if (bSize == 3) bSize = 4;
-        int bType = (b >> 2) & 3, bTag = (b >> 4) & 0xF;
-        u32 data = 0;
-        for (int k = 0; k < bSize && i + 1 + k < len; ++k) data |= (u32)rp[i + 1 + k] << (8 * k);
-        if (bType == 1) {
-            if (bTag == 0) page = data;
-            else if (bTag == 7) repSize = data;
-            else if (bTag == 8) { repId = data; dataBit = 0; }
-            else if (bTag == 9) repCount = data;
-        } else if (bType == 2) {
-            if (bTag == 0) { if (nUse < 16) usages[nUse++] = data; }
-            else if (bTag == 1) uMin = data;
-        } else if (bType == 0) {
-            if (bTag == 8) {
-                if (repId && !d.reportId) d.reportId = repId;
-                for (int f = 0; f < repCount; ++f) {
-                    int u = (nUse > 0) ? usages[f < nUse ? f : nUse - 1] : (uMin >= 0 ? uMin + f : -1);
-                    int fbit = dataBit + f * repSize;
-                    if (page == 1 && u == 0x30) { d.xBit = fbit; d.xSize = repSize; gotX = true; }
-                    else if (page == 1 && u == 0x31) { d.yBit = fbit; d.ySize = repSize; gotY = true; }
-                    else if (page == 1 && u == 0x38) { d.wBit = fbit; d.wSize = repSize; }
-                    else if (page == 9 && !gotBtn) { d.btnBit = fbit; gotBtn = true; }
-                }
-                dataBit += repCount * repSize;
-            }
-            nUse = 0; uMin = -1;
-        }
-        i += 1 + bSize;
-    }
-    d.mouseLayout = gotX && gotY;
-    return d.mouseLayout;
 }
 
 // Поток всех касаний (touch::Contact). Касание, пропавшее из кадра, где описаны все
@@ -841,8 +814,12 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
 
     const net::usbwifi::Driver* wifi = nullptr;
     int productStr = 0, numCfg = 1;
+    u8 devClass[3] = {};
+    u16 devRev = 0;
     if (control(tmp, 0x80, 0x06, 0x0100, 0, 18, true)) {
         productStr = tmp.ctrlbuf[15];
+        memcpy(devClass, tmp.ctrlbuf + 4, 3);
+        devRev = (u16)(tmp.ctrlbuf[12] | tmp.ctrlbuf[13] << 8);
         numCfg = tmp.ctrlbuf[17] ? tmp.ctrlbuf[17] : 1;
         u16 vendor = tmp.ctrlbuf[8] | ((u16)tmp.ctrlbuf[9] << 8);
         u16 product = tmp.ctrlbuf[10] | ((u16)tmp.ctrlbuf[11] << 8);
@@ -959,10 +936,25 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
         i += len;
     }
 
+    if (btusb::Desc bt; !wifi && !foundMsc && btusb::parse(cfg, total, tmp.vid, devClass, bt)) {
+        note("  это BLUETOOTH\n");
+        setupBt(tmp, rootPort, route, parentSlot, parentPort, speed, bt, devRev);
+        return;
+    }
+
     // Гарнитура: звук важнее её HID-кнопок громкости, которые иначе заняли бы слот.
     {
         static uac::Desc ua;
         bool uaOk = uac::parse(cfg, total, ua) && !ua.uac2 && !foundMsc;
+        static uvc::Desc cam;
+        if (uvc::parse(cfg, total, cam) && cam.bulk) klog::f("usb: камера на порту %d шлёт кадры обычной точкой, это пока не поддерживается\n", rootPort);
+        else if (cam.nframe && cam.nalt) {
+            note("  это КАМЕРА\n");
+            int slot = tmp.slot, cfgValue = cfg[5];
+            if (!setupCam(tmp, rootPort, route, parentSlot, parentPort, speed, cam, cfgValue, productStr)) { releaseDev(tmp); return; }
+            if (uaOk && ua.cap.nalt > 0) setupMic(camDev(slot), rootPort, route, parentSlot, parentPort, speed, ua, cfgValue, productStr, true);
+            return;
+        }
         if (uaOk && ua.play.nalt > 0) {
             note("  это USB-ЗВУК\n");
             int slot = tmp.slot;
@@ -1067,6 +1059,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
     if (hidRepLen > 0 && hidRepLen <= 4096 && readRepDesc(d, ifNum, hidRepLen)) {
         saveHidDesc(ifNum, d.ctrlbuf, hidRepLen);
         const u8* rp = d.ctrlbuf; int page = 0;
+        hidinput::parse(d.ctrlbuf, hidRepLen, d.in);
         for (int i = 0; i + 1 < hidRepLen; ) {
             u8 b = rp[i];
             if (b == 0xFE) { i += 3 + rp[i + 1]; continue; }
@@ -1145,13 +1138,17 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
             touch::setPresent();
         } else if (d.type == 2) {
             if (hidSub == 1) control(d, 0x21, 0x0B, 1, ifNum, 0, false);
-            if (parseMouseLayout(d, d.ctrlbuf, hidRepLen)) {
-                dputs("  мышь X@"); dnum(d.xBit); dputc('/'); dnum(d.xSize);
-                dputs(" Y@"); dnum(d.yBit); dputc('/'); dnum(d.ySize);
-                dputs(" btn@"); dnum(d.btnBit); dputs(" id="); dnum(d.reportId); dputc('\n');
+            const hidinput::Mouse& m = d.in.mouse;
+            d.byMap = m.mouseLayout;
+            if (d.byMap) {
+                dputs("  мышь X@"); dnum(m.xBit); dputc('/'); dnum(m.xSize);
+                dputs(" Y@"); dnum(m.yBit); dputc('/'); dnum(m.ySize);
+                dputs(" btn@"); dnum(m.btnBit); dputs(" id="); dnum(m.reportId); dputc('\n');
             } else dputs("  мышь: раскладку не разобрал (фолбэк на boot)\n");
         } else {
-            control(d, 0x21, 0x0B, 0, ifNum, 0, false);
+            // Клавиатура с громкостью или мышью в том же интерфейсе: загрузочный режим их отрезал бы.
+            d.byMap = d.in.needsReports();
+            control(d, 0x21, 0x0B, d.byMap ? 1 : 0, ifNum, 0, false);
         }
         control(d, 0x21, 0x0A, 0, ifNum, 0, false);
     }
@@ -1218,7 +1215,10 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
         bool boot = h.sub == 1;
         if (hidtouch::parse(d.ctrlbuf, h.repLen, L)) { t = 3; s2.touch = L; touch::setPresent(); }
         else if ((kinds & hidtouch::KIND_KEYBOARD) || (boot && h.proto == 1)) t = 1;
-        else if ((kinds & hidtouch::KIND_MOUSE) || (boot && h.proto == 2)) { t = 2; parseMouseLayout(s2, d.ctrlbuf, h.repLen); }
+        else if ((kinds & hidtouch::KIND_MOUSE) || (boot && h.proto == 2)) t = 2;
+        hidinput::parse(d.ctrlbuf, h.repLen, s2.in);
+        if (!t && s2.in.media) t = 1;                    // только громкость и плеер
+        s2.byMap = t == 1 ? s2.in.keys || s2.in.media : s2.in.mouse.mouseLayout;
         if (!t) {
             dputs("  иф "); dnum((u64)h.ifNo); dputs(": служебный HID, не слушаем\n");
             s2 = Dev{};
@@ -1231,6 +1231,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
         s2.report = reinterpret_cast<u8*>(dma());
         s2.reportPhys = virt2phys(s2.report);
         ringInit(s2.intRing);
+        if (boot) control(d, 0x21, 0x0B, s2.byMap ? 1 : 0, (u16)h.ifNo, 0, false);
         control(d, 0x21, 0x0A, 0, (u16)h.ifNo, 0, false);
         if (s2.epDci > maxDci) maxDci = s2.epDci;
         memset(d.inctx, 0, 4096);
@@ -1506,6 +1507,7 @@ int g_hotHead = 0, g_hotTail = 0;
 // В событиях подключения 3 - накопитель, поэтому сенсор (Dev::type 3) идёт под своим номером.
 constexpr int HOT_TOUCH = 4;
 constexpr int HOT_AUDIO = 5;
+constexpr int HOT_CAMERA = 6;
 
 void pushHot(int type, bool attached) {
     g_hot[g_hotHead] = { type, attached };
@@ -1537,11 +1539,19 @@ void releaseDev(Dev& d) {
     d = Dev{};
 }
 
+// Устройства нет или оно сбилось: отпустить всё, что на нём было нажато.
+void releaseKeys(Dev& d) {
+    if (d.type == 3) return;
+    keyboard::usbReset(d.usbKeyPrevious);
+    const u8 none[keyboard::USB_MEDIA] = {};
+    keyboard::usbMedia(none, d.media);
+}
+
 // Убрать устройство i из таблицы. Запасные интерфейсы стоят сразу за основным и
 // освобождаются раньше него: основной отдаёт общий слот и страницы.
 void removeDev(int i) {
     int type = g_dev[i].type;
-    if (type == 1) keyboard::usbReset(g_dev[i].usbKeyPrevious);
+    releaseKeys(g_dev[i]);
     if (type == 2) mouse::resetUsbState();
     releaseDev(g_dev[i]);
     for (int k = i + 1; k < g_ndev; ++k) g_dev[k - 1] = g_dev[k];
@@ -1591,6 +1601,7 @@ void dropBehindHub(Hub& hb, int p) {
         releaseDev(g_wifiDev);
         klog::f("usb: Wi-Fi за хабом снят\n");
     }
+    btBehind(hb.hc, hb.rootPort, droute, mask);
     if (g_unet.present && g_unet.route && behind(g_unet.hc, g_unet.rootPort, g_unet.route)) {
         g_unet.present = false;
         g_unet.nif.link = false;
@@ -1626,6 +1637,8 @@ void dropDevicesOnPort(int port) {
     }
     micDrop(port);
     uaDrop(port);
+    camDrop(port);
+    btDrop(port);
 }
 
 void scanRoots() {
@@ -1774,7 +1787,7 @@ bool initOne(const pci::Device& pc, int idx) {
     void* ev = dma(); g_evt = reinterpret_cast<Trb*>(ev); g_evtPhys = virt2phys(ev);
     g_evtDeq = 0; g_evtCcs = 1;
     u64* erst = reinterpret_cast<u64*>(dma());
-    erst[0] = g_evtPhys; erst[1] = RING;
+    erst[0] = g_evtPhys; erst[1] = EVT_RING;
     wr(g_rt, 0x20 + 0x08, 1);
     wr64(g_rt, 0x20 + 0x18, g_evtPhys);
     wr64(g_rt, 0x20 + 0x10, virt2phys(erst));
@@ -1865,7 +1878,7 @@ void handleXfer(int c, const Trb& ev, int cc) {
     g_lastCC = cc;
     g_mainXfer = g_mainXfer + 1;
     if (uaEvent(c, ev, cc)) return;
-    if (micEvent(c, ev, cc)) return;
+    if (micEvent(c, ev, cc) || camEvent(c, ev, cc) || btEvent(c, ev, cc)) return;
     u64 trbPhys = ev.param;
     UsbNet* nets[] = { &g_unet, &g_uwifi };
     for (auto* u : nets) if (u->present && c == u->hc)
@@ -1906,28 +1919,10 @@ void handleXfer(int c, const Trb& ev, int cc) {
                 ringDoorbell(d.slot, d.epDci);
                 return;
             }
-            if (d.type == 1) {
-                keyboard::usbReport(r, d.usbKeyPrevious);
-            } else if (d.type == 3) {
-                touchReport(d, r, got);
-            } else if (d.reportId && r[0] != d.reportId) {
-            } else {
-                int idb = d.reportId ? 8 : 0;
-                i32 dx, dy, dz; bool l, rb, mid;
-                if (d.mouseLayout) {
-                    dx = getBits(r, idb + d.xBit, d.xSize, true);
-                    dy = getBits(r, idb + d.yBit, d.ySize, true);
-
-                    dz = d.wSize ? getBits(r, idb + d.wBit, d.wSize, true) : 0;
-                    int bb = idb + d.btnBit;
-                    l = getBits(r, bb, 1, false); rb = getBits(r, bb + 1, 1, false); mid = getBits(r, bb + 2, 1, false);
-                } else {
-                    dx = (i8)r[1]; dy = (i8)r[2];
-                    dz = d.reportLen > 3 ? (i32)(i8)r[3] : 0;
-                    l = r[0] & 1; rb = r[0] & 2; mid = r[0] & 4;
-                }
-                mouse::injectRel(dx, dy, dz, l, rb, mid);
-            }
+            if (d.type == 3) touchReport(d, r, got);
+            else if (d.byMap) hidinput::deliver(d.in, r, got, d.usbKeyPrevious, d.media);
+            else if (d.type == 1) keyboard::usbReport(r, d.usbKeyPrevious);
+            else mouse::injectRel((i8)r[1], (i8)r[2], got > 3 ? (i32)(i8)r[3] : 0, r[0] & 1, r[0] & 2, r[0] & 4);
         }
 
         ringPush(d.intRing, d.reportPhys, d.reportLen, (1u << 10) | (1u << 5) | (1u << 2));
@@ -2140,7 +2135,7 @@ int pollEvent(Trb* out) {
         if ((e->control & 1) != g_evtCcs) return -1;
         Trb cur = *e;
         g_anyEvents = g_anyEvents + 1;
-        if (++g_evtDeq == RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
+        if (++g_evtDeq == EVT_RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
         wr64(g_rt, 0x20 + 0x18, (g_evtPhys + (u64)g_evtDeq * sizeof(Trb)) | (1u << 3));
         int type = (cur.control >> 10) & 0x3F;
         g_evType[type & 63] = g_evType[type & 63] + 1;
@@ -2231,7 +2226,7 @@ int bulkXferRaw(int hc, int slot, Ring& ring, int dci, u64 dataPhys, u32 len, u3
         if ((e->control & 1) == g_evtCcs) {
             Trb cur = *e;
             g_anyEvents = g_anyEvents + 1;
-            if (++g_evtDeq == RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
+            if (++g_evtDeq == EVT_RING) { g_evtDeq = 0; g_evtCcs ^= 1; }
             wr64(g_rt, 0x20 + 0x18, (g_evtPhys + (u64)g_evtDeq * sizeof(Trb)) | (1u << 3));
             int type = (cur.control >> 10) & 0x3F;
             g_evType[type & 63] = g_evType[type & 63] + 1;
@@ -2923,7 +2918,9 @@ void reviveTouch(Dev& d) {
         serveDisk();
         serviceWifi();
         serveDisk();
-        if (g_ndev == 0 && !g_unet.present && !g_uwifi.present && !uaPresent()) {
+        serviceCam();
+        serviceBt();
+        if (g_ndev == 0 && !g_unet.present && !g_uwifi.present && !uaPresent() && !micPresent() && !camAny() && !btPresent()) {
             bool anyMsc = false; for (auto& m : g_msc) anyMsc |= m.present;
             if (anyMsc) { for (int k = 0; k < 50 && g_reqState != 1; ++k) msleep(1); }
             else msleep(100);
@@ -2936,8 +2933,12 @@ void reviveTouch(Dev& d) {
                 Dev& d = g_dev[i];
                 if (!d.used || d.type != 1 || !d.input || d.ledsSent == want || d.secondary) continue;
                 loadHc(d.hc);
-                d.ctrlbuf[2048] = want;
-                control(d, 0x21, 0x09, 0x0200, (u16)d.ifNum, 1, false, d.ctrlPhys + 2048);
+                // В режиме отчётов с номерами огоньки живут в отчёте с номером клавиш.
+                u8 id = 0;
+                if (d.byMap && d.in.ids) for (int k = 0; k < d.in.n && !id; ++k) if (d.in.f[k].page == hidinput::PAGE_KEYS) id = d.in.f[k].id;
+                d.ctrlbuf[2048] = id ? id : want;
+                d.ctrlbuf[2049] = want;
+                control(d, 0x21, 0x09, (u16)(0x0200 | id), (u16)d.ifNum, id ? 2 : 1, false, d.ctrlPhys + 2048);
                 d.ledsSent = want;
                 saveHc(d.hc);
             }
@@ -2963,7 +2964,7 @@ void reviveTouch(Dev& d) {
                 }
                 if (stuck && d.resetTries < 5) {
                     d.resetTries++;
-                    if (d.type == 1) keyboard::usbReset(d.usbKeyPrevious);
+                    releaseKeys(d);
                     if (d.type == 2) mouse::resetUsbState();
                     resetEp(d);
                 }
@@ -3434,6 +3435,7 @@ void micDrop(int port) {
 }
 
 bool uaPresent() { return g_ua.present; }
+bool micPresent() { return g_mic.present; }
 Dev& uaDevRef() { return g_uaDev; }
 bool uaOnPort(int hc, int port) { return g_ua.present && g_ua.hc == hc && g_ua.rootPort == port; }
 }
@@ -3446,3 +3448,6 @@ u32 audioPackets() { return g_ua.packets; }
 u32 audioUnderruns() { return g_ua.underruns; }
 u32 audioErrors() { return g_ua.errors; }
 }
+
+#include "xhci_cam.inc"
+#include "xhci_bt.inc"

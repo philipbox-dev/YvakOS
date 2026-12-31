@@ -77,7 +77,7 @@ public:
         u32 core = r[4] >= 3 ? 176 : 100;
         u64 fl2 = r[4] >= 3 ? be64(r + 120) : 0;
         // Bigtime: наносекунды от декабря 1901 года одним числом.
-        o.mtime = fl2 & 8 ? (u32)(be64(r + 40) / 1000000000ull - 0x80000000ull) : be32(r + 40);
+        o.mtime = fromUnix(fl2 & 8 ? (i64)(be64(r + 40) / 1000000000ull) - 0x80000000ll : (i64)be32(r + 40));
         o.forkLen = r[82] ? r[82] * 8u : inodeSize - core;
         if (core + o.forkLen > inodeSize) return false;
         o.nExt = fl2 & 16 ? (u32)be64(r + 24) : be32(r + 76);

@@ -27,6 +27,8 @@ struct Track {
 Track g_cur, g_pend;
 Track* g_dec = nullptr;
 fs::Node* g_next = nullptr;
+Step g_step = nullptr;
+struct { fs::Node* node; u64 ms; Step step; } g_held = {};
 bool g_active = false, g_ended = false, g_finished = false;
 int g_speed = 100;
 u64 g_written = 0;
@@ -88,6 +90,7 @@ bool play(fs::Node* f) {
     if (!audio::streamOpen()) { scopy(g_err, "Нет памяти под звук", sizeof(g_err)); return false; }
     closeTrack(g_pend);
     g_dec = nullptr;
+    g_next = nullptr; g_step = nullptr;
     if (!openTrack(g_cur, f)) { g_active = false; ++g_gen; return false; }
     audio::streamFlush();
     g_written = 0;
@@ -116,6 +119,23 @@ void stop() {
     g_written = 0;
     g_active = false;
     ++g_gen;
+}
+
+void setStep(Step s) { g_step = s; }
+Step stepper() { return g_step; }
+bool step(int dir) { if (!g_step) return false; g_step(dir); return true; }
+
+void hold() { g_held = {}; if (g_active && !paused()) g_held = { g_cur.node, posMs(), g_step }; }
+
+bool resume() {
+    const auto h = g_held;
+    g_held = {};
+    if (!h.node || fs::gone(h.node)) return false;
+    g_speed = 100;                               // скорость была у голосового
+    if (!play(h.node)) return false;
+    g_step = h.step;
+    seekMs(h.ms);
+    return true;
 }
 
 void pause(bool p) { if (g_active) { audio::streamPause(p); ++g_gen; } }

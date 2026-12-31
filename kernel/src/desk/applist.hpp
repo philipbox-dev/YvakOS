@@ -11,8 +11,12 @@ __attribute__((weak)) Window* terminalAt(const char* path);
 __attribute__((weak)) Window* terminalType(const char* text);
 __attribute__((weak)) Window* launchAbout(const char* arg);
 __attribute__((weak)) Window* launchFiles(const char* arg);
+__attribute__((weak)) Window* launchFind(const char* arg);
+__attribute__((weak)) Window* launchDiskMap(const char* arg);
+__attribute__((weak)) Window* launchBackup(const char* arg);
 __attribute__((weak)) Window* launchNotepad(const char* arg);
 __attribute__((weak)) Window* launchThemes(const char* arg);
+__attribute__((weak)) Window* launchFonts(const char* arg);
 __attribute__((weak)) Window* launchWidgetMaker(const char* arg);
 __attribute__((weak)) Window* launchPackages(const char* arg);
 __attribute__((weak)) Window* launchTelegram(const char* arg);
@@ -40,14 +44,22 @@ __attribute__((weak)) Window* launchCalendar(const char* arg);
 __attribute__((weak)) Window* launchClock(const char* arg);
 __attribute__((weak)) Window* launchNotes(const char* arg);
 __attribute__((weak)) Window* launchPhotos(const char* arg);
+__attribute__((weak)) Window* launchPhotoEdit(const char* arg);
+__attribute__((weak)) Window* launchWeather(const char* arg);
+__attribute__((weak)) Window* launchShare(const char* arg);
+__attribute__((weak)) Window* launchVault(const char* arg);
+__attribute__((weak)) Window* launchConnect(const char* arg);
+__attribute__((weak)) Window* launchPhoneScreen(const char* arg);
 __attribute__((weak)) Window* launchIde(const char* arg);
 __attribute__((weak)) Window* launchRazum(const char* arg);
 __attribute__((weak)) Window* launchWelcome(const char* arg);
 __attribute__((weak)) Window* launchPause(const char* arg);
+__attribute__((weak)) Window* launchNewYear(const char* arg);
 __attribute__((weak)) Window* launchPaint(const char* arg);
 __attribute__((weak)) Window* launchAudias(const char* arg);
 __attribute__((weak)) Window* launchRecorder(const char* arg);
 __attribute__((weak)) Window* launchConverter(const char* arg);
+__attribute__((weak)) Window* launchYLayer(const char* arg);
 __attribute__((weak)) Window* launchBoard(const char* arg);
 __attribute__((weak)) Window* launchBoardGames(const char* arg);
 // Пасхалка по имени: dumay, kotletka, tux. false - такой нет.
@@ -57,12 +69,13 @@ __attribute__((weak)) Window* launchTouchDiag(const char* arg);
 __attribute__((weak)) Window* launchKeyDiag(const char* arg);
 __attribute__((weak)) Window* launchAudioDiag(const char* arg);
 __attribute__((weak)) Window* launchVpn(const char* arg);
+__attribute__((weak)) Window* launchBluetooth(const char* arg);
 __attribute__((weak)) Window* launchVideo(const char* arg);
 __attribute__((weak)) Window* launchBrowser(const char* arg);
 __attribute__((weak)) Window* launchOsk(const char* arg);
 bool audiasOpenFile(const char* path);
 
-enum ShotMode { SHOT_REGION, SHOT_FULL, SHOT_WINDOW, SHOT_PICK };
+enum ShotMode { SHOT_REGION, SHOT_FULL, SHOT_WINDOW, SHOT_PICK, SHOT_RECORD };
 void shotCapture(int mode);
 void shotPump();
 Window* launchShot(const char* arg);
@@ -129,13 +142,47 @@ void quickVolume();
 // Экран выхода. selected: 0 блокировка, 1 перезагрузка, 2 выключение.
 void logoutScreen(int selected);
 void quickNetwork();
+void quickBluetooth();                         // панель Bluetooth у значка (bluetooth_view.cpp)
+void bluetoothTick();                          // новости: сообщения, что играет
+__attribute__((weak)) Window* launchSms(const char* arg);
 void quickCalendar();
 void quickNotifications();
+// История буфера обмена (cliphist.cpp): окно по Win+V, сбор скопированного, смена пользователя.
+void clipHistoryInit();
+void clipHistoryToggle();
+// Имя файла с датой и временем: "Снимок 29-12-26 17.40.05".
+void stampName(const char* prefix, char* name, int cap);
+
+// Запись экрана в видео (screenrec.cpp). Пустая область - монитор под курсором.
+bool recActive();
+int  recSeconds();
+void recStart(ui::Rect area);
+void recStop();
+void recToggle();
+void recTick();
+
+// Экранная лупа (magnifier.cpp).
+bool magnifierOn();
+void magnifierSet(bool on);
+void magnifierStep(int dir);
+// Обзор рабочих столов (overview.cpp).
+void overviewToggle();
+// Открытые окна после входа (restore.cpp).
+void sessionRestore();
+void sessionTick();
+void sessionEnd();
+void clipHistoryReset();
 void volumeOsd();
 
 void sessionStart();
 bool sessionActive();
 bool checkPassword(const char* p);
+void passwordSum(char* out, int cap);     // хэш пароля вошедшего (lib/passhash), пусто - пароля нет
+int passwordWait();                       // сколько секунд ждать после череды ошибок, 0 - можно
+void setPasswordSum(const char* sum);     // готовая сумма lib/passhash.hpp
+void presetApply();                       // предустановка администратора (preset_apply.cpp)
+int presetBadLine();                      // строка с ошибкой в ней, 0 - ошибок нет
+void applyOff();                          // настройка admin.off: выключенные возможности
 void setPassword(const char* p);
 bool passwordSet();
 void initWallpaper();

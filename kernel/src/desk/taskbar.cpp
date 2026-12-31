@@ -1,11 +1,15 @@
 // ЫвакОС - панель задач.
+#include "../drivers/layouts.hpp"
 #include "../ui/bevel.hpp"
 #include "../ui/skin.hpp"
 #include "edition.hpp"
 #include "applist.hpp"
+#include "connect.hpp"
 #include "../framebuffer.hpp"
 #include "../net/net.hpp"
 #include "../net/wifi.hpp"
+#include "../vpn/vpn.hpp"
+#include "../net/bt/service.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../drivers/rtc.hpp"
 #include "../audio/audio.hpp"
@@ -124,7 +128,16 @@ public:
     int slotW = 48;
     int listStart = 0;
     int dropApp = -1;
-    Rect startR, clockR, bellR, tgR, volR, layR, netR, batR;
+    Rect startR, clockR, bellR, tgR, volR, layR, netR, batR, deskR, recR, eyeR, phoneR;
+    Rect vpnR;
+    u64 vpnVer = 0;
+    Rect btR;                                  // Bluetooth: виден, пока адаптер есть и включён
+    bool btOn = false;
+    u32 btVer = 0;
+    static constexpr u8 PHONE_BITS = connect::SCREEN_OUT | connect::SOUND_OUT | connect::SCREEN_IN | connect::SOUND_IN;
+    u8 phoneSeen = 0;
+    bool desksOn = false;      // показан ли номер рабочего стола
+    static bool wantDesks() { return wm::workspaceCount() > 1 && cfgInt("bar.desks", 1); }
     int lastMinute = -1;
 
     int slot;
@@ -237,6 +250,10 @@ public:
             batR = mk(rm - len, (cross - sb) / 2, len, sb);
             rm -= len + 6;
         }
+        vpnR = Rect();
+        if (vpn::enabled()) { vpnR = mk(rm - sb, (cross - sb) / 2, sb, sb); rm -= sb + 6; }
+        btR = Rect();
+        if (btOn) { btR = mk(rm - sb, (cross - sb) / 2, sb, sb); rm -= sb + 6; }
         tgR = Rect();
         if (telegramInTray()) { tgR = mk(rm - sb, (cross - sb) / 2, sb, sb); rm -= sb + 6; }
         // Раскладываю справа налево, поэтому порядок идёт с конца.
@@ -251,6 +268,17 @@ public:
                     else tray(layR, TRAY_LAYOUT, 48, 30);
             }
         }
+
+        deskR = Rect();
+        desksOn = wantDesks();
+        if (desksOn) { deskR = mk(rm - 34, (cross - 30) / 2, 34, 30); rm -= 34 + 6; }
+
+        recR = Rect();
+        if (recActive()) { int len = vert() ? sb : 74; recR = mk(rm - len, (cross - 30) / 2, len, 30); rm -= len + 6; }
+        eyeR = Rect();
+        if (connect::watching(true) || connect::watching(false)) { eyeR = mk(rm - sb, (cross - 30) / 2, sb, 30); rm -= sb + 6; }
+        phoneR = Rect();
+        if (connect::busy() & PHONE_BITS) { phoneR = mk(rm - sb, (cross - 30) / 2, sb, 30); rm -= sb + 6; }
 
         naturalLen = first + n * slotW + 16 + (mainLen - rm);
         if (look().center && !pill()) first = imax(first, (mainLen - n * slotW) / 2);
@@ -487,11 +515,53 @@ public:
             }
         }
 
-        bool ru = keyboard::layout() == keyboard::Layout::RU;
         if (!layR.empty()) {
             if (hoverTray == 3) { p.fillRound(layR, RADIUS_S, t.hover); }
             p.strokeRound(layR, RADIUS_S, 2, t.ink);
-            p.textIn(layR, ru ? "RU" : "EN", F.bold, t.text, AL_CENTER | AL_VCENTER);
+            p.textIn(layR, keyboard::layout().code, F.bold, t.text, AL_CENTER | AL_VCENTER);
+        }
+
+        if (!eyeR.empty()) {
+            // Телефон смотрит камеру или слушает микрофон. Убрать значок нельзя, щелчок открывает Connect.
+            p.fillRound(eyeR, RADIUS_S, hoverTray == 10 ? mix(t.danger, t.ink, 40) : t.danger);
+            p.strokeRound(eyeR, RADIUS_S, 2, t.ink);
+            p.iconCentered(connect::watching(true) ? "video" : "mic-vocal", 18, eyeR, rgb(0xFFFFFF));
+        }
+
+        if (!phoneR.empty()) {
+            // Экран или звук идёт между телефоном и компьютером, что именно - в окне Connect.
+            const u8 b = connect::busy();
+            p.fillRound(phoneR, RADIUS_S, hoverTray == 13 ? mix(t.accent, t.ink, 40) : t.accent);
+            p.strokeRound(phoneR, RADIUS_S, 2, t.ink);
+            p.iconCentered(connect::busyIcon(b & connect::SCREEN_OUT ? connect::SCREEN_OUT : b & connect::SCREEN_IN ? connect::SCREEN_IN : connect::SOUND_OUT), 18, phoneR, t.onAccent);
+        }
+
+        if (!recR.empty()) {
+            // Идёт запись экрана: сколько уже, щелчок останавливает.
+            p.fillRound(recR, RADIUS_S, hoverTray == 9 ? mix(t.danger, t.ink, 40) : t.danger);
+            p.strokeRound(recR, RADIUS_S, 2, t.ink);
+            int s = recSeconds();
+            char tm[12]; int k = 0;
+            int m = imin(s / 60, 999);
+            if (m >= 100) tm[k++] = (char)('0' + m / 100);
+            if (m >= 10) tm[k++] = (char)('0' + m / 10 % 10);
+            tm[k++] = (char)('0' + m % 10); tm[k++] = ':';
+            tm[k++] = (char)('0' + s % 60 / 10); tm[k++] = (char)('0' + s % 10); tm[k] = 0;
+            Color ink = rgb(0xFFFFFF);
+            if (vert()) p.fillRound(Rect(recR.x + recR.w / 2 - 6, recR.y + 9, 12, 12), 2, ink);
+            else {
+                p.fillRound(Rect(recR.x + 10, recR.y + 10, 10, 10), 2, ink);
+                p.textIn(Rect(recR.x + 24, recR.y, recR.w - 28, recR.h), tm, F.bold, ink, AL_CENTER | AL_VCENTER);
+            }
+        }
+
+        if (!deskR.empty()) {
+            // Номер стола, под ним по точке на стол: видно, сколько их и где мы.
+            if (hoverTray == 8) { p.fillRound(deskR, RADIUS_S, t.hover); p.strokeRound(deskR, RADIUS_S, 2, t.ink); }
+            char num[2] = { (char)('1' + wm::workspace()), 0 };
+            p.textIn(Rect(deskR.x, deskR.y, deskR.w, deskR.h - 8), num, F.bold, t.text, AL_CENTER | AL_VCENTER);
+            int nd = wm::workspaceCount(), step = nd > 6 ? 3 : 5, dot = step - 2, x = deskR.x + (deskR.w - nd * step + 2) / 2;
+            for (int i = 0; i < nd; ++i) p.fill(Rect(x + i * step, deskR.bottom() - 8, dot, 3), i == wm::workspace() ? t.accent : t.textFaint);
         }
 
         if (!netR.empty()) {
@@ -499,6 +569,17 @@ public:
             const char* nic = netIcon(dim);
             if (hoverTray == 5) { p.fillRound(netR, RADIUS_S, t.hover); p.strokeRound(netR, RADIUS_S, 2, t.ink); }
             p.iconCentered(nic, 20, netR, dim ? t.textDim : t.text);
+        }
+
+        if (!vpnR.empty()) {
+            const vpn::State st = vpn::state();
+            if (hoverTray == 11) { p.fillRound(vpnR, RADIUS_S, t.hover); p.strokeRound(vpnR, RADIUS_S, 2, t.ink); }
+            p.iconCentered(st == vpn::ST_FAILED ? "shield-alert" : "globe-lock", 20, vpnR, st == vpn::ST_ON ? t.success : st == vpn::ST_FAILED ? t.danger : t.textDim);
+        }
+
+        if (!btR.empty()) {
+            if (hoverTray == 12) { p.fillRound(btR, RADIUS_S, t.hover); p.strokeRound(btR, RADIUS_S, 2, t.ink); }
+            p.iconCentered("bluetooth", 20, btR, net::bt::service::connected() ? t.accent : t.textDim);
         }
 
         if (hoverTray == 2) { p.fillRound(volR, RADIUS_S, t.hover); p.strokeRound(volR, RADIUS_S, 2, t.ink); }
@@ -521,7 +602,7 @@ public:
         }
 
         if (hoverTray == 1) { p.fillRound(bellR, RADIUS_S, t.hover); p.strokeRound(bellR, RADIUS_S, 2, t.ink); }
-        if (!bellR.empty()) p.iconCentered("bell", 20, bellR, t.text);
+        if (!bellR.empty()) p.iconCentered(dndActive() ? "bell-off" : "bell", 20, bellR, t.text);
         int nc = bellR.empty() ? 0 : notifyCount();
         if (nc > 0) {
             char b[4]; b[0] = (char)('0' + (nc > 9 ? 9 : nc)); b[1] = nc > 9 ? '+' : 0; b[2] = 0;
@@ -566,6 +647,12 @@ public:
         if (netR.contains(x, y)) return 5;
         if (tgR.contains(x, y)) return 6;
         if (batR.contains(x, y)) return 7;
+        if (deskR.contains(x, y)) return 8;
+        if (recR.contains(x, y)) return 9;
+        if (eyeR.contains(x, y)) return 10;
+        if (phoneR.contains(x, y)) return 13;
+        if (vpnR.contains(x, y)) return 11;
+        if (btR.contains(x, y)) return 12;
         if (startR.inset(-4).contains(x, y)) return 4;
         return -1;
     }
@@ -616,6 +703,11 @@ public:
         int h = itemAt(e.x, e.y), tr = trayAt(e.x, e.y);
         if (e.type == MOUSE_LEAVE) { h = -1; tr = -1; }
         if (h != hover || tr != hoverTray) { hover = h; hoverTray = tr; invalidate(); kickLiquid(); }
+        if (e.type == MOUSE_WHEEL && tr == 8) {
+            wm::setWorkspace(iclamp(wm::workspace() + (e.wheel < 0 ? 1 : -1), 0, wm::workspaceCount() - 1));
+            invalidate();
+            return;
+        }
         if (e.type == MOUSE_WHEEL && tr == 2) {
             changeVolume(e.wheel > 0 ? VOLUME_STEP : -VOLUME_STEP);
             invalidate();
@@ -645,6 +737,11 @@ public:
             if (tr == 4) startMenuToggle();
             else if (tr == 6) telegramTrayClick();
             else if (tr == 7) quickBattery();
+            else if (tr == 8) overviewToggle();
+            else if (tr == 9) recStop();
+            else if (tr == 10 || tr == 13) launch("connect");
+            else if (tr == 11) launch("vpn");
+            else if (tr == 12) quickBluetooth();
             else if (tr == 3) keyboard::toggleLayout();
             else if (tr == 2) quickVolume();
             else if (tr == 5) quickNetwork();
@@ -666,6 +763,24 @@ public:
                 showMenu(this, sp.x, look().pos == 0 ? sp.y - 110 : sp.y, tm, 3, [](int id) {
                     if (id == 1) launch("telegram");
                     else if (id == 2) telegramQuit();
+                });
+            } else if (tr == 11) {
+                static const MenuItem vm[] = {
+                    { "Открыть VPN", "globe-lock", nullptr, 1, false, false },
+                    { "Выключить VPN", "x", nullptr, 2, false, false },
+                };
+                showMenu(this, sp.x, look().pos == 0 ? sp.y - 80 : sp.y, vm, 2, [](int id) {
+                    if (id == 1) launch("vpn");
+                    else if (id == 2) vpn::setEnabled(false);
+                });
+            } else if (tr == 8) {
+                static const MenuItem dm[] = {
+                    { "Обзор рабочих столов", "layout-grid", "Win+W", 1, false, false },
+                    { "Скрыть значок", "eye-off", nullptr, 2, false, false },
+                };
+                showMenu(this, sp.x, look().pos == 0 ? sp.y - 80 : sp.y, dm, 2, [](int id) {
+                    if (id == 1) overviewToggle();
+                    else if (id == 2) setCfgInt("bar.desks", 0);
                 });
             } else if (tr == 1 || tr == 2 || tr == 3 || tr == 5) trayMenu(tr, sp);
             else if (h >= 0) context(h, sp.x, sp.y);
@@ -742,6 +857,7 @@ public:
     }
 
     void onTimer() override {
+        if (desksOn != wantDesks()) { layout(); fitPill(); invalidate(); }
         if (liquid()) {
             bool more = stepLiquid();
             invalidate();
@@ -751,13 +867,20 @@ public:
         rtc::DateTime d = rtc::local();
         if (d.minute != lastMinute || (look().seconds && !vert())) invalidate();
         if (keyboard::consumeLayoutChange()) invalidate();
+        if (eyeR.empty() == (connect::watching(true) || connect::watching(false))) { layout(); fitPill(); invalidate(); }
+        if (!eyeR.empty()) invalidate();
+        if (const u8 b = connect::busy() & PHONE_BITS; b != phoneSeen) { phoneSeen = b; layout(); fitPill(); invalidate(); }
+        if (vpnR.empty() == vpn::enabled()) { layout(); fitPill(); invalidate(); }
+        if (net::bt::service::usable() != btOn) { btOn = !btOn; layout(); fitPill(); invalidate(); }
+        if (net::bt::service::version() != btVer) { btVer = net::bt::service::version(); invalidate(); }
+        if (vpn::version() != vpnVer) { vpnVer = vpn::version(); invalidate(); }
         if (net::version() != netVer) { netVer = net::version(); invalidate(); }
     }
 
     static const char* netIcon(bool& dim) {
         dim = false;
         net::Netif* p = net::primary();
-        auto icon = [](const net::Netif* n) { return n->kind == 1 ? "smartphone" : n->kind == 2 ? "wifi" : "ethernet-port"; };
+        auto icon = [](const net::Netif* n) { return n->kind == 1 || n->kind == net::NIF_BT ? "smartphone" : n->kind == 2 ? "wifi" : "ethernet-port"; };
         if (p && p->kind != 2) return icon(p);
 
         if (net::wifi::state() == net::wifi::ST_CONNECTED) {
@@ -1024,6 +1147,10 @@ bool taskbarIconOf(Window* w, Rect& out) {
 
 Window* taskbarWindow() { int slot = pointerSlot(); return slot ? g_bars[slot] : g_tb; }
 
+void taskbarRepaint() {
+    if (g_tb) g_tb->invalidate();
+    for (Taskbar* bar : g_bars) if (bar) bar->invalidate();
+}
 void taskbarChanged() {
     if (g_tb) g_tb->rebuild();
     for (Taskbar* bar : g_bars) if (bar) bar->rebuild();

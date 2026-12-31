@@ -3,6 +3,7 @@
 #include "internal.hpp"
 #include "tcp_ranges.hpp"
 #include "vpn_route.hpp"
+#include "tls.hpp"
 #include "../lib/klog.hpp"
 #include "../lib/string.h"
 #include "../mem/pmm.hpp"
@@ -77,6 +78,7 @@ constexpr int MAX_LISTEN = 16;
 constexpr int ACCEPT_QUEUE = 32;
 struct Listener {
     bool used = false;
+    bool guest = false;              // программа Linux: из сети только с разрешения
     u32 ip = 0;                      // 0 - любой адрес
     u16 port = 0;
     int backlog = 0;
@@ -91,7 +93,8 @@ int pendingFor(int lid) {
     for (const Tcb& t : g_tcb) if (t.used && t.listener == lid) ++n;
     return n;
 }
-u16 g_nextPort = 49200;
+u16 g_nextPort = 0;
+volatile bool g_guestLan = false;
 
 // Мест под соединения нет: раз в 5 секунд в журнал, кто их занимает.
 void logFull() {
@@ -310,18 +313,20 @@ void parseSynOpts(Tcb& t, const u8* opt, int len, bool& ws, int& shift) {
 }
 
 void* allocPages(u32 bytes);
-u32 newIss() { u64 tsc; asm volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(tsc) :: "rdx"); return (u32)(tsc ^ (tsc >> 29)); }
+// Номер не должен угадываться: иначе в чужое соединение вставляют данные вслепую.
+u32 newIss() { u32 v; tls::randomBytes(&v, sizeof(v)); return v; }
 
 // Входящий SYN на слушающий порт: завести соединение в SYN_RCVD и ответить SYN+ACK.
 void passiveOpen(const Netif* from, u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, int hl) {
     int lid = -1;
     for (int i = 0; i < MAX_LISTEN; ++i)
         if (g_lis[i].used && g_lis[i].port == dport && (!g_lis[i].ip || g_lis[i].ip == dst)) { lid = i; break; }
+    if (lid >= 0 && g_lis[lid].guest && !g_guestLan && !from->loop) lid = -1;      // как будто порт закрыт
     if (lid < 0) { sendRst(dst, src, dport, sport, 0, seq + 1, true); return; }
     Listener& l = g_lis[lid];
     if (pendingFor(lid) >= l.backlog) return;          // очередь полна: SYN молча теряется, клиент повторит
     int idx = -1;
-    for (int i = (from->name[0] == 'l' && from->name[1] == 'o' && !from->name[2]) ? MAX_OWN - 1 : MAX_SOCK - 1; i >= 0; --i) if (!g_tcb[i].used) { idx = i; break; }
+    for (int i = from->loop ? MAX_OWN - 1 : MAX_SOCK - 1; i >= 0; --i) if (!g_tcb[i].used) { idx = i; break; }
     if (idx < 0) { logFull(); return; }
     Tcb& t = g_tcb[idx];
     t = Tcb{};
@@ -427,7 +432,6 @@ void ackUpdate(Tcb& t, u32 ack, u32 win, u32 seq, bool bare) {
 }
 
 void tcpInput(Netif* nif, u32 src, u32 dst, const u8* s, int len) {
-    (void)nif;
     if (len < 20) return;
     u8 ph[12];
     wr32(ph, src); wr32(ph + 4, dst); ph[8] = 0; ph[9] = PROTO_TCP; wr16(ph + 10, (u16)len);
@@ -628,8 +632,16 @@ int connectStart(u32 ip, u16 port, u32 origIp, u16 origPort) {
     if (!t.sbuf || !t.rbuf) { freeTcb(t); g_lock.unlock(); setError("нет памяти"); return -1; }
     t.lip = nif->ip; t.rip = ip; t.rport = port;
     t.origIp = origIp; t.origPort = origPort;
-    t.lport = g_nextPort++;
-    if (g_nextPort > 65000) g_nextPort = 49200;
+    // Порт каждый раз случайный; занятый тем же адресом пропускаем.
+    for (int tries = 0; tries < 64; ++tries) {
+        u16 r;
+        tls::randomBytes(&r, sizeof(r));
+        g_nextPort = (u16)(49200 + r % 15800);
+        bool busy = false;
+        for (const Tcb& o : g_tcb) if (&o != &t && o.used && o.lport == g_nextPort) busy = true;
+        if (!busy) break;
+    }
+    t.lport = g_nextPort;
     t.iss = newIss();
     t.sndUna = t.iss; t.sndNxt = t.sndMax = t.iss + 1;
     t.mss = (u16)(nif->mtu - 40);
@@ -649,13 +661,16 @@ bool tcpPortInUse(u16 port) {
     return false;
 }
 
-int tcpListen(u32 ip, u16 port, int backlog) {
+void setGuestLan(bool on) { g_guestLan = on; }
+bool guestLan() { return g_guestLan; }
+
+int tcpListen(u32 ip, u16 port, int backlog, bool guest) {
     Guard g(g_lock);
     for (const Listener& l : g_lis) if (l.used && l.port == port && (!l.ip || !ip || l.ip == ip)) return -1;
     for (int i = 0; i < MAX_LISTEN; ++i) {
         if (g_lis[i].used) continue;
         g_lis[i] = Listener{};
-        g_lis[i].used = true; g_lis[i].ip = ip; g_lis[i].port = port;
+        g_lis[i].used = true; g_lis[i].guest = guest; g_lis[i].ip = ip; g_lis[i].port = port;
         g_lis[i].backlog = backlog < 1 ? 1 : backlog > ACCEPT_QUEUE ? ACCEPT_QUEUE : backlog;
         return i;
     }

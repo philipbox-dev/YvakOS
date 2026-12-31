@@ -1,6 +1,7 @@
 // ЫвакОС - видео MP4 (см. mp4.hpp). Чужие: third_party/minimp4, third_party/openh264.
 #include "mp4.hpp"
 #include "opusenc.hpp"
+#include "speed_voice.hpp"
 #include "../audio/audio.hpp"
 #include "../lib/new.hpp"
 #include "../lib/klog.hpp"
@@ -72,6 +73,7 @@ int readCb(int64_t off, void* buf, size_t size, void* token) {
 
 inline u8 clamp8(int v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
+}
 void yuvToBgra(u8* const* pl, const int* stride, int w, int h, Surface& out) {
     const u8* y = pl[0];
     const u8* u = pl[1];
@@ -90,6 +92,7 @@ void yuvToBgra(u8* const* pl, const int* stride, int w, int h, Surface& out) {
         }
     }
 }
+namespace {
 
 class Movie : public Player {
 public:
@@ -115,6 +118,8 @@ public:
     bool paused() const override { return paused_; }
     void pause(bool p) override { if (paused_ != p) { paused_ = p; last_ = 0; if (sound_) voice_.pause(p); } }
     bool seekMs(u64 ms) override;
+    // В кольце до трёх секунд звука на прежней скорости, поэтому дорожку ставим заново.
+    void setSpeed(int pct) override { if (pct == speed_) return; speed_ = pct; voice_.speed(pct); seekSound(); }
     bool pump(u64 nowMs) override;
     const Surface& frame() const override { return surf_; }
 
@@ -125,6 +130,7 @@ private:
     void openSound();
     void pumpSound();
     void resetSound();
+    void seekSound();
     unsigned keyBefore(unsigned n);
     bool isKeySample(unsigned i);
     u64 sampleMs(unsigned n);
@@ -150,7 +156,9 @@ private:
     bool firstSound_ = true;
     int preskip_ = 0;
     bool sound_ = false;
-    audio::Voice voice_;
+    SpeedVoice voice_;
+    int speed_ = 100;
+    u64 part_ = 0;                // остаток миллисекунд от умножения на скорость
     unsigned atrack_ = 0, anext_ = 0, ascale_ = 1000;
     int ach_ = 2;
     u8* abuf_ = nullptr;
@@ -346,7 +354,7 @@ void Movie::pumpSound() {
     i16 out[(2048 + 64) * 2];
     for (int guard = 0; guard < 8; ++guard) {
         if (anext_ >= at.sample_count) return;
-        if (voice_.space() < (u32)rs_.outFor(2048)) return;
+        if (!voice_.room(rs_.outFor(2048))) return;
         unsigned bytes = 0, ts = 0, dur = 0;
         MP4D_file_offset_t off = MP4D_frame_offset(&mp4_, atrack_, anext_, &bytes, &ts, &dur);
         if (!bytes) { ++anext_; continue; }
@@ -376,7 +384,7 @@ void Movie::pumpSound() {
                 lin[i * 2 + 1] = r;
             }
             if (firstSound_) { klog::f("mp4: звук пошёл, отсчётов %d\n", n); firstSound_ = false; }
-            voice_.write(lin, (u32)n);
+            voice_.write(lin, n);
             continue;
         }
 
@@ -397,9 +405,9 @@ void Movie::pumpSound() {
             lin[i * 2 + 1] = r;
         }
         if (firstSound_) { klog::f("mp4: звук пошёл, отсчётов %d\n", n); firstSound_ = false; }
-        if (rs_.passthrough()) { voice_.write(lin, (u32)n); continue; }
+        if (rs_.passthrough()) { voice_.write(lin, n); continue; }
         int got = rs_.process(lin, n, out, 2048 + 64);
-        if (got > 0) voice_.write(out, (u32)got);
+        if (got > 0) voice_.write(out, got);
     }
 }
 
@@ -471,6 +479,20 @@ void Movie::feedParams() {
     }
 }
 
+// Звук с того места, где стоит картинка.
+void Movie::seekSound() {
+    if (!aac_ && !opus_) return;
+    resetSound();
+    MP4D_track_t& at = mp4_.track[atrack_];
+    anext_ = 0;
+    for (unsigned i = 0; i < at.sample_count; ++i) {
+        unsigned b = 0, t = 0, d = 0;
+        MP4D_frame_offset(&mp4_, atrack_, i, &b, &t, &d);
+        if ((u64)t * 1000 / ascale_ > clock_) break;
+        anext_ = i;
+    }
+}
+
 bool Movie::seekMs(u64 ms) {
     MP4D_track_t& tr = mp4_.track[vtrack_];
     if (!tr.sample_count) return false;
@@ -498,17 +520,7 @@ bool Movie::seekMs(u64 ms) {
     for (int more = 0; !drawn && more < REORDER_MAX && lo + 1 < tr.sample_count; ++more) drawn = decodeSample(++lo);
     next_ = lo + 1;
     clock_ = sampleMs(lo);
-    if (aac_ || opus_) {
-        resetSound();
-        MP4D_track_t& at = mp4_.track[atrack_];
-        anext_ = 0;
-        for (unsigned i = 0; i < at.sample_count; ++i) {
-            unsigned b = 0, t = 0, d = 0;
-            MP4D_frame_offset(&mp4_, atrack_, i, &b, &t, &d);
-            if ((u64)t * 1000 / ascale_ > clock_) break;
-            anext_ = i;
-        }
-    }
+    seekSound();
     ended_ = false;
     last_ = 0;
     fresh_ = true;
@@ -522,7 +534,9 @@ bool Movie::pump(u64 nowMs) {
     u64 dt = nowMs - last_;
     last_ = nowMs;
     if (dt > 250) dt = 250;
-    clock_ += dt;
+    part_ += dt * (u64)speed_;
+    clock_ += part_ / 100;
+    part_ %= 100;
     fresh_ = false;
     pumpSound();
     if (!markMs_) markMs_ = nowMs;

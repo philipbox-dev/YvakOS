@@ -370,7 +370,10 @@ bool MessageView::findSaved(Bubble& b) {
 
 void MessageView::playSaved(Bubble& b) {
     fs::Node* f = fs::resolve(b.savedPath, nullptr);
-    if (f && fs::load(f) && player::play(f)) { tgPlayerStart(b.m->id); dirty_ = true; return; }
+    if (f && fs::load(f)) {
+        tgPlayerHold();
+        if (player::play(f)) { tgPlayerStart(b.m->id); dirty_ = true; return; }
+    }
     notify("Ывакграм", "Этот звук не получается проиграть.", "app-telegram", N_WARN);
 }
 

@@ -1449,7 +1449,8 @@ static int mp4e_flush_index(MP4E_mux_t *mux)
                             // AudioSampleEntry() assume MP4E_HANDLER_TYPE_SOUN
                             if (tr->info.track_media_kind == e_audio)
                             {
-                                ATOM(BOX_mp4a);
+                                /* ЫвакОС: у Opus своя запись вместо mp4a с esds */
+                                ATOM(tr->info.object_type_indication == MP4_OBJECT_TYPE_AUDIO_OPUS ? BOX_Opus : BOX_mp4a);
                             } else
                             {
                                 ATOM(BOX_mp4s);
@@ -1469,6 +1470,16 @@ static int mp4e_flush_index(MP4E_mux_t *mux)
                                 WRITE_4((tr->info.time_scale << 16));  // samplerate == = {timescale of media}<<16;
                             }
 
+                            if (tr->info.track_media_kind == e_audio && tr->info.object_type_indication == MP4_OBJECT_TYPE_AUDIO_OPUS)
+                            {   /* ЫвакОС: заголовок Opus (11 байт dOps) кладёт MP4E_set_dsi */
+                                ATOM(BOX_dOps);
+                                for (i = 0; i < tr->vsps.bytes - 2; i++)
+                                {
+                                    WRITE_1(tr->vsps.data[2 + i]);
+                                }
+                                END_ATOM;
+                                END_ATOM;
+                            } else {
                                 ATOM_FULL(BOX_esds, 0);
                                 if (tr->vsps.bytes > 0)
                                 {
@@ -1509,6 +1520,7 @@ static int mp4e_flush_index(MP4E_mux_t *mux)
                                 }
                                 END_ATOM;
                             END_ATOM;
+                            }
                         }
                         else if (tr->info.track_media_kind == e_audio_pcm)
                         {

@@ -2,15 +2,20 @@
 // клавиатуры и мыши (HID boot). Контроллеры прячутся за HcOps (usb2_hc.hpp).
 #include "usb2.hpp"
 #include "usb2_hc.hpp"
+#include "hidinput_kernel.hpp"
 #include "keyboard.hpp"
 #include "mouse.hpp"
+#include "pci.hpp"
+#include "btusb.hpp"
+#include "../net/bt/ath3k.hpp"
+#include "../net/bt/service.hpp"
 #include "../lib/string.h"
 #include "../lib/klog.hpp"
 
 namespace yvak::usb2 {
 namespace {
 
-constexpr int MAX_HC = 12, MAX_DEV = 16, MAX_HID = MAX_INTR;
+constexpr int MAX_HC = 12, MAX_DEV = 24, MAX_HID = MAX_INTR - 2;
 constexpr int PORTS = 16;
 constexpr int KIND_KBD = 1, KIND_MOUSE = 2;
 
@@ -20,14 +25,21 @@ bool g_inited = false;
 u8 g_nextAddr[MAX_HC];
 bool g_seen[MAX_HC][PORTS];        // порт уже обходили хоть раз
 
+constexpr int HIDS = 3;            // интерфейсов ввода у одного устройства
 struct Dev {
     bool used = false;
     int hc = 0, port = 0;
+    int parent = -1;               // за каким хабом (номер в g_dev), -1 - прямо в порту
+    int hub = 0;                   // сам хаб: сколько портов
+    u32 seen = 0;                  // порты хаба, которые уже обходили
+    bool multiTt = false;
+    u8 depth = 0, ttAddr = 0, ttPort = 0;
+    char path[24] = {};            // "0 порт 1.3"
     u8 speed = 0;
     u16 vid = 0, pid = 0;
     Pipe ep0;
     int disk = -1;
-    int hid[2] = {-1, -1};
+    int hid[HIDS] = {-1, -1, -1};
     char line[200] = {};
 };
 Dev g_dev[MAX_DEV];
@@ -47,6 +59,10 @@ struct Hid {
     bool used = false;
     int dev = -1, kind = 0;
     u16 len = 8;
+    u8 ep = 0;
+    hidinput::Map in;
+    bool byMap = false;
+    u8 prev[8] = {}, media[keyboard::USB_MEDIA] = {};
 };
 Hid g_hid[MAX_HID];
 
@@ -80,9 +96,7 @@ void note(Dev& d, const char* what) {
     d.line[0] = 0;
     scat(d.line, sizeof(d.line), g_hc[d.hc].ops->kind);
     scat(d.line, sizeof(d.line), " ");
-    snum(d.line, sizeof(d.line), (u64)d.hc);
-    scat(d.line, sizeof(d.line), " порт ");
-    snum(d.line, sizeof(d.line), (u64)d.port + 1);
+    scat(d.line, sizeof(d.line), d.path);
     scat(d.line, sizeof(d.line), ", ");
     scat(d.line, sizeof(d.line), speedName(d.speed));
     scat(d.line, sizeof(d.line), " Мбит/с");
@@ -97,13 +111,28 @@ void note(Dev& d, const char* what) {
 
 // --- запросы ---
 
+void clearTt(const Dev& d, const Pipe& p, bool control);
+void detach(Dev& d);
+void attach(int hci, int port, int speed, int parent);
+void pollHid();
+volatile bool g_threadRuns = false;
+
+Pipe pipeOf(const Dev& d, u8 ep, bool in, u16 mps) {
+    Pipe p;
+    p.addr = d.ep0.addr; p.ep = ep; p.speed = d.speed; p.in = in; p.mps = mps;
+    p.ttAddr = d.ttAddr; p.ttPort = d.ttPort;
+    return p;
+}
+
 int ctrlNL(Dev& d, u8 rt, u8 req, u16 val, u16 idx, u16 len, void* data) {
     Hc& h = g_hc[d.hc];
     Setup s{rt, req, val, idx, len};
-    return h.ops->control(h.ctx, d.ep0, s, data);
+    const int r = h.ops->control(h.ctx, d.ep0, s, data);
+    if (r == X_ERR || r == X_TIMEOUT) clearTt(d, d.ep0, true);
+    return r;
 }
 int ctrl(Dev& d, u8 rt, u8 req, u16 val, u16 idx, u16 len, void* data) {
-    Guard g(g_hc[d.hc].lock);
+    MutexGuard g(g_hc[d.hc].lock);
     return ctrlNL(d, rt, req, val, idx, len, data);
 }
 
@@ -128,6 +157,8 @@ u8 newAddr(int hc) {
 
 void resetRecovery(Disk& k) {
     Dev& d = g_dev[k.dev];
+    clearTt(d, k.in, false);
+    clearTt(d, k.out, false);
     ctrlNL(d, 0x21, 0xFF, 0, k.iface, 0, nullptr);
     clearHalt(d, k.in);
     clearHalt(d, k.out);
@@ -166,7 +197,7 @@ int bot(Disk& k, const u8* cb, int cbLen, bool in, void* data, u32 len) {
 }
 
 int scsi(Disk& k, const u8* cb, int cbLen, bool in, void* data, u32 len) {
-    Guard g(g_hc[g_dev[k.dev].hc].lock);
+    MutexGuard g(g_hc[g_dev[k.dev].hc].lock);
     return bot(k, cb, cbLen, in, data, len);
 }
 
@@ -239,7 +270,7 @@ bool rw(int i, u32 lba, void* buf, u32 count, bool write) {
 
 // --- опознание ---
 
-struct IfaceInfo { u8 num, cls, sub, proto; u8 epIn, epOut, epInt; u16 mpsIn, mpsOut, mpsInt; };
+struct IfaceInfo { u8 num, cls, sub, proto; u8 epIn, epOut, epInt; u16 mpsIn, mpsOut, mpsInt; u16 repLen; };
 
 int parseConfig(const u8* c, int total, IfaceInfo* out, int max) {
     int n = 0, cur = -1;
@@ -248,7 +279,9 @@ int parseConfig(const u8* c, int total, IfaceInfo* out, int max) {
         if (len < 2 || off + len > total) break;
         if (type == 4 && len >= 9 && n < max) {
             cur = n++;
-            out[cur] = IfaceInfo{c[off + 2], c[off + 5], c[off + 6], c[off + 7], 0, 0, 0, 0, 0, 0};
+            out[cur] = IfaceInfo{c[off + 2], c[off + 5], c[off + 6], c[off + 7], 0, 0, 0, 0, 0, 0, 0};
+        } else if (type == 0x21 && len >= 9 && cur >= 0) {
+            out[cur].repLen = (u16)(c[off + 7] | (c[off + 8] << 8));
         } else if (type == 5 && len >= 7 && cur >= 0) {
             u8 a = c[off + 2], attr = c[off + 3] & 3;
             u16 mps = (u16)((c[off + 4] | (c[off + 5] << 8)) & 0x7FF);
@@ -270,8 +303,8 @@ void startDisk(Dev& d, const IfaceInfo& f) {
     k = Disk{};
     k.dev = (int)(&d - g_dev);
     k.iface = f.num;
-    k.in = Pipe{d.ep0.addr, f.epIn, d.speed, 0, true, f.mpsIn, -1};
-    k.out = Pipe{d.ep0.addr, f.epOut, d.speed, 0, false, f.mpsOut, -1};
+    k.in = pipeOf(d, f.epIn, true, f.mpsIn);
+    k.out = pipeOf(d, f.epOut, false, f.mpsOut);
     d.disk = slot;
     if (!mscStart(k)) { note(d, "накопитель не отвечает"); k.dev = -1; d.disk = -1; return; }
     k.gen = ++g_gen;
@@ -286,28 +319,63 @@ void startHid(Dev& d, const IfaceInfo& f, int which) {
     int slot = -1;
     for (int i = 0; i < MAX_HID; ++i) if (!g_hid[i].used) { slot = i; break; }
     if (slot < 0) return;
-    // Протокол загрузки: отчёт клавиатуры 8 байт, мыши - кнопки, x, y и колесо.
-    ctrl(d, 0x21, 0x0B, 0, f.num, 0, nullptr);
+    // Описание отчётов нужно тем, кто шлёт в одном интерфейсе разное: беспроводным приёмникам.
+    // Остальным хватает протокола загрузки: клавиатура 8 байт, мышь - кнопки, x, y и колесо.
+    static u8 desc[2048];
+    hidinput::Map in;
+    if (f.repLen && f.repLen <= sizeof(desc) && ctrl(d, 0x81, 6, 0x2200, f.num, f.repLen, desc) == f.repLen) hidinput::parse(desc, f.repLen, in);
+    bool boot = f.sub == 1 && (f.proto == 1 || f.proto == 2);
+    bool byMap = boot ? (in.ids || in.needsReports()) && (f.proto == 1 ? in.keys : in.mouse.mouseLayout) : in.keys || in.media || in.mouse.mouseLayout;
+    if (!boot && !byMap) return;                         // служебный канал
+    if (f.sub == 1) ctrl(d, 0x21, 0x0B, byMap ? 1 : 0, f.num, 0, nullptr);
     ctrl(d, 0x21, 0x0A, 0, f.num, 0, nullptr);
     Hid& h = g_hid[slot];
     h.dev = (int)(&d - g_dev);
-    h.kind = f.proto == 1 ? KIND_KBD : KIND_MOUSE;
+    h.kind = (boot ? f.proto == 1 : !in.mouse.mouseLayout) ? KIND_KBD : KIND_MOUSE;
+    h.in = in; h.byMap = byMap;
     h.len = f.mpsInt ? f.mpsInt : 8;
-    Pipe p{d.ep0.addr, f.epInt, d.speed, 0, true, h.len, -1};
+    h.ep = f.epInt;
+    Pipe p = pipeOf(d, f.epInt, true, h.len);
     Hc& hc = g_hc[d.hc];
-    if (!hc.ops->intrOpen(hc.ctx, slot, p, h.len)) { note(d, "клавиатура или мышь на 480 Мбит/с: такие пока не поддерживаются"); d.hid[which] = -2; return; }
+    if (!hc.ops->intrOpen(hc.ctx, slot, p, h.len)) { note(d, "клавиатура или мышь: точка опроса не открылась"); d.hid[which] = -2; return; }
     h.used = true;
     d.hid[which] = slot;
 }
 
-void attach(int hci, int port, int speed) {
+#include "usb2_bt.inc"
+
+// Ожидание посреди опознания: клавиатура, мышь и Bluetooth в это время не стоят.
+void rest(u32 ms) {
+    const u64 end = nowMs() + ms;
+    do {
+        if (g_threadRuns) { pollHid(); if (btRunning()) { btReceive(g_dev[g_radio.dev], BT_EVT); btReceive(g_dev[g_radio.dev], BT_IN); } }
+        sleepMs(1);
+    } while (nowMs() < end);
+}
+
+#include "usb2_hub.inc"
+
+// Где стоит: номер контроллера, порт и дальше порты хабов через точку.
+void placeDev(Dev& d, int parent) {
+    if (parent < 0) { snum(d.path, sizeof(d.path), (u64)d.hc); scat(d.path, sizeof(d.path), " порт "); }
+    else { memcpy(d.path, g_dev[parent].path, sizeof(d.path)); scat(d.path, sizeof(d.path), "."); }
+    snum(d.path, sizeof(d.path), (u64)d.port + 1);
+    if (parent < 0) return;
+    const Dev& h = g_dev[parent];
+    d.parent = parent; d.depth = (u8)(h.depth + 1);
+    if (h.speed == SPEED_HIGH) { if (d.speed != SPEED_HIGH) { d.ttAddr = h.ep0.addr; d.ttPort = (u8)(d.port + 1); } }
+    else { d.ttAddr = h.ttAddr; d.ttPort = h.ttPort; }
+}
+
+void attach(int hci, int port, int speed, int parent) {
     int di = -1;
     for (int i = 0; i < MAX_DEV; ++i) if (!g_dev[i].used) { di = i; break; }
     if (di < 0) return;
     Dev& d = g_dev[di];
     d = Dev{};
     d.used = true; d.hc = hci; d.port = port; d.speed = (u8)speed;
-    d.ep0 = Pipe{0, 0, (u8)speed, 0, false, (u16)(speed == SPEED_LOW ? 8 : 64), -1};
+    placeDev(d, parent);
+    d.ep0 = pipeOf(d, 0, false, (u16)(speed == SPEED_LOW ? 8 : 64));
     Hc& h = g_hc[hci];
 
     u8 desc[18] = {};
@@ -333,38 +401,49 @@ void attach(int hci, int port, int speed) {
     int nif = parseConfig(cfg, total, ifs, 8);
     if (ctrl(d, 0x00, 9, cfg[5], 0, 0, nullptr) < 0) { note(d, "конфигурация не включилась"); return; }
 
+    if (desc[4] == 9 || (nif && ifs[0].cls == 9)) {
+        d.multiTt = desc[6] == 2;
+        if (d.multiTt) ctrl(d, 0x01, 11, 1, ifs[0].num, 0, nullptr);   // у каждого порта свой переводчик
+        if (d.depth >= MAX_DEPTH) note(d, "хаб, но цепочка хабов слишком длинная"); else startHub(d);
+        return;
+    }
+    if (btusb::Desc bt; btusb::parse(cfg, total, d.vid, desc + 4, bt)) { startBt(d, bt, (u16)(desc[12] | desc[13] << 8)); return; }
+
     int hids = 0;
     for (int i = 0; i < nif; ++i) {
         const IfaceInfo& f = ifs[i];
         if (f.cls == 8 && f.sub == 6 && f.proto == 0x50 && f.epIn && f.epOut && d.disk < 0) { startDisk(d, f); return; }
-        if (f.cls == 3 && f.sub == 1 && (f.proto == 1 || f.proto == 2) && f.epInt && hids < 2) startHid(d, f, hids++);
+        if (f.cls == 3 && f.epInt && hids < HIDS) { startHid(d, f, hids); if (d.hid[hids] != -1) ++hids; }
     }
-    if (d.hid[0] == -2 || d.hid[1] == -2) return;    // причина уже в сводке
-    if (d.hid[0] >= 0 || d.hid[1] >= 0) {
-        bool kbd = (d.hid[0] >= 0 && g_hid[d.hid[0]].kind == KIND_KBD) || (d.hid[1] >= 0 && g_hid[d.hid[1]].kind == KIND_KBD);
-        bool mouse = (d.hid[0] >= 0 && g_hid[d.hid[0]].kind == KIND_MOUSE) || (d.hid[1] >= 0 && g_hid[d.hid[1]].kind == KIND_MOUSE);
+    for (int s : d.hid) if (s == -2) return;             // причина уже в сводке
+    if (hids) {
+        bool kbd = false, mouse = false;
+        for (int s : d.hid) if (s >= 0) (g_hid[s].kind == KIND_KBD ? kbd : mouse) = true;
         note(d, kbd && mouse ? "клавиатура и мышь" : kbd ? "клавиатура" : "мышь");
         return;
     }
     char t[64] = "класс ";
     shex(t, sizeof(t), nif ? ifs[0].cls : desc[4], 2);
-    scat(t, sizeof(t), nif && ifs[0].cls == 9 ? ": хаб, хабы пока не поддерживаются" : ": такое не поддерживается");
+    scat(t, sizeof(t), ": такое не поддерживается");
     note(d, t);
 }
 
 void detach(Dev& d) {
     Hc& h = g_hc[d.hc];
-    bool hadKeyboard = false, hadMouse = false;
+    if (d.hub) { d.hub = 0; detachBehind((int)(&d - g_dev), -1); }
+    stopBt(d);
+    bool hadMouse = false;
     for (int s : d.hid) if (s >= 0 && g_hid[s].used) {
-        hadKeyboard |= g_hid[s].kind == KIND_KBD;
+        const u8 none[keyboard::USB_MEDIA] = {};
+        keyboard::usbReset(g_hid[s].prev);
+        keyboard::usbMedia(none, g_hid[s].media);
         hadMouse |= g_hid[s].kind == KIND_MOUSE;
     }
-    if (hadKeyboard) keyboard::usbReset();
     if (hadMouse) mouse::resetUsbState();
     if (d.disk >= 0) {
         Disk& k = g_disk[d.disk];
         k.present = false;
-        Guard g(h.lock);
+        MutexGuard g(h.lock);
         h.ops->pipeClose(h.ctx, k.in);
         h.ops->pipeClose(h.ctx, k.out);
         k.dev = -1;
@@ -372,7 +451,7 @@ void detach(Dev& d) {
     }
     for (int s : d.hid) if (s >= 0) { h.ops->intrClose(h.ctx, s); g_hid[s] = Hid{}; }
     {
-        Guard g(h.lock);
+        MutexGuard g(h.lock);
         h.ops->pipeClose(h.ctx, d.ep0);
     }
     klog::f("usb2: отключено: %s\n", d.line);
@@ -389,7 +468,7 @@ void reclaimFor(int uhci, int port) {
     for (int i = 0; i < g_nhc; ++i) {
         Hc& e = g_hc[i];
         if (!e.high || e.bus != u.bus || e.slot != u.slot || !e.ops->reclaim || e.perCompanion <= 0) continue;
-        Guard g(e.lock);
+        MutexGuard g(e.lock);
         e.ops->reclaim(e.ctx, order * e.perCompanion + port);
     }
 }
@@ -401,18 +480,18 @@ void scanHc(int hci) {
     for (int p = 0; p < np && p < PORTS; ++p) {
         int st;
         {
-            Guard g(h.lock);
+            MutexGuard g(h.lock);
             st = h.ops->portStatus(h.ctx, p);
         }
         bool first = !g_seen[hci][p];
         g_seen[hci][p] = true;
         if (!(st & 2) && !(first && (st & 1))) continue;
-        for (auto& d : g_dev) if (d.used && d.hc == hci && d.port == p) detach(d);
+        for (auto& d : g_dev) if (d.used && d.parent < 0 && d.hc == hci && d.port == p) detach(d);
         if (!(st & 1)) { if (!h.high && !first) reclaimFor(hci, p); continue; }
-        sleepMs(100);                 // дребезг контактов при втыкании
+        rest(100);                    // дребезг контактов при втыкании
         int sp;
         {
-            Guard g(h.lock);
+            MutexGuard g(h.lock);
             sp = h.ops->portReset(h.ctx, p);
         }
         if (sp == PORT_HANDED_OFF) {
@@ -421,13 +500,14 @@ void scanHc(int hci) {
             continue;
         }
         if (sp < 0) { klog::f("usb2: %s %d порт %d: сброс не прошёл\n", h.ops->kind, hci, p + 1); continue; }
-        attach(hci, p, sp);
+        attach(hci, p, sp, -1);
     }
 }
 
-void scanAll() {
+void scanAll(bool hubs = true) {
     for (int i = 0; i < g_nhc; ++i) if (g_hc[i].high) scanHc(i);
     for (int i = 0; i < g_nhc; ++i) if (!g_hc[i].high) scanHc(i);
+    if (hubs) scanHubs();
 }
 
 int diskCount() { int n = 0; for (auto& k : g_disk) n += k.present; return n; }
@@ -437,11 +517,21 @@ void pollHid() {
         Hid& h = g_hid[s];
         if (!h.used) continue;
         Hc& hc = g_hc[g_dev[h.dev].hc];
-        u8 r[64] = {};
+        static u8 r[INTR_BYTES];
+        memset(r, 0, 16);
         int n = hc.ops->intrPoll(hc.ctx, s, r);
+        if (n == X_STALL) {
+            Dev& d = g_dev[h.dev];
+            { MutexGuard g(hc.lock); hc.ops->intrClose(hc.ctx, s); }
+            ctrl(d, 0x02, 1, 0, (u16)(0x80 | h.ep), 0, nullptr);
+            Pipe p = pipeOf(d, h.ep, true, h.len);
+            MutexGuard g(hc.lock);
+            hc.ops->intrOpen(hc.ctx, s, p, h.len);
+        }
         if (n <= 0) continue;
-        if (h.kind == KIND_KBD) {
-            keyboard::usbReport(r);
+        if (h.byMap) hidinput::deliver(h.in, r, n, h.prev, h.media);
+        else if (h.kind == KIND_KBD) {
+            keyboard::usbReport(r, h.prev);
         } else if (n >= 3) {
             i32 dz = n >= 4 ? (i32)(i8)r[3] : 0;
             mouse::injectRel((i8)r[1], (i8)r[2], dz, r[0] & 1, r[0] & 2, r[0] & 4);
@@ -461,6 +551,9 @@ void init() {
     for (int i = 0; i < g_nhc; ++i) if (g_hc[i].high) scanHc(i);
     sleepMs(100);                     // компаньон должен увидеть отданные порты
     for (int i = 0; i < g_nhc; ++i) if (!g_hc[i].high) scanHc(i);
+    // Где есть xHCI, наружные порты у него, а за хабами EHCI остаётся мелочь: она подождёт потока.
+    pci::Device x;
+    if (!pci::findAll(0x0C, 0x03, 0x30, &x, 1)) scanHubs();
     klog::f("usb2: устройств опознано %d, накопителей %d\n",
             [] { int n = 0; for (auto& d : g_dev) n += d.used; return n; }(), diskCount());
 }
@@ -480,18 +573,20 @@ bool rescanFor(u64 ms) {
 int controllers() { return g_nhc; }
 int devices() { int n = 0; for (auto& d : g_dev) n += d.used; return n; }
 
-volatile bool g_threadRuns = false;
-
 // То же, что xhci::pumpInput: опрос клавиатур и мышей до запуска потока.
 void pumpInput() { if (!g_threadRuns && g_nhc) pollHid(); }
 
 [[noreturn]] void thread() {
     g_threadRuns = true;
-    u64 lastScan = 0;
+    constexpr u64 SCAN_MS = 300;
+    constexpr u64 HUB_PORT_MS = 50;
+    u64 lastScan = 0, lastPort = 0;
     for (;;) {
         pollHid();
-        if (nowMs() - lastScan >= 300) { scanAll(); lastScan = nowMs(); }
-        sched::nap(4);
+        serviceBt();
+        if (nowMs() - lastScan >= SCAN_MS) { scanAll(false); lastScan = nowMs(); }
+        if (nowMs() - lastPort >= HUB_PORT_MS) { scanNextPort(); lastPort = nowMs(); }
+        sched::nap(btRunning() ? 1 : 4);
     }
 }
 
@@ -512,7 +607,7 @@ int summary(char* buf, int cap) {
     scat(buf, cap, "\n");
     int n = 0;
     for (auto& d : g_dev) if (d.used) { scat(buf, cap, "  "); scat(buf, cap, d.line); scat(buf, cap, "\n"); ++n; }
-    if (!n) scat(buf, cap, "  устройств нет (хабы пока не поддерживаются)\n");
+    if (!n) scat(buf, cap, "  устройств нет\n");
     return (int)strlen(buf);
 }
 

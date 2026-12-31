@@ -1,4 +1,4 @@
-// ЫвакОС - драйвер клавиатуры PS/2 (scancode set 1) + USB HID, раскладки US + RU.
+// ЫвакОС - драйвер клавиатуры PS/2 (scancode set 1) + USB HID, раскладки (layouts.hpp).
 
 #pragma once
 #include "../types.h"
@@ -42,10 +42,26 @@ yvak::u8 mods();
 enum Led : yvak::u8 { LED_NUM = 1, LED_CAPS = 2, LED_SCROLL = 4 };
 yvak::u8 leds();
 
-enum class Layout { US, RU };
-Layout layout();
-void setLayout(Layout l);
+namespace layouts { struct Layout; }
+// Включённые раскладки по порядку: переключение идёт по кругу, при входе берётся первая.
+constexpr int MAX_LAYOUTS = 8;
+int layoutCount();
+int layoutAt(int i);                    // номер в layouts::get
+int layoutIndex();                      // какая из включённых сейчас
+const layouts::Layout& layout();
+void setLayouts(const int* list, int n);
+void selectLayout(int i);
 void toggleLayout();
+
+enum SwitchBy : yvak::u8 { SW_ALT_SHIFT, SW_CTRL_SHIFT, SW_BOTH, SW_CAPS, SW_RIGHT_CTRL, SW_HOTKEY };
+enum CapsRole : yvak::u8 { CAPS_LOCK, CAPS_CTRL, CAPS_ESC, CAPS_BACKSPACE, CAPS_NONE };
+enum RightAlt : yvak::u8 { RALT_AUTO, RALT_THIRD, RALT_ALT };
+struct Options {
+    yvak::u8 switchBy = SW_ALT_SHIFT, caps = CAPS_LOCK, rightAlt = RALT_AUTO;
+    bool numLock = true;
+    yvak::u32 delayMs = 450, periodMs = 33;   // period 0 - зажатая клавиша не повторяется
+};
+void setOptions(const Options& o);
 bool consumeLayoutChange();
 
 // Для каждого USB-интерфейса хранится свой предыдущий отчёт. Иначе два HID
@@ -53,6 +69,9 @@ bool consumeLayoutChange();
 // модификатор в состоянии "зажат".
 void usbReport(const yvak::u8* report, yvak::u8* previous = nullptr);
 void usbReset(yvak::u8* previous = nullptr);
+// Кнопки мультимедиа (коды E0 набора 1, 0 - пусто). previous - что было нажато в прошлый раз.
+constexpr int USB_MEDIA = 4;
+void usbMedia(const yvak::u8* codes, yvak::u8* previous);
 // Экранная клавиатура: скан-код набора 1, как от PS/2.
 void injectScancode(yvak::u8 code, bool release, bool extended);
 yvak::u32 labelFor(yvak::u8 code, bool shifted);   // символ клавиши в текущей раскладке

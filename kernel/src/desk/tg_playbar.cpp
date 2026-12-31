@@ -40,8 +40,14 @@ int zoneAt(Rect r, int x, int y) {
     return Z_TITLE;
 }
 
+void step(int dir);
+bool ours() { return player::stepper() == step; }
+
 void playFile(fs::Node* f) {
-    if (f && fs::load(f) && player::play(f)) { repaintTelegram(); return; }
+    if (f && fs::load(f)) {
+        if (!ours()) player::hold();
+        if (player::play(f)) { player::setStep(step); player::setSpeed(SPEEDS[g_speedIdx]); repaintTelegram(); return; }
+    }
     notify("Ывакграм", "Этот звук не получается проиграть.", "app-telegram", N_WARN);
 }
 
@@ -72,7 +78,7 @@ int nextIndex(int dir) {
 void finishBar() {
     g_cur = -1;
     g_token = 0;
-    player::stop();
+    if (ours() && !player::resume()) player::stop();
     repaintTelegram();
 }
 
@@ -122,6 +128,8 @@ void paintVolume(Painter& p, Rect r, Color c) {
 }
 }
 
+void tgPlayerHold() { if (!ours()) player::hold(); }
+
 void tgPlayerStart(int msgId) {
     if (!g_tracks) g_tracks = (TgTrack*)allocBytes(sizeof(TgTrack) * MAX_TRACKS);
     if (!g_tracks) return;
@@ -129,6 +137,7 @@ void tgPlayerStart(int msgId) {
     g_cur = -1;
     g_token = 0;
     for (int i = 0; i < g_n; ++i) if (g_tracks[i].id == msgId) g_cur = i;
+    player::setStep(step);
     player::setSpeed(SPEEDS[g_speedIdx]);
 }
 
@@ -139,7 +148,6 @@ void tgPlayerStartList(const TgTrack* list, int n, int cur) {
     int from = imax(0, imin(cur - MAX_TRACKS / 2, n - MAX_TRACKS));
     g_n = imin(n - from, MAX_TRACKS);
     for (int i = 0; i < g_n; ++i) g_tracks[i] = list[from + i];
-    player::setSpeed(SPEEDS[g_speedIdx]);
     go(cur - from);
 }
 
@@ -167,7 +175,9 @@ bool tgPlayerFile(u64 token, u8* data, u32 size, bool ok) {
 }
 
 void tgPlayerTick() {
-    if (g_cur < 0) return;
+    if (g_cur < 0 || g_token) return;
+    // Играет уже не наше: музыку включили в Audias, полоса больше не нужна.
+    if (!ours()) { g_cur = -1; repaintTelegram(); return; }
     if (!player::takeFinished()) return;
     if (g_repeat == R_ONE) { go(g_cur); return; }
     int i = nextIndex(1);

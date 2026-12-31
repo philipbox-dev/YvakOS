@@ -65,7 +65,7 @@ void onAudio(void* plm, void* samples, void* user) {
     if (m->rs_.passthrough()) { m->voice_.write(in, ASAMP); return; }
     i16 out[(ASAMP * 2 + 16) * 2];
     int n = m->rs_.process(in, ASAMP, out, ASAMP * 2 + 16);
-    if (n > 0) m->voice_.write(out, (u32)n);
+    if (n > 0) m->voice_.write(out, n);
 }
 
 Movie::~Movie() {
@@ -141,8 +141,8 @@ bool Movie::pump(u64 nowMs) {
     if (dt > 250) dt = 250;
     fresh_ = false;
     // Звук впереди картинки: пока в кольце есть запас, кадры не торопим.
-    if (sound_ && voice_.space() < (u32)rs_.outFor(ASAMP)) return false;
-    plm_decode(plm, (double)dt / 1000.0);
+    if (sound_ && !voice_.room(rs_.outFor(ASAMP))) return false;
+    plm_decode(plm, (double)dt * speed_ / 100000.0);
     if (plm_has_ended(plm)) ended_ = true;
     return fresh_;
 }

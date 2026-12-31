@@ -1286,7 +1286,7 @@ int g_scriptDepth = 0;
 void xExit() {
     int code = g_lastStatus;
     if (g_argc > 1 && !parseNum(g_argv[1], code)) { errMsg("exit", "нужно число", g_argv[1]); code = 2; }
-    if (g_scriptDepth > 0) g_exitReq = true;
+    if (g_scriptDepth > 0 || g_remote) g_exitReq = true;
     else pr("exit: закрыть терминал можно крестиком; в скрипте exit завершает скрипт\n");
     g_status = code;
 }

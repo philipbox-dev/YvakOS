@@ -267,6 +267,44 @@ int duckGain() { return g_duck; }
 namespace { dsp::Processor g_dsp; }
 void setDsp(const dsp::Params& p, const dsp::Biquad* coef) { g_dsp.set(p, coef); }
 
+namespace {
+struct Tap { i16* ring = nullptr; u32 cap = 0, pos = 0, have = 0; };
+Tap g_taps[MAX_TAPS];
+
+void feedTap(const i16* out, u32 n) {
+    for (Tap& t : g_taps) {
+        if (!t.ring) continue;
+        for (u32 k = 0; k < n; ++k) {
+            u32 w = (t.pos + t.have) % t.cap;
+            t.ring[w * 2] = out[k * 2]; t.ring[w * 2 + 1] = out[k * 2 + 1];
+            if (t.have < t.cap) ++t.have;
+            else t.pos = (t.pos + 1) % t.cap;
+        }
+    }
+}
+}
+
+bool tapOpen(i16* ring, u32 frames, int tap) {
+    Guard g;
+    if (g_taps[tap].ring || !ring || !frames) return false;
+    g_taps[tap] = Tap{ ring, frames, 0, 0 };
+    return true;
+}
+u32 tapReady(int tap) { Guard g; return g_taps[tap].have; }
+u32 tapRead(i16* out, u32 max, int tap) {
+    Guard g;
+    Tap& t = g_taps[tap];
+    u32 n = max < t.have ? max : t.have;
+    for (u32 k = 0; k < n; ++k) {
+        u32 r = (t.pos + k) % t.cap;
+        out[k * 2] = t.ring[r * 2]; out[k * 2 + 1] = t.ring[r * 2 + 1];
+    }
+    if (n) t.pos = (t.pos + n) % t.cap;
+    t.have -= n;
+    return n;
+}
+void tapClose(int tap) { Guard g; g_taps[tap] = Tap{}; }
+
 void render(i16* out, u32 frames) {
     Guard g;
     while (frames) {
@@ -280,6 +318,7 @@ void render(i16* out, u32 frames) {
         for (Stream& s : g_s) if (s.used) addStream(s, acc, pre, n);
         g_dsp.process(acc, n);
         finish(acc, out, n);
+        feedTap(out, n);
         for (u32 k = 0; k < n; ++k) {
             i32 v = pre[k];
             g_scope[g_scopePos] = (i16)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);

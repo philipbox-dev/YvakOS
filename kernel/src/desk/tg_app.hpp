@@ -99,6 +99,7 @@ void tgOpenVideo(fs::Node* f, int msgId);
 // Верхняя полоса проигрывателя (tg_playbar.cpp).
 constexpr int TG_PLAYER_H = 46;
 void tgPlayerStart(int msgId);
+void tgPlayerHold();                 // перед player::play: музыку вернём, когда звук из чата доиграет
 // Свой список, не из открытого чата: профиль, общие медиа. Трек cur сразу играет.
 void tgPlayerStartList(const TgTrack* list, int n, int cur);
 bool tgPlayerVisible();

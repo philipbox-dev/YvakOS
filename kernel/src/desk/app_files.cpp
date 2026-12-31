@@ -1,10 +1,16 @@
 // ЫвакОС - Файлы: проводник.
+#include "safe.hpp"
+#include "backups.hpp"
+#include "versions.hpp"
 #include "../ui/locale.hpp"
 #include "applist.hpp"
+#include "network.hpp"
 #include "../audio/audio.hpp"
 #include "pkg_fs.hpp"
 #include "archive.hpp"
 #include "fileutil.hpp"
+#include "fileundo.hpp"
+#include "quicklook.hpp"
 #include "../apps/shell.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../ui/dialogs.hpp"
@@ -142,6 +148,8 @@ public:
         crumbs->onEdit = [self]() { self->startEdit(); };
         crumbs->onContext = [self](fs::Node* d, int x, int y) { self->crumbMenu(d, x, y); };
         path->onEnter = [self]() {
+            const char* v = self->path->value();
+            if ((v[0] == '\\' && v[1] == '\\') || !strncmp(v, "smb://", 6)) { launchNetwork(v); self->endEdit(); return; }
             fs::Node* d = fs::resolve(self->path->value(), nullptr);
             if (d && d->isDir) { self->endEdit(); self->go(d); }
             else if (d) openFile(d);
@@ -166,7 +174,7 @@ public:
         bTrashEmpty = add(new Button("Очистить корзину", BTN_DANGER, "trash-2"));
         bTrashEmpty->onClick = [self]() { self->emptyTrash(); };
         bEject = add(new Button("Извлечь", BTN_SECONDARY, "usb"));
-        bEject->onClick = [self]() { self->ejectMount(mount::find(self->dir)); };
+        bEject->onClick = [self]() { if (safeOf(self->dir) >= 0) self->closeSafe(self->dir); else self->ejectMount(mount::find(self->dir)); };
 
         places = add(new NavList());
         places->itemH = 38;
@@ -174,7 +182,8 @@ public:
         places->onSelect = [self](int i) {
             int k = self->navToPlace(i);
             if (k < 0) return;
-            if (!self->placeNodes[k]) self->showPc();
+            if (self->placeMount[k] == PLACE_NET) { launchNetwork(""); self->places->selected = -1; self->places->invalidate(); }
+            else if (!self->placeNodes[k]) self->showPc();
             else if (keyboard::mods() & keyboard::M_CTRL) self->newTab(self->placeNodes[k]);
             else self->go(self->placeNodes[k]);
         };
@@ -243,6 +252,7 @@ public:
         { "Картинки", "image", "Картинки" }, { "Музыка", "music", "Музыка" },
         { "Весь диск", "hard-drive", "/" }, { "Корзина", "trash-2", "trash" },
     };
+    static constexpr int PLACE_NET = -2;      // не место, а окно подключения к сетевой папке
     static constexpr int NBASE = sizeof(BASE) / sizeof(BASE[0]);
     int basePlace[24];   // номер в BASE для каждого места, -1 у устройств
 
@@ -274,7 +284,8 @@ public:
             { nullptr, nullptr, nullptr, 0, false, false },
             { "Копировать путь", "link", nullptr, 5, false, false },
             { "Свойства", "info", nullptr, 6, false, false },
-            { removable ? "Извлечь" : nullptr, "usb", nullptr, 7, false, false },
+            { !removable ? nullptr : mount::at(placeMount[k])->remote ? "Отключить" : "Извлечь", "usb", nullptr, 7, false, false },
+            { safeOf(nd) >= 0 ? "Закрыть сейф" : nullptr, "lock-keyhole", nullptr, 10, false, false },
             { b > 0 ? "Скрыть из списка" : nullptr, "eye-off", nullptr, 8, false, false },
             { cfgInt("files.hidden", 0) ? "Показать все места" : nullptr, "eye", nullptr, 9, false, false },
         };
@@ -293,6 +304,7 @@ public:
                 case 5: copyPathOf(nd); break;
                 case 6: showProperties(self, nd); break;
                 case 7: self->ejectMount(mnt); break;
+                case 10: self->closeSafe(nd); break;
                 case 8: setCfgInt("files.hidden", cfgInt("files.hidden", 0) | (1 << b)); self->rebuildDevices(); break;
                 case 9: setCfgInt("files.hidden", 0); self->rebuildDevices(); break;
             }
@@ -332,7 +344,7 @@ public:
             const mount::Mounted* m = mount::at(i);
             h = (h ^ (u32)(m ? (u64)m->root : 0)) * 16777619u;
         }
-        return h;
+        return (h ^ safeSig()) * 16777619u;
     }
 
     void rebuildDevices() {
@@ -343,23 +355,35 @@ public:
         addPlace("Этот компьютер", "monitor", nullptr, -1, true);
         for (int i = 0; i < mount::count(); ++i) {
             const mount::Mounted* m = mount::at(i);
-            if (m) addPlace(m->name, m->removable ? "usb" : "hard-drive", m->root, i);
+            if (m) addPlace(m->name, m->remote ? "network" : m->removable ? "usb" : "hard-drive", m->root, i);
         }
+        for (int i = 0; i < safeCount(); ++i) if (fs::Node* s = safeRoot(i)) addPlace(s->name, "lock-keyhole", s);
+        addPlace("Сетевые папки", "network", nullptr, PLACE_NET, true);
         mountSig = currentMountSig();
         places->selected = sel < places->n ? sel : -1;
         places->invalidate();
     }
 
+    void closeSafe(fs::Node* n) {
+        int i = safeOf(n);
+        char p[256];
+        for (fs::Node* d = n; d && safeOf(d) == i; d = d->parent) n = d;
+        fs::pathOf(n, p, sizeof(p));
+        if (i < 0) return;
+        if (safeOf(dir) == i) go(homeDir());
+        safeStart(SAFE_CLOSE, p, nullptr);       // не вышло - поток скажет уведомлением
+    }
     void ejectMount(int mi) {
         const mount::Mounted* m = mount::at(mi);
         if (!m) return;
         char msg[160]; scopy(msg, "\"", 160); int l = (int)strlen(msg); scopy(msg + l, m->name, 160 - l);
-        l = (int)strlen(msg); scopy(msg + l, "\" можно вынимать.", 160 - l);
+        const bool remote = m->remote;
+        l = (int)strlen(msg); scopy(msg + l, remote ? "\" больше не подключена." : "\" можно вынимать.", 160 - l);
         bool here = mount::find(dir) == mi;
         mount::eject(mi);
         if (here) go(homeDir());
         rebuildDevices();
-        notify("Устройство извлечено", msg, "app-usb", N_OK);
+        notify(remote ? "Папка отключена" : "Устройство извлечено", msg, remote ? "app-files" : "app-usb", N_OK);
         if (pc) showPc();
     }
 
@@ -509,6 +533,15 @@ public:
         if (!d || fs::gone(d)) d = homeDir();
         go(d, false);
     }
+    bool sessionItem(int i, char* out, int cap) override {
+        if (i >= tabs.n) return false;
+        fs::Node* d = i == tabs.cur ? dir : (fs::Node*)tabs.tab[i].dir;
+        if (d && !fs::gone(d)) fs::pathOf(d, out, cap);
+        return true;
+    }
+    int sessionCurrent() override { return tabs.cur; }
+    void sessionOpen(const char* item) override { if (fs::Node* d = fs::lookup(item, nullptr)) newTab(d); }
+    void sessionSelect(int i) override { switchTab(i); }
     void newTab(fs::Node* d) {
         if (!d || !d->isDir) return;
         stash();
@@ -544,8 +577,13 @@ public:
         if (d == homeDir()) return "house";
         if (d == fs::root()) return "hard-drive";
         if (d == trashDir()) return "trash-2";
+        for (int i = 0; i < safeCount(); ++i) if (safeRoot(i) == d) return "lock-keyhole";
         for (int k = 0; k < nplaces; ++k)
-            if (placeNodes[k] == d) return k < nbase ? BASE[basePlace[k]].icon : placeMount[k] >= 0 && mount::at(placeMount[k]) && mount::at(placeMount[k])->removable ? "usb" : "hard-drive";
+            if (placeNodes[k] == d) {
+                if (k < nbase) return BASE[basePlace[k]].icon;
+                const mount::Mounted* m = mount::at(placeMount[k]);
+                return m && m->remote ? "network" : m && m->removable ? "usb" : "hard-drive";
+            }
         return "folder";
     }
     void tabLabel(int i, char* out, int cap) {
@@ -673,6 +711,31 @@ public:
         if (k) clipFiles(set, k, cut);
         invalidate();
     }
+    void renameMarked() {
+        static fs::Node* set[FileMarks::MAX];
+        int k = gather(set);
+        for (int i = 0; i < k; ++i) {
+            if (fs::readOnly(set[i])) { roMessage(); return; }
+            if (!fs::canChange(set[i], fs::UID_USER)) { permMessage(); return; }
+        }
+        Files* self = this;
+        if (k) renameMany(this, set, k, [self]() { self->marks.clear(); self->refresh(); });
+    }
+    void shareMarked() {
+        static fs::Node* set[FileMarks::MAX];
+        static char paths[16 * 1024];
+        int k = gather(set), n = 0;
+        for (int i = 0; i < k; ++i) {
+            if (set[i]->isDir || n > (int)sizeof(paths) - 520) continue;
+            fs::pathOf(set[i], paths + n, 512);
+            n += (int)strlen(paths + n);
+            paths[n++] = '\n';
+        }
+        paths[n] = 0;
+        launch("share", paths);
+    }
+    // Поиск внутри файлов и карта места для открытой папки.
+    void toolHere(const char* app) { char p[512]; fs::pathOf(dir, p, sizeof(p)); launch(app, p); }
     static void countText(char* out, int cap, int v) {
         char t[12]; int q = 0, k = 0;
         do { t[q++] = (char)('0' + v % 10); v /= 10; } while (v);
@@ -687,15 +750,20 @@ public:
         bool forever = false;
         for (int i = 0; i < k; ++i) {
             if (fs::readOnly(set[i])) { roMessage(); return; }
-            if (!fs::canChange(set[i], fs::UID_USER) || (set[i]->flags & (fs::NF_VOLATILE | fs::NF_SYSTEM))) { permMessage(); return; }
-            if ((set[i]->flags & fs::NF_EXTERNAL) || fs::isAncestor(trashDir(), set[i])) forever = true;
+            if (!fs::canChange(set[i], fs::UID_USER) || systemFile(set[i])) { permMessage(); return; }
+            if (!trashReaches(set[i]) || fs::isAncestor(trashDir(), set[i])) forever = true;
         }
         char num[16]; countText(num, sizeof num, k);
         if (!forever) {
-            for (int i = 0; i < k; ++i) { thumbForget(set[i]); moveToTrash(set[i]); }
+            int bad = 0;
+            {
+                UndoGroup g("Удаление");
+                for (int i = 0; i < k; ++i) { thumbForget(set[i]); if (!moveToTrash(set[i])) ++bad; }
+            }
+            if (bad) notify("В Корзину ушло не всё", "Часть файлов диск не отдал, они на месте.", "shield-alert", N_WARN);
             char msg[64]; scopy(msg, ui::locale::english ? "Items: " : "Объектов: ", 64);
             int l = (int)strlen(msg); scopy(msg + l, num, 64 - l);
-            notify("В корзине", msg, "trash-2", N_INFO);
+            if (bad < k) trashedNote(msg);
             marks.clear();
             refresh();
             return;
@@ -782,6 +850,11 @@ public:
         bNewDir->visible = bNewFile->visible = !ro;
         bEject->visible = false;
         if (ext) { const mount::Mounted* m = mount::at(mount::find(dir)); bEject->visible = m && m->removable; }
+        bool safe = !pc && safeOf(dir) >= 0;
+        if (safe) bEject->visible = true;
+        const mount::Mounted* here = mount::at(mount::find(dir));
+        bEject->setText(safe ? "Закрыть" : here && here->remote ? "Отключить" : "Извлечь");
+        scopy(bEject->icon, safe ? "lock-keyhole" : here && here->remote ? "network" : "usb", sizeof(bEject->icon));
         int top = c.y + bannerH();
         // "Извлечь" живёт в плашке флешки справа: на панели она налезала на "Папку".
         bEject->r = Rect(c.right() - 12 - 4 - 126, c.y + 8 + 3, 126, 32);
@@ -819,6 +892,7 @@ public:
         places->selected = -1;
         for (int i = 0; i < nplaces; ++i) if (placeNodes[i] == d) places->selected = placeToNav(i);
         places->invalidate();
+        fs::relist(d);                       // сетевую папку меняют и другие
         refresh();
         list->reset();
         gridScroll = 0;
@@ -903,6 +977,7 @@ public:
         fs::uniqueName(dir, html ? "Новая страница" : "Новый файл", html ? ".html" : nullptr, nm, sizeof(nm));
         static const char PAGE[] = "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n<title>Страница</title>\n</head>\n<body>\n\n</body>\n</html>\n";
         fs::Node* c = fs::createFile(dir, nm);
+        undoCreated("Создание", c);
         if (c && html) fs::write(c, PAGE, sizeof(PAGE) - 1, false);
         refresh();
         for (int k = 0; k < n; ++k) if (items[k] == c) { list->select(k); rename(c); }
@@ -921,6 +996,7 @@ public:
             char nm[64]; fs::uniqueName(self->dir, "Ссылка", ".ярлык", nm, sizeof(nm));
             fs::Node* c = fs::createFile(self->dir, nm);
             if (c) fs::write(c, body, (u64)strlen(body), false);
+            undoCreated("Создание", c);
             self->refresh();
             for (int k = 0; k < self->n; ++k) if (self->items[k] == c) { self->list->select(k); self->rename(c); }
         }, "Создать");
@@ -929,6 +1005,20 @@ public:
         if (!f || !fs::canCreateIn(dir, fs::UID_USER)) { permMessage(); return; }
         Files* self = this;
         if (transfer(this, f, dir, false, [self]() { self->refresh(); })) refresh();
+    }
+    // Пробел: показать файл, не открывая программу. Стрелки в просмотре листают папку.
+    void preview(fs::Node* f) {
+        Files* self = this;
+        quickLook(this, f, [self](int d) -> fs::Node* {
+            int to = self->list->selected + d;
+            if (to < 0 || to >= self->n) return nullptr;
+            self->list->select(to);
+            return self->items[to];
+        });
+    }
+    void undoKey(bool again) {
+        if (again) redoFiles(); else undoFiles();
+        if (fs::gone(dir)) go(homeDir()); else refresh();
     }
     void copyPath(fs::Node* f) { copyPathOf(f ? f : dir); }
 
@@ -942,6 +1032,7 @@ public:
             if (!fs::validName(name)) { messageBox(self, "Нельзя", "Имя не должно быть пустым или содержать \"/\".", "ОК", DLG_WARN, nullptr); return; }
             if (fs::find(self->dir, name)) { messageBox(self, "Уже есть", "Такое имя здесь уже есть.", "ОК", DLG_WARN, nullptr); return; }
             fs::Node* c = folder ? fs::mkdir(self->dir, name) : fs::createFile(self->dir, name);
+            undoCreated("Создание", c);
             self->refresh();
             for (int k = 0; k < self->n; ++k) if (self->items[k] == c) self->list->select(k);
         }, "Создать");
@@ -966,6 +1057,10 @@ public:
         messageBox(this, "Только чтение", "Этот раздел только для чтения: загрузочный EFI или диск с необычным размером сектора. Файлы можно открыть и скопировать.", "ОК", DLG_INFO, nullptr);
     }
 
+    // На подключённом диске "временный" значит лишь то, что в образ дома файл не пишется.
+    static bool systemFile(fs::Node* f) {
+        return (f->flags & fs::NF_SYSTEM) || ((f->flags & fs::NF_VOLATILE) && !(f->flags & fs::NF_EXTERNAL));
+    }
     void remove(fs::Node* f) {
         if (!f) return;
         thumbForget(f);
@@ -973,9 +1068,9 @@ public:
         if (!fs::canChange(f, fs::UID_USER)) { permMessage(); return; }
         Files* self = this;
         bool inTrash = fs::isAncestor(trashDir(), f);
-        if (f->flags & fs::NF_EXTERNAL) {
+        if (!trashReaches(f)) {
             char msg[200]; scopy(msg, "Удалить \"", 200); int l = (int)strlen(msg); scopy(msg + l, f->name, 200 - l); l = (int)strlen(msg);
-            scopy(msg + l, "\"? На флешке нет корзины, удалится сразу.", 200 - l);
+            scopy(msg + l, safeOf(f) >= 0 ? "\"? Из сейфа удаляется сразу, мимо корзины." : "\"? На флешке нет корзины, удалится сразу.", 200 - l);
             messageBox(this, "Удалить с диска", msg, "Удалить|Отмена", DLG_WARN, [self, f](int r) {
                 if (r != 0) return;
                 if (!fs::remove(f)) notify("Не удалилось", "Диск не дал удалить файл.", "shield-alert", N_WARN);
@@ -983,7 +1078,7 @@ public:
             });
             return;
         }
-        if (f->flags & (fs::NF_VOLATILE | fs::NF_SYSTEM)) {
+        if (systemFile(f)) {
             messageBox(this, "Системный файл", "Этот файл нужен системе. Всё равно удалить?", "Удалить|Отмена", DLG_WARN, [self, f](int r) {
                 if (r == 0) { fs::remove(f); self->refresh(); }
             });
@@ -994,8 +1089,10 @@ public:
             messageBox(this, "Удалить навсегда", msg, "Удалить|Отмена", DLG_QUESTION, [self, f](int r) { if (r == 0) { fs::remove(f); self->refresh(); } });
             return;
         }
-        moveToTrash(f);
-        notify("В корзине", f->name, "trash-2", N_INFO);
+        char name[256];
+        scopy(name, f->name, sizeof(name));           // в Корзине имя может стать другим
+        if (moveToTrash(f)) trashedNote(name);
+        else notify("Не удалилось", "Эту папку убрать нельзя, или диск не дал её перенести.", "shield-alert", N_WARN);
         refresh();
     }
 
@@ -1020,11 +1117,11 @@ public:
     }
 
     void restoreFromTrash(fs::Node* f) {
-        fs::Node* h = homeDir();
-        char nm[64]; fs::uniqueName(h, f->name, nullptr, nm, sizeof(nm));
-        fs::move(f, h);
-        fs::rename(f, nm);
-        notify("Восстановлено", "Файл вернулся в домашнюю папку.", "rotate-ccw", N_OK);
+        fs::Node* now = restoreTrashed(f);
+        if (!now) { notify("Не восстановилось", "Диск не дал перенести файл.", "shield-alert", N_WARN); return; }
+        char where[256];
+        fs::pathOf(now->parent, where, sizeof(where));
+        notify("Восстановлено", where, "rotate-ccw", N_OK);
         refresh();
     }
 
@@ -1036,6 +1133,9 @@ public:
         bool inTrash = dir == trashDir();
         bool ro = f ? !fs::canChange(f, fs::UID_USER) : !fs::canCreateIn(dir, fs::UID_USER);
         if (f) {
+            char full[1024];
+            fs::pathOf(f, full, sizeof(full));
+            bool prior = versions::covers(full);
             MenuItem mi[] = {
                 { "Открыть", "folder-open", "Enter", 1, false, false },
                 { "Открыть в Редакторе", "notebook-pen", nullptr, 2, f->isDir, false },
@@ -1049,6 +1149,10 @@ public:
                 { "Копировать путь", "link", "Ctrl+Alt+C", 17, false, false },
                 { "Дублировать", "copy-plus", "Ctrl+D", 18, !fs::canCreateIn(dir, fs::UID_USER), false },
                 { !f->isDir && isArchiveName(f->name) ? "Распаковать" : nullptr, "archive", nullptr, 21, false, false },
+                { isAudio(f) && !inTrash ? "Упаковать в ЫвакЛейер..." : nullptr, "layers", nullptr, 27, false, false },
+                { f->isDir || inTrash ? nullptr : "На телефон", "smartphone", nullptr, 24, false, false },
+                { f->isDir && !inTrash && safeOf(f) < 0 ? "Закрыть паролем..." : nullptr, "lock-keyhole", nullptr, 25, ro, false },
+                { !f->isDir && !inTrash && prior ? "Прежние версии..." : nullptr, "history", nullptr, 26, false, false },
                 { "Сжать в zip", "archive", nullptr, 20, !fs::canCreateIn(dir, fs::UID_USER), false },
                 { "Вставить", "clipboard-paste", "Ctrl+V", 5, !clipNode() || !fs::canCreateIn(dir, fs::UID_USER), false },
                 { nullptr, nullptr, nullptr, 0, false, false },
@@ -1058,22 +1162,27 @@ public:
                 { "Свойства", "info", nullptr, 8, false, false },
             };
 
-            MenuItem out[24]; int k = 0;
+            MenuItem out[32]; int k = 0;
             int many = marks.has(i) ? marks.count(n) : 1;
             if (many > 1) {
                 MenuItem group[] = {
                     { "Вырезать", "scissors", "Ctrl+X", 3, ro, false },
                     { "Копировать", "copy", "Ctrl+C", 4, false, false },
+                    { "Переименовать", "pencil", "F2", 6, ro, false },
                     { inTrash ? "Удалить навсегда" : "В корзину", "trash-2", "Del", 7, ro, false },
+                    { "На телефон", "smartphone", nullptr, 24, inTrash, false },
                 };
-                showMenu(this, x, y, group, 3, [self](int id) {
-                    if (id == 7) self->removeMarked(); else self->clipMarked(id == 3);
+                showMenu(this, x, y, group, 5, [self](int id) {
+                    if (id == 24) self->shareMarked();
+                    else if (id == 6) self->renameMarked();
+                    else if (id == 7) self->removeMarked(); else self->clipMarked(id == 3);
                 });
                 return;
             }
             bool app = f->isDir && js::isAppPath(f->name);
             bool share = app || hasExt(f->name, ".ytheme") || (!f->isDir && hasExt(f->name, ".js"));
             for (auto& m : mi) {
+                if (!m.text && m.id) continue;
                 if (m.id == 10 && !inTrash) continue;
                 if ((m.id == 15 || m.id == 16 || m.id == 19) && !f->isDir) continue;
                 if (m.id == 8 && share) out[k++] = { "Собрать пакет", "archive", nullptr, 14, false, false };
@@ -1113,7 +1222,11 @@ public:
                     case 18: self->duplicate(it); break;
                     case 16: { char p[256]; fs::pathOf(it, p, sizeof(p)); launchFiles(p); break; }
                     case 19: { char p[256]; fs::pathOf(it, p, sizeof(p)); terminalAt(p); break; }
+                    case 25: { char p[512]; fs::pathOf(it, p, sizeof(p)); launchSafe(p); break; }
+                    case 26: { char p[1024]; fs::pathOf(it, p, sizeof(p)); versions::launchVersions(p); break; }
                     case 21: unpackHere(it); self->refresh(); break;
+                    case 24: { char p[512]; fs::pathOf(it, p, sizeof(p)); launch("share", p); break; }
+                    case 27: { char p[1024]; fs::pathOf(it, p, sizeof(p)); launch("ylayer", p); break; }
                     case 20: {
                         char nm[128], err[96];
                         if (compressToZip(it, nm, sizeof(nm), err, sizeof(err))) notify("Сжато", nm, "archive", N_OK);
@@ -1129,10 +1242,16 @@ public:
                 { "Новый текстовый файл", "file-plus", nullptr, 2, ro, false },
                 { "Пустой файл", "file", nullptr, 6, ro, false },
                 { "HTML-файл", "file-code", nullptr, 7, ro, false },
+                { "Сейф с паролем...", "lock-keyhole", nullptr, 17, ro || safeOf(dir) >= 0, false },
                 { "Ссылка…", "link", nullptr, 10, ro, false },
                 { "Вставить", "clipboard-paste", "Ctrl+V", 3, !clipNode() || ro, false },
                 { nullptr, nullptr, nullptr, 0, false, false },
+                { "Отменить", "undo-2", "Ctrl+Z", 13, !undoFilesName(), false },
+                { "Повторить", nullptr, "Ctrl+Y", 14, !redoFilesName(), false },
+                { nullptr, nullptr, nullptr, 0, false, false },
                 { "Открыть терминал здесь", "terminal", nullptr, 4, false, false },
+                { "Искать внутри файлов", "search", "Ctrl+Shift+F", 15, false, false },
+                { "Что занимает место", "hard-drive", nullptr, 16, false, false },
                 { "Обновить", "refresh-cw", "F5", 5, false, false },
                 { nullptr, nullptr, nullptr, 0, false, false },
                 { "Новая вкладка", "square-plus", "Ctrl+T", 8, false, false },
@@ -1145,13 +1264,17 @@ public:
                 else if (id == 2) self->newItem(false);
                 else if (id == 3) self->paste();
                 else if (id == 4) { char p[256]; fs::pathOf(self->dir, p, sizeof(p)); terminalAt(p); }
-                else if (id == 5) self->refresh();
+                else if (id == 5) { fs::relist(self->dir); self->refresh(); }
+                else if (id == 15) self->toolHere("find");
+                else if (id == 16) self->toolHere("diskmap");
+                else if (id == 17) { char p[512]; scopy(p, "новый:", sizeof(p)); int l = (int)strlen(p); fs::pathOf(self->dir, p + l, sizeof(p) - (u64)l); launchSafe(p); }
                 else if (id == 6) self->newBlank(false);
                 else if (id == 7) self->newBlank(true);
                 else if (id == 8) self->newTab(self->dir);
                 else if (id == 9) self->copyPath(nullptr);
                 else if (id == 10) self->newLink();
                 else if (id == 11) self->toggleInfo();
+                else if (id == 13 || id == 14) self->undoKey(id == 14);
                 else if (id == 12) { self->marks.all(self->n); self->invalidate(); }
             });
         }
@@ -1169,22 +1292,25 @@ public:
         if (e.key == K_F11) { toggleInfo(); return true; }
         if (alt && e.key == K_LEFT) { back(); return true; }
         if (alt && e.key == K_RIGHT) { forward(); return true; }
-        if (e.key == K_F2 && f) { rename(f); return true; }
+        if (e.key == K_F2 && f) { if (marks.count(n) > 1) renameMarked(); else rename(f); return true; }
         if (e.key == K_DELETE && f) { removeMarked(); return true; }
         if (split && e.key == K_TAB) { sideActive = true; setFocus(sList); invalidate(); return true; }
         if (split && (e.key == K_F5 || e.key == K_F6)) { if (f) transferAcross(f, sDir, e.key == K_F6); return true; }
         if (e.key == K_F3) { toggleSplit(); return true; }
-        if (e.key == K_F5) { refresh(); return true; }
+        if (e.key == K_F5) { fs::relist(dir); refresh(); return true; }
         if (ctrl && !alt && e.key == 'c' && f) { clipMarked(false); return true; }
         if (ctrl && e.key == 'x' && f) { clipMarked(true); return true; }
         if (ctrl && e.key == 'v') { paste(); return true; }
         if (ctrl && e.key == 'n') { newItem(true); return true; }
+        if (ctrl && (e.key == 'z' || e.key == 'y')) { undoKey(e.key == 'y' || (e.mods & M_SHIFT)); return true; }
         if (ctrl && e.key == 'd' && f) { duplicate(f); return true; }
         if (ctrl && alt && e.key == 'c') { copyPath(f); return true; }
         if (alt && e.key == keyboard::K_ENTER && f) { properties(f); return true; }
         if (ctrl && e.key == 'l') { startEdit(); return true; }
+        if (ctrl && (e.mods & M_SHIFT) && e.key == 'f') { toolHere("find"); return true; }
         if (ctrl && e.key == 'f') { setFocus(search); return true; }
 
+        if (!ctrl && !alt && e.key == K_SPACE && f) { preview(f); return true; }
         if (!ctrl && !alt && e.cp > ' ') {
             for (int k = 1; k <= n; ++k) {
                 int i = (list->selected + k) % n;
@@ -1460,6 +1586,7 @@ public:
         onDragLeave();
         if (effectFor(d, dest) == DROP_NONE) return;
         Files* self = this;
+        UndoGroup undo(effect != DROP_COPY ? "Перенос" : "Копирование");
         for (int k = 0; k < d.count; ++k) {
             fs::Node* f = fs::lookup(d.paths[k], nullptr);
             if (!f || f == dest || f->parent == dest || (f->isDir && fs::isAncestor(f, dest))) continue;
@@ -1523,7 +1650,7 @@ public:
     // первая строка значков уезжала под жёлтую полосу.
     int bannerH() const {
         if (pc || !dir) return 0;
-        return dir == trashDir() || (dir->flags & fs::NF_EXTERNAL) ? 52 : 0;
+        return dir == trashDir() || (dir->flags & fs::NF_EXTERNAL) || safeOf(dir) >= 0 ? 52 : 0;
     }
     Rect gridR() const { Rect c = contentR(); int h = bannerH(); return Rect(c.x, c.y + h, c.w, c.h - h); }
 
@@ -1613,13 +1740,21 @@ public:
             Rect c = contentR();
             p.text(c.x + 18, c.y + 16, "Корзина", F.body, t.textDim);
         }
+        if (!pc && safeOf(dir) >= 0) {
+            Rect c = contentR();
+            Rect b(c.x + 12, c.y + 8, c.w - 24, 38);
+            p.fillRound(b, RADIUS_S, mix(t.window, rgb(0x2FB88A), 90));
+            p.strokeRound(b, RADIUS_S, 2, t.ink);
+            p.icon("lock-keyhole", 16, b.x + 12, b.y + 11, t.text);
+            p.textIn(Rect(b.x + 36, b.y, bEject->r.x - 8 - (b.x + 36), b.h), "Сейф открыт: файлы только в памяти, на диск идёт шифр", F.bodyMed, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+        }
         if (!pc && (dir->flags & fs::NF_EXTERNAL)) {
             Rect c = contentR();
             const mount::Mounted* m = mount::at(mount::find(dir));
             Rect b(c.x + 12, c.y + 8, c.w - 24, 38);
             p.fillRound(b, RADIUS_S, mix(t.window, rgb(0xF2B229), 90));
             p.strokeRound(b, RADIUS_S, 2, t.ink);
-            p.icon(m && m->removable ? "usb" : "hard-drive", 16, b.x + 12, b.y + 11, t.text);
+            p.icon(m && m->remote ? "network" : m && m->removable ? "usb" : "hard-drive", 16, b.x + 12, b.y + 11, t.text);
             char line[200]; int k = 0;
             auto addl = [&](const char* x) { for (; *x && k < 190; ++x) line[k++] = *x; };
             if (m) {
@@ -1630,7 +1765,7 @@ public:
                 addl(mount::homeLabel()); addl("  ·  "); addl(vol::fsName(mount::homeFsType()));
                 char a[24], bb[24]; sizeText(mount::homeFreeBytes(), a); sizeText(mount::homeTotalBytes(), bb);
                 addl("  ·  свободно "); addl(a); addl(" из "); addl(bb);
-            } else addl("Устройство отключено");
+            } else addl(locale::part(backups::showing(dir) ? "Резервная копия, только чтение. Нужные файлы можно скопировать отсюда." : "Устройство отключено"));
             line[k] = 0;
             int textW = (bEject->visible ? bEject->r.x - 8 : b.right() - 12) - (b.x + 36);
             p.textIn(Rect(b.x + 36, b.y, textW, b.h), line, F.bodyMed, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);

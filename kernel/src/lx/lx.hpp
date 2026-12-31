@@ -22,6 +22,7 @@ void userRootDir(char* out, int cap);
 int  spawnMounted(const char* root, const char* path, const char* cwd, int argc, const char* const* argv,
                   const Mount* mounts, int nmounts, char* err, int errCap, const char* const* env = nullptr,
                   int ptyCols = 0, int ptyRows = 0);
+constexpr int LOSSLESS = -1;         // вместо ptyCols: без терминала, вывод не теряется, а ждёт readOutput
 // С ptyCols/ptyRows программа получает псевдотерминал: termios, размер окна, сырой режим.
 // Ввод с клавиатуры - через ptyInput (там построчная правка, эхо, Ctrl+C), размер - ptyResize.
 void ptyInput(int pid, const char* s, int n);
@@ -48,7 +49,8 @@ void reap(int pid);                  // забыть завершившуюся 
 // Программа, которой терминал отдаёт ввод (0 - нет), строка в её stdin, Ctrl+D.
 void setForeground(int pid);
 int  foreground();
-void writeInput(int pid, const char* s, int n);
+void writeInput(int pid, const char* s, int n);   // что не влезло в inputRoom, пропадёт
+int  inputRoom(int pid);
 void closeInput(int pid);
 // Список задач для "linux ps": строки "pid tid имя состояние".
 int  listTasks(char* out, int cap);

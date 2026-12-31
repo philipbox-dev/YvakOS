@@ -22,13 +22,14 @@ Mounted g_m[MAX_MOUNTS];
 // Порядок: сначала treeLock, потом замок тома; наоборот брать нельзя.
 Mutex g_volLock[MAX_MOUNTS];
 Mutex* readOnlyLock(const vol::Volume* v) {
-    for (int i = 0; i < MAX_MOUNTS; ++i) if (g_m[i].used && g_m[i].v == v) return g_m[i].v->writable() ? nullptr : &g_volLock[i];
+    for (int i = 0; i < MAX_MOUNTS; ++i) if (g_m[i].used && g_m[i].v == v) return g_m[i].v->writable() && !g_m[i].remote ? nullptr : &g_volLock[i];
     return nullptr;
 }
 Node* g_disks = nullptr;
 char g_lastAdded[64];
 
 int g_homeDev = -1, g_homePart = -1;
+volatile u32 g_changes = 0;
 vol::Volume* g_homeVol = nullptr;
 Node* g_homeNode = nullptr;
 
@@ -56,7 +57,49 @@ void fitName(const char* in, char* out) {
     memcpy(out + keep + 3, in + n - extLen, (u64)extLen + 1);
 }
 
-struct ListCtx { Node* dir; vol::Volume* v; };
+// Имена папки, которую читаем: сравнивать каждое новое со всеми прежними - секунды под
+// общим замком на папке в тысячи файлов. Хеш встретился - тогда сравниваем по-настоящему.
+class Names {
+public:
+    ~Names() { if (t_) heap::kfree(t_); }
+    Names() = default;
+    Names(const Names&) = delete;
+    Names& operator=(const Names&) = delete;
+    bool seen(const char* s) {
+        if (n_ * 2 >= cap_ && !grow()) return true;
+        u32 h = 2166136261u;
+        for (; *s; ++s) h = (h ^ static_cast<u8>(*s)) * 16777619u;
+        if (!h) h = 1;
+        return !put(t_, cap_, h) || (++n_, false);
+    }
+private:
+    static bool put(u32* t, u32 cap, u32 h) {
+        u32 i = h & (cap - 1);
+        for (; t[i]; i = (i + 1) & (cap - 1)) if (t[i] == h) return false;
+        t[i] = h;
+        return true;
+    }
+    bool grow() {
+        const u32 cap = cap_ ? cap_ * 4 : 256;
+        u32* t = static_cast<u32*>(heap::kmalloc((u64)cap * sizeof(u32)));
+        if (!t) return false;
+        memset(t, 0, (u64)cap * sizeof(u32));
+        for (u32 i = 0; i < cap_; ++i) if (t_[i]) put(t, cap, t_[i]);
+        if (t_) heap::kfree(t_);
+        t_ = t; cap_ = cap;
+        return true;
+    }
+    u32* t_ = nullptr;
+    u32 cap_ = 0, n_ = 0;
+};
+
+struct ListCtx {
+    ListCtx(Node* d, vol::Volume* vol) : dir(d), v(vol) { for (Node* k = d->firstChild; k; k = k->nextSibling) { names.seen(k->name); last = k; } }
+    Node* dir;
+    vol::Volume* v;
+    Node* last = nullptr;
+    Names names;
+};
 
 bool onEntry(void* c, const vol::Entry& e) {
     ListCtx* x = static_cast<ListCtx*>(c);
@@ -64,10 +107,11 @@ bool onEntry(void* c, const vol::Entry& e) {
     fitName(e.name, nm);
     if (!nm[0]) return true;
 
-    for (Node* k = x->dir->firstChild; k; k = k->nextSibling)
+    if (x->names.seen(nm)) for (Node* k = x->dir->firstChild; k; k = k->nextSibling)
         if (!strcmp(k->name, nm)) { int l = (int)strlen(nm); if (l < fs::NAME_MAX - 4) { nm[l] = '~'; nm[l + 1] = '2'; nm[l + 2] = 0; } break; }
-    Node* n = fs::attachNode(x->dir, nm, e.dir);
+    Node* n = fs::attachNode(x->dir, nm, e.dir, x->last);
     if (!n) return false;
+    x->last = n;
     n->flags = fs::NF_VOLATILE | fs::NF_EXTERNAL;
     if (e.hidden || !strcmp(e.name, "System Volume Information") || !strcmp(e.name, "$RECYCLE.BIN") || e.name[0] == '.')
         n->flags |= fs::NF_HIDDEN;
@@ -106,6 +150,7 @@ void unmountAt(int i) {
     Mounted& m = g_m[i];
     if (!m.used) return;
     if (m.root) { killSubtree(m.root); fs::detachNode(m.root); }
+    m.v->detached();
 
     m.used = false;
     m.root = nullptr;
@@ -162,13 +207,16 @@ int unreadable() {
     return n;
 }
 
+int homeDev() { return g_homeDev; }
+u32 changes() { return g_changes; }
+
 void refresh(int* added, int* removed) {
     MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     int na = 0, nr = 0;
     disksDir();
 
     for (int i = 0; i < MAX_MOUNTS; ++i) {
-        if (!g_m[i].used) continue;
+        if (!g_m[i].used || g_m[i].remote) continue;
         blk::Info inf = blk::info(g_m[i].dev);
         if (!inf.present || inf.gen != g_m[i].gen) { unmountAt(i); ++nr; }
     }
@@ -207,12 +255,14 @@ void refresh(int* added, int* removed) {
             Mounted& m = g_m[slot];
             m.used = true; m.v = v; m.root = r; m.dev = d; m.partIndex = p.index; m.gen = inf.gen;
             m.removable = inf.kind == blk::K_USB || inf.kind == blk::K_LOOP;
+            m.remote = false;
             memcpy(m.name, nm, 64);
             memcpy(g_lastAdded, nm, 64);
             ++na; ++mountedHere;
         }
         (void)mountedHere;
     }
+    if (na || nr) ++g_changes;
     if (added) *added = na;
     if (removed) *removed = nr;
 }
@@ -448,6 +498,26 @@ Node* attachVolume(Node* parent, const char* name, vol::Volume* v) {
     return n;
 }
 
+int attachRemote(const char* name, vol::Volume* v) {
+    MutexGuard fsLock_(fs::treeLock());
+    int i = 0;
+    while (i < MAX_MOUNTS && g_m[i].used) ++i;
+    if (i == MAX_MOUNTS || !disksDir()) return -1;
+    char nm[64]; uniqueMountName(name, nm);
+    Node* r = fs::attachNode(g_disks, nm, true);
+    if (!r) return -1;
+    r->flags = fs::NF_VOLATILE | fs::NF_EXTERNAL | fs::NF_MOUNT;
+    r->uid = r->gid = fs::UID_USER;
+    r->ext = newExt(v, v->rootLoc(), 0);
+    if (!r->ext) { fs::detachNode(r); return -1; }
+    Mounted& m = g_m[i];
+    m.v = v; m.root = r; m.dev = -1; m.partIndex = -1; m.gen = 0; m.removable = true; m.remote = true;
+    memcpy(m.name, nm, 64);
+    m.used = true;
+    ++g_changes;
+    return i;
+}
+
 void detachVolume(Node* n) {
     MutexGuard fsLock_(fs::treeLock());
     if (!n) return;
@@ -608,12 +678,13 @@ bool eject(int i) {
     fs::flushWrites();
     MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
     if (i < 0 || i >= MAX_MOUNTS || !g_m[i].used) return false;
-    if (g_nej < 16) g_ej[g_nej++] = { g_m[i].dev, g_m[i].gen, g_m[i].partIndex };
+    if (g_nej < 16 && !g_m[i].remote) g_ej[g_nej++] = { g_m[i].dev, g_m[i].gen, g_m[i].partIndex };
     int dev = g_m[i].dev;
     unmountAt(i);
+    ++g_changes;
     bool more = false;
     for (const Mounted& m : g_m) if (m.used && m.dev == dev) more = true;
-    if (!more) blk::detachLoop(dev);        // у настоящих дисков ничего не делает
+    if (!more && dev >= 0) blk::detachLoop(dev);        // у настоящих дисков ничего не делает
     return true;
 }
 }
@@ -623,9 +694,13 @@ using namespace yvak;
 
 bool gone(Node* n) { return n && (n->flags & NF_GONE); }
 
+namespace { Node* g_closedDir = nullptr; }
+void setClosedDir(Node* dir) { g_closedDir = dir; }
+bool inClosedDir(Node* n) { return n && g_closedDir && (n == g_closedDir || n->parent == g_closedDir); }
+
 bool readOnly(Node* n) {
     MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    if (!n || (n->flags & NF_GONE) || n == mount::disksDirIfAny()) return true;
+    if (!n || (n->flags & NF_GONE) || n == mount::disksDirIfAny() || n == g_closedDir) return true;
     if (n->flags & NF_EXTERNAL) return !n->ext || !n->ext->v || !n->ext->v->writable();
     return false;
 }
@@ -705,6 +780,7 @@ bool extWriteFrom(Node* f, Node* src, u64 len) {
     Ext* e = f->ext;
     Node* p = f->parent;
     if (!e || !e->v || !p || !p->ext) return false;
+    keepVersion(f);
     u64 loc = 0;
     vol::Dir dr = dirOf(p);
     bool ok = e->v->writeStream(dr, e->slot, loc, len, readNode, src);
@@ -719,12 +795,23 @@ bool extWriteFrom(Node* f, Node* src, u64 len) {
 }
 
 bool bigBegin(Node* f, u64 len, BigWrite& b) {
-    MutexGuard fsLock_(fs::treeLock());
     b = BigWrite{};
-    if (!f || f->isDir || !f->ext || !f->ext->v || !f->parent || !f->parent->ext) return false;
+    vol::Volume* v;
     u64 loc = 0;
-    if (!f->ext->v->reserve(len, loc)) return false;
-    b.v = f->ext->v; b.loc = loc; b.len = len;
+    {
+        MutexGuard fsLock_(fs::treeLock());
+        if (!f || f->isDir || !f->ext || !f->ext->v || !f->parent || !f->parent->ext) return false;
+        v = f->ext->v;
+        if (v->remote()) {
+            vol::Dir dr = dirOf(f->parent);
+            if (!v->reserveIn(dr, f->ext->slot, len, loc)) return false;
+            b.v = v; b.loc = loc; b.len = len;
+            return true;
+        }
+    }
+    // Свой диск: место занимается записью карты, стол её не ждёт.
+    if (!v->reserve(len, loc)) return false;
+    b.v = v; b.loc = loc; b.len = len;
     return true;
 }
 
@@ -733,12 +820,28 @@ bool bigPart(BigWrite& b, u64 off, const void* data, u64 n) {
     return v && v->writePart(b.loc, off, data, n);
 }
 
-bool bigCommit(Node* f, BigWrite& b) {
+bool wipeFile(Node* f) {
+    MutexGuard fsLock_(fs::treeLock());
+    Ext* e = f && !f->isDir ? f->ext : nullptr;
+    if (!e || !e->v || !e->size) return false;
+    constexpr u64 STEP = 1 << 20;                        // кратно любому кластеру
+    char* zeros = static_cast<char*>(heap::kmalloc(STEP));
+    if (!zeros) return false;
+    memset(zeros, 0, STEP);
+    bool ok = true;
+    for (u64 at = 0; ok && at < e->size; at += STEP) ok = e->v->writePart(e->loc, at, zeros, e->size - at < STEP ? e->size - at : STEP);
+    heap::kfree(zeros);
+    return ok;
+}
+
+namespace {
+bool commitLocked(Node* f, BigWrite& b) {
     MutexGuard fsLock_(fs::treeLock());
     auto* v = static_cast<vol::Volume*>(b.v);
     Ext* e = f ? f->ext : nullptr;
     Node* p = f ? f->parent : nullptr;
     if (!v || !e || e->v != v || !p || !p->ext) { bigAbort(b); return false; }
+    keepVersion(f);
     vol::Dir dr = dirOf(p);
     bool ok = v->commit(dr, e->slot, b.loc, b.len);
     keepDir(p, dr);
@@ -748,6 +851,14 @@ bool bigCommit(Node* f, BigWrite& b) {
     if (f->data) { heap::kfree(f->data); f->data = nullptr; f->size = f->cap = 0; }
     touch(f);
     b = BigWrite{};
+    return true;
+}
+}
+
+bool bigCommit(Node* f, BigWrite& b) {
+    auto* v = static_cast<vol::Volume*>(b.v);
+    if (!commitLocked(f, b)) return false;
+    v->settle();                                         // карта занятого места - уже без общего замка
     return true;
 }
 
@@ -803,9 +914,51 @@ u64 sizeOf(Node* n) {
     return n->size;
 }
 
+namespace {
+constexpr int READING_MAX = 32;
+Reading* g_reading[READING_MAX];
+}
+bool Reading::begin(Node* n) {
+    for (int i = 0; i < READING_MAX && slot < 0; ++i) if (!g_reading[i]) { g_reading[i] = this; slot = i; node = n; }
+    return slot >= 0;
+}
+bool Reading::end() {
+    if (slot >= 0) g_reading[slot] = nullptr;
+    slot = -1;
+    return node != nullptr;
+}
+void nodeFreed(Node* n) { for (Reading* r : g_reading) if (r && r->node == n) r->node = nullptr; }
+
+// Файл тома с записью (exFAT, FAT): читаем без общего замка и проверяем, что под рукой его не
+// заменили. SKIP - так не выйдет, читать под замком.
+constexpr i64 SKIP = -2;
+constexpr int READ_TRIES = 3;
+i64 readUnlocked(Node* f, u64 off, void* buf, u64 len) {
+    for (int t = 0; t < READ_TRIES; ++t) {
+        Reading mark;
+        vol::Volume* v;
+        vol::Cursor cur;
+        u64 loc, size;
+        {
+            MutexGuard fsLock_(fs::treeLock());
+            Ext* e = f->ext;
+            if (f->data || !e || !e->v || !e->v->readsUnlocked() || !mark.begin(f)) return SKIP;
+            v = e->v; loc = e->loc; size = e->size; cur = e->cur;
+        }
+        const i64 n = v->read(loc, size, off, buf, len, &cur);
+        MutexGuard fsLock_(fs::treeLock());
+        if (!mark.end()) return -1;                                  // файл удалили
+        Ext* e = f->ext;
+        if (f->data || !e || !e->v) return SKIP;
+        if (e->v == v && e->loc == loc && e->size == size) { e->cur = cur; return n; }
+    }
+    return SKIP;
+}
+
 bool list(Node* dir) {
     vol::Volume* v = nullptr;
     Mutex* own = nullptr;
+    Reading mark;
     u64 loc = 0, size = 0;
     {
         MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
@@ -815,23 +968,66 @@ bool list(Node* dir) {
         if (!e || e->listed) return true;
         if (!e->v) return false;
         own = mount::readOnlyLock(e->v);
-        if (!own) {
+        if (!own && !(e->v->readsUnlocked() && mark.begin(dir))) {
             e->listed = true;
-            mount::ListCtx ctx{ dir, e->v };
+            mount::ListCtx ctx(dir, e->v);
             return e->v->list(e->loc, e->size, mount::onEntry, &ctx);
         }
         v = e->v; loc = e->loc; size = e->size;
     }
     mount::Gather g;
     bool ok;
-    { MutexGuard volume(*own); ok = v->list(loc, size, mount::onGather, &g) && g.ok; }
+    if (own) { MutexGuard volume(*own); ok = v->list(loc, size, mount::onGather, &g) && g.ok; }
+    else ok = v->list(loc, size, mount::onGather, &g) && g.ok;
     MutexGuard fsLock_(fs::treeLock());
+    if (!own && !mark.end()) { if (g.e) heap::kfree(g.e); return false; }      // папку удалили
     Ext* e = dir->ext;
     // Пока читали, диск могли вынуть, а каталог прочитать кто-то ещё.
-    if (e && e->v == v && !e->listed) {
+    if (e && e->v == v && !e->listed && (ok || !v->remote())) {     // сеть пропала - прочитаем в другой раз
         e->listed = true;
-        mount::ListCtx ctx{ dir, v };
+        mount::ListCtx ctx(dir, v);
         for (int i = 0; i < g.n && ok; ++i) ok = mount::onEntry(&ctx, g.e[i]);
+    }
+    if (g.e) heap::kfree(g.e);
+    return ok;
+}
+
+bool relist(Node* dir) {
+    vol::Volume* v = nullptr;
+    Mutex* own = nullptr;
+    u64 loc = 0;
+    {
+        MutexGuard fsLock_(fs::treeLock());
+        Ext* e = dir && dir->isDir && !(dir->flags & NF_GONE) ? dir->ext : nullptr;
+        if (!e || !e->v || !e->v->remote()) return false;
+        if (!e->listed) return list(dir);
+        own = mount::readOnlyLock(e->v);
+        if (!own) return false;
+        v = e->v; loc = e->loc;
+    }
+    mount::Gather g;
+    bool ok;
+    { MutexGuard volume(*own); ok = v->list(loc, 0, mount::onGather, &g) && g.ok; }
+    MutexGuard fsLock_(fs::treeLock());
+    if (ok && dir->ext && dir->ext->v == v) {
+        // Номер файла в сетевом томе постоянный: по нему и сверяем.
+        for (Node* c = dir->firstChild; c;) {
+            Node* next = c->nextSibling;
+            vol::Entry* same = nullptr;
+            for (int i = 0; i < g.n && !same; ++i) if (c->ext && g.e[i].slot == c->ext->slot && g.e[i].dir == c->isDir) same = &g.e[i];
+            if (!same) { mount::killSubtree(c); detachNode(c); }
+            else {
+                if (!c->isDir && (c->ext->size != same->size || c->mtime != same->mtime)) {
+                    forgetWrites(c);
+                    c->ext->size = same->size; c->mtime = same->mtime;
+                    if (c->data) { heap::kfree(c->data); c->data = nullptr; c->size = c->cap = 0; }
+                }
+                same->slot = 0;                                          // уже в дереве
+            }
+            c = next;
+        }
+        mount::ListCtx ctx(dir, v);
+        for (int i = 0; i < g.n; ++i) if (g.e[i].slot) mount::onEntry(&ctx, g.e[i]);
     }
     if (g.e) heap::kfree(g.e);
     return ok;
@@ -841,6 +1037,7 @@ bool list(Node* dir) {
 // общий замок десятки и сотни миллисекунд, а интерфейс ждал его на любом обращении к
 // файлам - вставали курсор и часы.
 i64 readAt(Node* f, u64 off, void* buf, u64 len) {
+    if (f && !f->isDir) { const i64 n = readUnlocked(f, off, buf, len); if (n != SKIP) return n; }
     vol::Volume* v = nullptr;
     Mutex* own = nullptr;
     vol::Cursor* cur = nullptr;
@@ -867,30 +1064,89 @@ i64 readAt(Node* f, u64 off, void* buf, u64 len) {
 
 // Прочитать файл с внешнего диска во временный буфер, не оставляя его в узле. Для
 // миниатюр: load() держит данные до конца, и папка фотографий съедала бы всю кучу.
-char* readTemp(Node* f, u64& n) {
-    MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
-    n = 0;
-    if (!f || f->isDir) return nullptr;
-    if (f->data) {
-        char* b = static_cast<char*>(heap::kmalloc(f->size ? f->size : 1));
-        if (b && f->size) for (u64 i = 0; i < f->size; ++i) b[i] = f->data[i];
-        if (b) n = f->size;
-        return b;
+// Файл тома с записью целиком в новый буфер. false - читать под замком (или файла уже нет).
+bool wholeUnlocked(Node* f, char*& buf, u64& size) {
+    {
+        MutexGuard fsLock_(fs::treeLock());
+        if (!f || f->isDir || f->data || !f->ext || !f->ext->v || !f->ext->v->readsUnlocked() || !f->ext->size) return false;
+        size = f->ext->size;
     }
-    Ext* e = f->ext;
-    if (!e || !e->v || !e->size) return nullptr;
-    char* buf = static_cast<char*>(heap::kmalloc(e->size));
+    buf = static_cast<char*>(heap::kmalloc(size + 1));
+    if (!buf) return false;
+    // Просим на байт больше: если файл за это время вырос, размер не сойдётся.
+    if (readUnlocked(f, 0, buf, size + 1) == (i64)size) return true;
+    heap::kfree(buf);
+    buf = nullptr;
+    return false;
+}
+
+char* readTemp(Node* f, u64& n) {
+    n = 0;
+    { char* whole = nullptr; u64 len = 0; if (wholeUnlocked(f, whole, len)) { n = len; return whole; } }
+    vol::Volume* v = nullptr;
+    Mutex* own = nullptr;
+    u64 loc = 0, size = 0;
+    {
+        MutexGuard fsLock_(fs::treeLock());   // ФС общая: рабочий стол, Python, программы Linux
+        if (!f || f->isDir) return nullptr;
+        if (f->data) {
+            char* b = static_cast<char*>(heap::kmalloc(f->size ? f->size : 1));
+            if (b && f->size) memcpy(b, f->data, f->size);
+            if (b) n = f->size;
+            return b;
+        }
+        Ext* e = f->ext;
+        if (!e || !e->v || !e->size) return nullptr;
+        v = e->v; loc = e->loc; size = e->size;
+        own = mount::readOnlyLock(v);
+        if (!own) {
+            char* buf = static_cast<char*>(heap::kmalloc(size));
+            if (!buf) return nullptr;
+            if (v->read(loc, size, 0, buf, size, &e->cur) != (i64)size) { heap::kfree(buf); return nullptr; }
+            n = size;
+            return buf;
+        }
+    }
+    char* buf = static_cast<char*>(heap::kmalloc(size));
     if (!buf) return nullptr;
-    Mutex* own = mount::readOnlyLock(e->v);
-    if (own) own->lock();
-    bool whole = e->v->read(e->loc, e->size, 0, buf, e->size, &e->cur) == (i64)e->size;
-    if (own) own->unlock();
+    bool whole;
+    { MutexGuard volume(*own); whole = v->read(loc, size, 0, buf, size, nullptr) == (i64)size; }
     if (!whole) { heap::kfree(buf); return nullptr; }
-    n = e->size;
+    n = size;
     return buf;
 }
 
+// Файл в узел: данные кладём, если за время чтения узел цел и файл тот же.
+bool LoadJob::begin(Node* f) {
+    Ext* e = f && !f->isDir && !f->data ? f->ext : nullptr;
+    if (!e || !e->v || !e->size || !e->v->readsUnlocked() || !mark_.begin(f)) return false;
+    v_ = e->v; loc_ = e->loc; size_ = e->size;
+    return true;
+}
+Loaded LoadJob::run() {
+    auto* v = static_cast<vol::Volume*>(v_);
+    char* buf = static_cast<char*>(heap::kmalloc(size_));
+    const bool whole = buf && v->read(loc_, size_, 0, buf, size_, nullptr) == (i64)size_;
+    MutexGuard fsLock_(fs::treeLock());
+    const bool alive = mark_.end();
+    Node* f = mark_.node;
+    Ext* e = alive ? f->ext : nullptr;
+    if (whole && e && !f->data && e->v == v && e->loc == loc_ && e->size == size_) {
+        f->data = buf;
+        f->size = f->cap = size_;
+        return LOADED;
+    }
+    if (buf) heap::kfree(buf);
+    return !alive ? LOST : f->data ? LOADED : LOCKED_ONLY;      // загрузил кто-то другой - тоже хорошо
+}
+
 bool load(Node* f) {
+    {
+        LoadJob job;
+        bool begun;
+        { MutexGuard fsLock_(fs::treeLock()); begun = job.begin(f); }
+        if (begun) if (const Loaded r = job.run(); r != LOCKED_ONLY) return r == LOADED;
+    }
     vol::Volume* v = nullptr;
     Mutex* own = nullptr;
     u64 loc = 0, size = 0;

@@ -1,16 +1,30 @@
 // ЫвакОС - рабочий стол: запуск, главный цикл, сочетания клавиш, питание.
+#include "safe.hpp"
+#include "versions.hpp"
+#include "backups.hpp"
+#include "ownfonts.hpp"
+#include "printing.hpp"
 #include "../lib/klog.hpp"
 #include "winter_desk.hpp"
 #include "../ui/winter.hpp"
+#include "../drivers/camera.hpp"
 #include "../drivers/hwinfo.hpp"
 #include "../mem/heap.hpp"
 #include "../mem/pmm.hpp"
+#include "../net/bt/service.hpp"
+#include "../net/net.hpp"
 #include "../profile.hpp"
 #include "../lib/bootwatch.hpp"
 #include "../lib/stallwatch.hpp"
 #include "../lx/lx.hpp"
 #include "settings_pages.hpp"
+#include "settings_keys.hpp"
 #include "applist.hpp"
+#include "newyear.hpp"
+#include "network.hpp"
+#include "connect.hpp"
+#include "ssh_client.hpp"
+#include "sshd.hpp"
 #include "../js/app.hpp"
 #include "themes.hpp"
 #include "fileutil.hpp"
@@ -50,14 +64,16 @@
 #include "hotkeys.hpp"
 #include "panel.hpp"
 #include "../lang/python.hpp"
-#include "../net/tls.hpp"
 #include "../net/wifi.hpp"
+#include "../net/tls.hpp"
+#include "../net/ntp.hpp"
 #include "../fs/journal.hpp"
 
 namespace yvak::desk {
 void profileFirstBoot();
 void textModeStart();
 void textModeTick();
+bool textModeLoggedIn();
 bool profileDesktop();
 void profileAfterDesktop();
 void profileAutostart();
@@ -139,6 +155,14 @@ bool alive(Window* w) {
     return false;
 }
 
+// Играет телефон через Bluetooth: кнопки плеера управляют им.
+bool phoneKey(unsigned key) {
+    namespace bts = net::bt::service; namespace rc = net::bt::avrcp;
+    bts::Media m;
+    bts::media(m);
+    return m.controls && bts::press(key == keyboard::K_NEXT ? rc::NEXT : key == keyboard::K_PREV ? rc::PREV : m.playing ? rc::PAUSE : rc::PLAY);
+}
+
 // Отдельные кнопки громкости и проигрывания на корпусе. Работают всегда, в том
 // числе на экране входа, поэтому стоят до проверки сессии.
 bool mediaKey(const KeyEvent& e) {
@@ -169,8 +193,10 @@ bool mediaKey(const KeyEvent& e) {
             break;
         }
         case K_MUTE: audio::setMuted(!audio::muted()); saveVolume(); break;
-        case K_PLAY: if (player::active()) player::pause(!player::paused()); break;
+        case K_PLAY: if (player::active()) player::pause(!player::paused()); else phoneKey(e.key); break;
         case K_STOPMEDIA: player::stop(); break;
+        case K_NEXT: if (player::active() || !phoneKey(e.key)) player::step(1); break;
+        case K_PREV: if (player::active() || !phoneKey(e.key)) player::step(-1); break;
         default: break;
     }
     if (e.key == K_VOLUP || e.key == K_VOLDOWN || e.key == K_MUTE) volumeOsd();
@@ -199,6 +225,17 @@ static void runHotkeyAction(const char* id) {
     else if (is("search")) startMenuToggle(true);
     else if (is("notifications")) quickNotifications();
     else if (is("desktop")) wm::showDesktop();
+    else if (is("cliphist")) clipHistoryToggle();
+    else if (is("overview")) overviewToggle();
+    else if (is("zoomin")) magnifierStep(1);
+    else if (is("zoomout")) magnifierStep(-1);
+    else if (is("dnd")) {
+        bool on = !cfgInt("notify.dnd", 0);
+        if (!on) setCfgInt("notify.dnd", 0);
+        notifyUrgent("Не беспокоить", on ? "Включено: уведомления копятся молча." : "Выключено.", on ? "bell-off" : "bell", N_INFO);
+        if (on) setCfgInt("notify.dnd", 1);
+        taskbarChanged();
+    }
     else if (is("lock")) lock();
     else if (is("layout")) keyboard::toggleLayout();
     else if (is("taskmgr")) launch("taskmgr");
@@ -213,6 +250,7 @@ static void runHotkeyAction(const char* id) {
     else if (is("shot.region")) shotCapture(SHOT_REGION);
     else if (is("shot.full")) shotCapture(SHOT_FULL);
     else if (is("shot.window")) shotCapture(SHOT_WINDOW);
+    else if (is("rec")) recToggle();
     else launch(id);   // остальные действия называются как приложения
 }
 
@@ -455,6 +493,14 @@ void pumpHotplug() {
                    attached ? t : "Звук снова идёт через карту компьютера.", attached ? (isMic ? "mic-vocal" : "headphones") : "volume-x", attached ? N_OK : N_INFO);
             continue;
         }
+        else if (ht == 6) {
+            char t[64];
+            bool named = false;
+            for (int i = camera::MAX - 1; i >= 0 && !named; --i) named = camera::name(i, t, sizeof(t));
+            notifySound(attached ? audio::SND_DEVICE_IN : audio::SND_DEVICE_OUT);
+            notify(attached ? "Камера подключена" : "Камера отключена", attached && named ? t : "", "video", attached ? N_OK : N_INFO);
+            continue;
+        }
         else {
             blk::noteHotplug();
             int added = 0, removed = 0;
@@ -531,8 +577,8 @@ void setWallColorsCfg(bool wallAccent, bool wallDark) {
 void applyUserLook() {
     setTheme(cfgInt("dark", 0) != 0, cfgInt("accent", 0));
     setWallColors(cfgInt("theme.wallAccent", 0) != 0, cfgInt("theme.wallDark", 0) != 0);
-    keyboard::setLayout(cfgInt("layout", 0) ? keyboard::Layout::RU : keyboard::Layout::US);
     applyLookSettings();
+    applyKeyboard(true);
     refreshWallpapers();
     setLiveWallpaper(cfgInt("wall.live", 0) != 0);
     wm::setWorkspaceCount(cfgInt("wm.desktops", 4));
@@ -636,6 +682,11 @@ void applyGraphicsMode() {
     wm::setLowPower(wm::benchFrames(TRIAL_FRAMES) * 1000 / pit::hz() > SLOW_FRAME_MS * TRIAL_FRAMES);
 }
 
+void applyContrast() {
+    ui::setHighContrast(cfgInt("a11y.contrast", 0) != 0);
+    wm::damageAll();
+}
+
 void applyDisplayPrefs() {
     fb::setColorFilter(cfgInt("display.night", 0) ? cfgInt("display.warmth", 50) : 0, cfgInt("display.dim", 0));
     // wm выводит только повреждённое: без этого ночной свет ложился лишь на то, что
@@ -733,9 +784,10 @@ void initText() {
     rtc::setTzOffset(cfgInt("tz", 180));
     audio::setVolume(iclamp(cfgInt("sound.volume", 70), 0, volumeCap()));
     audio::setMuted(cfgInt("sound.muted", 0) != 0);
-    if (cfgInt("layout", 0)) keyboard::setLayout(keyboard::Layout::RU);
+    applyKeyboard(true);
     term::init();
     shell::init();
+    presetApply();
     profileFirstBoot();
     mount::refresh();
 }
@@ -750,6 +802,7 @@ void initText() {
         footprintTick();
         terminalPump();
         python::pump();
+        sshd::tick(textModeLoggedIn());
         pumpHotplug();
         pumpAutosave();
         pumpMemory();
@@ -779,6 +832,7 @@ void init() {
     themeInit();
     setTheme(cfgInt("dark", 0) != 0, cfgInt("accent", 0));
     setWallColors(cfgInt("theme.wallAccent", 0) != 0, cfgInt("theme.wallDark", 0) != 0);
+    net::setGuestLan(cfgInt("net.linuxLan", 0) != 0);
     yvak::net::tls::setRussianRoots(cfgInt("net.ruRoots", 1) != 0);   // корень Минцифры для .ru
     // До 2026-11 громкость хранилась в прямой шкале: пересчитываю один раз, чтобы
     // после обновления не стало вдруг тише.
@@ -789,10 +843,11 @@ void init() {
     }
     audio::setVolume(iclamp(cfgInt("sound.volume", 70), 0, volumeCap()));
     audio::setMuted(cfgInt("sound.muted", 0) != 0);
-    if (cfgInt("layout", 0)) keyboard::setLayout(keyboard::Layout::RU);
+    applyKeyboard(true);
     ui::splash::stage("Учётная запись", 84);
     term::init();
     shell::init();
+    presetApply();
     // Тема выше читалась до того, как стало известно, кто входит: у него она своя.
     setTheme(cfgInt("dark", 0) != 0, cfgInt("accent", 0));
     setWallColors(cfgInt("theme.wallAccent", 0) != 0, cfgInt("theme.wallDark", 0) != 0);
@@ -823,6 +878,7 @@ void init() {
     if (!profileDesktop()) desktopCreate();
     profileAfterDesktop();
     notifyInit();
+    clipHistoryInit();
     panelInit();
     mount::refresh();
 }
@@ -877,9 +933,12 @@ void pumpAutostart() {
     panelAfterLogin();
     js::runAutostart();
     profileAutostart();
+    sessionRestore();
 }
 
 [[noreturn]] void run() {
+    yvak::net::ntp::setEnabled(cfgInt("ntp.auto", 1) != 0);
+    yvak::net::ntp::start();
     if (profile::info().shell == profile::SHELL_TEXT) runText();
     setThreadQuery([]() { return sched::current(); });
     finishBoot();
@@ -902,6 +961,13 @@ void pumpAutostart() {
         pumpHotplug();
         notifyTick();
         pumpAutostart();
+        sessionTick();
+        versions::tick();
+        backups::tick();
+        ownFontsTick();
+        printTick();
+        networkTick();
+        bluetoothTick();
         bootReportTick();
         usbOverlayTick();
         telegramTick();
@@ -916,11 +982,16 @@ void pumpAutostart() {
         pumpAutosave();
         pumpMemory();
         player::pump();
-        net::wifi::autoTick();
         shotPump();
+        recTick();
+        connect::tick();
+        sshd::tick(!sessionActive() && shell::hasUser());
+        sshc::tick();
+        net::wifi::autoTick();
         // Кнопка питания: спящую систему будит, иначе открывает меню выключения.
         if (power::buttonPressed()) { if (sleeping()) sleepWake(); else if (!sessionActive()) logoutScreen(2); }
         if (!sessionActive()) birthdayTick();
+        newyearTick();
         autoLockTick();
 
         // Отдаём процессор до следующего тика: мышь и клавиатура всё равно приходят
@@ -942,6 +1013,8 @@ void lastSaveThread() {
 // секунд, и казалось, что система зависла. Теперь запись идёт отдельным потоком, а
 // на экране сразу шестерня, которая остановится, когда диск допишется.
 void farewellAndSave(const char* title) {
+    sessionEnd();
+    safeCloseAll();
     journal::flush();
     wm::setFrozen(true);
     int id = sched::create(lastSaveThread, 64 * 1024);

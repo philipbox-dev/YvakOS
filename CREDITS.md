@@ -203,8 +203,10 @@ Designed and built by philipbox, Yvak Inc. The edge refraction in Aurora is a C+
 
 - Limine - загрузчик (лицензия BSD-0).
 - Inter (Rasmus Andersson) и JetBrains Mono (JetBrains) - шрифты интерфейса, SIL Open Font License 1.1; в образ входят в виде растров YKF2.
+- xkeyboard-config 2.48 - данные раскладок клавиатуры, разрешающие лицензии в духе MIT (`kernel/third_party/xkeyboard-config/COPYING`).
 - Lucide - значки, лицензия ISC (`kernel/assets/lucide/LICENSE`).
 - Noto Color Emoji (Google) - цветные эмодзи, SIL Open Font License 1.1 (`kernel/assets/noto-emoji-LICENSE.txt`).
+- Векторные шрифты для Терминала, документов и надписей: Hack (MIT, `kernel/assets/Hack-LICENSE.md`), Liberation Sans, Serif и Mono, Adwaita Mono, Roboto и Roboto Condensed, Source Sans 3, Noto Serif, Cormorant, Unbounded, Tektur, Ruslan Display, Marck Script (все SIL Open Font License 1.1, авторы и текст в `kernel/assets/fonts-LICENSE.txt`, сборка `tools/genfonts.py`).
 - GNU Unifont 16.0.04 (Roman Czyborra, Paul Hardy и др.) - запасной шрифт для всех знаков, которых нет в Inter и JetBrains Mono, SIL Open Font License 1.1 (`kernel/assets/unifont-LICENSE.txt`, сборка `tools/genunifont.py`).
 - Breeze из KDE - папки, корзина, типы файлов и плитки приложений в наборе значков "Breeze", LGPL-3.0-or-later (`kernel/assets/breeze-LICENSE.txt`). Логотипы продуктов не используются.
 - sound-theme-freedesktop 0.8 - системные звуки темы "FreeDesktop" (вход, выход, ошибка, готово, сообщение, устройство, корзина, снимок, звонок), CC-BY-SA 3.0, CC-BY 3.0 и GPLv2(+), авторы и лицензия каждого файла в `sounds/freedesktop/CREDITS.txt`.
@@ -215,15 +217,23 @@ Designed and built by philipbox, Yvak Inc. The edge refraction in Aurora is a C+
 - musl v1.2.5 - математические функции (`kernel/third_party/musl_math`), лицензия MIT (`kernel/third_party/musl_math/COPYRIGHT`).
 - simplewebp (Google Inc., Miku AuahDark) - декодер WebP для наклеек Телеграма, лицензия BSD-3-Clause (`kernel/third_party/simplewebp`, правка границы чтения описана в README там же).
 - BearSSL (Thomas Pornin) - TLS, X.509, SHA/HMAC/AES, лицензия MIT (`kernel/third_party/bearssl/LICENSE`).
+- TweetNaCl 20140427 (Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen, Tanja Lange, Peter Schwabe, Sjaak Smetsers) - X25519 и Ed25519 для SSH, общественное достояние (`kernel/third_party/tweetnacl`).
 - Корневые сертификаты Mozilla (набор CA из NSS, через certifi) - Mozilla Public License 2.0; в ядре в виде якорей BearSSL (`kernel/third_party/cacerts/mozilla_tas.c`, `tools/mkcerts.sh`).
 - Прошивки Intel Wireless 7260/3160 (`iwlwifi-7260-17.ucode`, `iwlwifi-3160-17.ucode` из linux-firmware) - распространяются без изменений по лицензии Intel (`kernel/assets/firmware/LICENCE.iwlwifi_firmware`).
 - Описание регистров Intel Wi-Fi - по открытому драйверу iwlwifi из Linux 6.8 (порядок включения, номера регистров); код ЫвакОС написан заново.
 - Схема Telegram API (`tools/tl/*.tl`, из них собран `kernel/assets/tl.bin`) - файлы из проекта TDLib, Boost Software License 1.0. Клиент написан заново по описанию протокола на core.telegram.org. Значка Telegram в системе нет, у приложения своя плитка.
 - Bootstrap 5, github-markdown-css, water.css - использовались только как тестовые страницы движка браузера, в образ не входят.
-- openh264 2.6.0 (Cisco Systems) - декодер H.264 для видео, лицензия BSD-2-Clause (`kernel/third_party/openh264/LICENSE`).
+- openh264 2.6.0 (Cisco Systems) - декодер H.264 для видео и кодировщик для записи экрана, лицензия BSD-2-Clause (`kernel/third_party/openh264/LICENSE`).
 - Fraunhofer FDK AAC - декодер AAC для музыки и звука в MP4, своя лицензия Fraunhofer (`kernel/third_party/fdk_aac/NOTICE`).
 - libopus 1.5.2 (Xiph.Org и соавторы) - декодер Opus, лицензия BSD-3-Clause (`kernel/third_party/opus/COPYING`).
 - pl_mpeg (Dominic Szablewski) - видео MPEG-1 и звук MP2, лицензия MIT (заголовок `kernel/third_party/pl_mpeg/plmpeg.h`).
+- QR Code generator 1.8.0 (Project Nayuki) - коды QR, MIT (`kernel/third_party/qrcodegen`).
+- ZXing core 3.5.3 и Jetpack Compose - приложение Ывак Connect для Android, Apache 2.0 (`connect/`).
+- Словари орфографии из LibreOffice: русский (Александр Лебедев, BSD), английский (SCOWL, Кевин
+  Аткинсон) - `kernel/assets/spell-*.bin`, лицензии рядом в `spell-LICENSE.txt`.
+- Open-Meteo (https://open-meteo.com) - прогноз и поиск городов в Погоде, данные CC BY 4.0.
+- libarchive 3.7.7 - чтение архивов RAR, BSD-2-Clause (`kernel/third_party/libarchive/COPYING`).
+- LZMA SDK 24.09 (Igor Pavlov) - чтение архивов 7z, общественное достояние (`kernel/third_party/lzma`).
 - minimp4 (lieff) - разбор контейнера MP4, CC0 (`kernel/third_party/minimp4/LICENSE`); добавлено чтение дорожки Opus, правки описаны в README там же.
 - Аппаратный слой Atheros ath9k_hw (`kernel/third_party/ath9k`) - из ядра Linux 6.12, лицензия ISC.
 - Драйвер Realtek RTL8125 (`kernel/src/net/rtl8125.cpp`) - последовательности регистров и PHY по r8169 из Linux 6.12, поэтому файл распространяется под GPL-2.0-only (`kernel/third_party/rtl8125/LICENSE.driver`); прошивка PHY из linux-firmware по лицензии Realtek (`LICENCE.firmware`).
@@ -231,5 +241,7 @@ Designed and built by philipbox, Yvak Inc. The edge refraction in Aurora is a C+
 - Драйвер Intel WiFi Link 5000 (`kernel/src/net/iwn_chip.cpp`) - последовательности и определения (`kernel/third_party/iwn/if_iwnreg.h`) из OpenBSD iwn(4), Damien Bergamini, лицензия ISC; прошивка iwlwifi-5000-5 из linux-firmware, распространяется без изменений по лицензии Intel (`kernel/assets/firmware/LICENCE.iwlwifi_firmware`).
 - Драйвер Intel Wi-Fi 6 AX201 (`kernel/src/net/iwx_chip.cpp`) - последовательности и определения (`kernel/third_party/iwx/if_iwxreg.h`) из OpenBSD iwx(4), Stefan Sperling и другие, лицензия ISC (определения Intel - BSD); прошивка iwlwifi-so-a0-hr-b0-77 из linux-firmware, распространяется без изменений по лицензии Intel (`kernel/assets/firmware/LICENCE.iwlwifi_firmware`).
 - Драйвер Realtek RTL8192EU (`kernel/src/net/rtl8192eu.cpp`) - последовательности запуска и таблицы (`kernel/third_party/rtl8192eu/r92creg.h`) из OpenBSD rtwn(4) и urtwn(4), Damien Bergamini, Stefan Sperling и другие, лицензия ISC; прошивка из linux-firmware, распространяется без изменений по лицензии Realtek (`LICENCE.firmware`).
+- Bluetooth: порядок загрузки прошивок Intel и Atheros AR3012 (`kernel/src/net/bt/loader.cpp`, `ath3k.cpp`) - по программам iwmbtfw и ath3kfw из FreeBSD, лицензия BSD, код ЫвакОС написан заново; прошивки ibt-* и AthrBT_* из linux-firmware, распространяются без изменений по лицензиям Intel и Atheros (`kernel/assets/firmware/bt/LICENCE.ibt_firmware`, `LICENCE.atheros_firmware`).
 - Прошивка Ralink RT3070 (`kernel/third_party/rt3070`) - из linux-firmware, распространяется без изменений по лицензии Ralink (`LICENCE.firmware`).
 - nouveau и nova из Linux 6.19 - образец порядка запуска GSP, форматов RPC, таблиц страниц и каналов для драйвера NVIDIA; код ЫвакОС написан заново, смещения сверены тестами. Прошивки NVIDIA (GSP-RM 570.144, booter, VBIOS) в репозиторий и образ не входят, пользователь кладёт их сам в `~/nvidia`.
+- Unbounded (NM type), SIL OFL 1.1 - буквы в новогоднем отсчёте, внутри `kernel/assets/newyear.bin` (`tools/gennewyear.py`). Музыка `kernel/assets/newyear.mp3` - Philipbox.

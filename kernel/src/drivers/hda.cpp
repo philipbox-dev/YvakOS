@@ -2,6 +2,7 @@
 
 #include "jack.hpp"
 #include "hda.hpp"
+#include "hdainput.hpp"
 #include "pci.hpp"
 #include "igpu_audio.hpp"
 #include "../audio/audio.hpp"
@@ -229,10 +230,14 @@ void readConnections(Widget& w) {
     for (int i = 0; i < n; ) {
         u32 v = 0;
         if (!codecCmd(g_codec, w.nid, VERB_GET_CONN_ENTRY, (u32)(longForm ? i * 2 : i * 4), &v)) return;
-        if (longForm) {
-            for (int k = 0; k < 2 && i < n; ++k, ++i) w.conn[w.connCount++] = (u8)((v >> (16 * k)) & 0x7F);
-        } else {
-            for (int k = 0; k < 4 && i < n; ++k, ++i) w.conn[w.connCount++] = (u8)((v >> (8 * k)) & 0x7F);
+        const int per = longForm ? 2 : 4, bits = longForm ? 16 : 8;
+        for (int k = 0; k < per && i < n; ++k, ++i) {
+            const u32 e = v >> (bits * k);
+            const u8 nid = (u8)(e & 0x7F);
+            // Старший бит - диапазон: все узлы от прошлого до этого.
+            if ((e >> (bits - 1) & 1) && w.connCount)
+                for (int x = w.conn[w.connCount - 1] + 1; x < nid && w.connCount < 16; ++x) w.conn[w.connCount++] = (u8)x;
+            if (w.connCount < 16) w.conn[w.connCount++] = nid;
         }
     }
 }
@@ -317,7 +322,6 @@ void unmute(int nid) {
     }
 }
 
-// Вход: микрофон в гнезде лучше встроенного, встроенный лучше линейного входа.
 int inPinKind(int nid) {
     u32 cap = getParam(nid, PARAM_PIN_CAP);
     if (!(cap & 0x20)) return 0;                 // не умеет быть входом
@@ -325,8 +329,8 @@ int inPinKind(int nid) {
     codecCmd(g_codec, nid, VERB_GET_CFG_DEF, 0, &cfg);
     u32 conn = (cfg >> 30) & 0x3, dev = (cfg >> 20) & 0xF;
     if (conn == 1) return 0;                     // гнезда нет
-    if (dev == 0xA) return conn == 2 ? 2 : 1;
-    if (dev == 0x8) return 3;
+    if (dev == 0xA) return conn == 2 ? input::BUILTIN : input::JACK;
+    if (dev == 0x8) return input::LINE;
     return 0;
 }
 
@@ -346,42 +350,96 @@ bool findInPath(int nid, int pin, int depth, u8* path, int& plen) {
     return false;
 }
 
+// Все входы, до которых есть путь. Какой слушать, решает input::choose: штекер в микрофонном
+// гнезде меняет ответ на ходу, как у наушников.
+constexpr int MAX_IN = 6;
+constexpr int MIC_BOOST = 80;                    // четверти децибела: на нуле встроенный едва слышно
+constexpr u32 IN_FMT = (1u << 4) | 1u, IN_TAG = 2;   // 48 кГц, 16 бит, стерео
+struct Input { u8 path[8]; int len; input::Source src; };   // path[0] - АЦП, последний - пин
+Input g_in[MAX_IN]; int g_nin = 0, g_inNow = -1;
+u64 g_inTick = 0;
+
+bool pinPlugged(int nid) {
+    u32 v = 0;
+    return codecCmd(g_codec, nid, 0xF0900, 0, &v) && (v >> 31);
+}
+
+// Усиление на входе: ноль плюс добавка, у смесителя открыт только наш провод.
+void openInput(int nid, int& boost) {
+    Widget* w = findWidget(nid);
+    if (!w) return;
+    codecCmd(g_codec, nid, VERB_SET_POWER, 0, nullptr);
+    if (w->type == WT_SELECTOR || (w->type == WT_ADC && w->connCount > 1)) codecCmd(g_codec, nid, VERB_SET_CONN_SEL, w->sel, nullptr);
+    if (w->caps & (1u << 2)) codecCmd(g_codec, nid, VERB_SET_AMP, 0xB000 | input::gainStep(ampCaps(w, PARAM_AMP_OUT), boost), nullptr);
+    if (!(w->caps & (1u << 1))) return;
+    const u32 caps = ampCaps(w, PARAM_AMP_IN);
+    const u32 gain = input::gainStep(caps, boost);
+    const int n = w->type == WT_MIXER ? w->connCount : 1;
+    for (int i = 0; i < n; ++i) {
+        const bool on = w->type != WT_MIXER || i == w->sel;
+        const u32 idx = w->type == WT_SELECTOR || w->type == WT_ADC ? w->sel : (u32)i;
+        codecCmd(g_codec, nid, VERB_SET_AMP, 0x7000 | (idx << 8) | (on ? gain : 0x80), nullptr);
+    }
+}
+
+void selectInput(int k) {
+    Input& in = g_in[k];
+    u8 tmp[8]; int tl = 0;
+    findInPath(in.path[0], in.path[in.len - 1], 0, tmp, tl);     // расставить sel по этому пути
+    int boost = in.src.kind == input::LINE ? 0 : MIC_BOOST;
+    const int want = boost;
+    for (int i = 0; i < in.len; ++i) openInput(in.path[i], boost);
+    const int adc = in.path[0], pin = in.path[in.len - 1];
+    // Микрофону в гнезде нужно питание: VREF 80%, если пин его умеет.
+    const bool vref = in.src.kind != input::LINE && (getParam(pin, PARAM_PIN_CAP) & (1u << 10));
+    codecCmd(g_codec, pin, VERB_SET_PIN_CTL, vref ? 0x24 : 0x20, nullptr);
+    if (g_adc >= 0 && g_adc != adc) codecCmd(g_codec, g_adc, VERB_SET_STREAM, 0, nullptr);
+    codecCmd(g_codec, adc, VERB_SET_FORMAT, IN_FMT, nullptr);
+    codecCmd(g_codec, adc, VERB_SET_STREAM, IN_TAG << 4, nullptr);
+    g_adc = adc; g_inPin = pin; g_inKind = in.src.kind; g_inNow = k;
+    klog::f("hda: запись: %s, гнездо %d, АЦП %d, усиление +%d дБ\n", captureInputName(), pin, adc, (want - boost) / 4);
+}
+
 void setupCapturePath() {
-    g_adc = g_inPin = -1; g_inKind = 0;
-    int bestKind = 99;
-    u8 bestPath[8]; int bestLen = 0;
-    for (int a = 0; a < g_nwid; ++a) {
-        if (g_wid[a].type != WT_ADC) continue;
-        for (int p = 0; p < g_nwid; ++p) {
-            if (g_wid[p].type != WT_PIN) continue;
-            int kind = inPinKind(g_wid[p].nid);
-            if (!kind || kind >= bestKind) continue;
-            u8 path[8]; int plen = 0;
-            if (!findInPath(g_wid[a].nid, g_wid[p].nid, 0, path, plen)) continue;
-            bestKind = kind; bestLen = plen;
-            for (int k = 0; k < plen; ++k) bestPath[k] = path[k];
+    g_adc = g_inPin = -1; g_inKind = 0; g_nin = 0; g_inNow = -1;
+    for (int p = 0; p < g_nwid && g_nin < MAX_IN; ++p) {
+        if (g_wid[p].type != WT_PIN) continue;
+        const int nid = g_wid[p].nid, kind = inPinKind(nid);
+        if (!kind) continue;
+        for (int a = 0; a < g_nwid; ++a) {
+            if (g_wid[a].type != WT_ADC || (g_wid[a].caps & (1u << 9))) continue;   // бит 9 - цифровой вход SPDIF
+            Input& in = g_in[g_nin];
+            in.len = 0;
+            if (!findInPath(g_wid[a].nid, nid, 0, in.path, in.len)) continue;
+            u32 cfg = 0;
+            codecCmd(g_codec, nid, VERB_GET_CFG_DEF, 0, &cfg);
+            in.src = input::Source();
+            in.src.kind = kind;
+            in.src.sense = kind != input::BUILTIN && (getParam(nid, PARAM_PIN_CAP) & 0x4) && !(cfg & 0x100);
+            in.src.present = in.src.sense && pinPlugged(nid);
+            ++g_nin;
+            break;
         }
     }
-    if (!bestLen) return;
-    // findInPath ставит sel на последнем удачном проходе; пройдём ещё раз по лучшему пути.
-    u8 tmp[8]; int tl = 0;
-    findInPath(bestPath[0], bestPath[bestLen - 1], 0, tmp, tl);
-    for (int i = 0; i < bestLen; ++i) {
-        int nid = bestPath[i];
-        Widget* w = findWidget(nid);
-        codecCmd(g_codec, nid, VERB_SET_POWER, 0, nullptr);
-        if (w && (w->type == WT_SELECTOR || (w->type == WT_ADC && w->connCount > 1)))
-            codecCmd(g_codec, nid, VERB_SET_CONN_SEL, w->sel, nullptr);
-        unmute(nid);
+    input::Source s[MAX_IN];
+    for (int i = 0; i < g_nin; ++i) s[i] = g_in[i].src;
+    const int k = input::choose(s, g_nin);
+    if (k >= 0) selectInput(k);
+}
+
+// Зовёт только поток звука: команды кодеку идут по одной.
+void pollInput() {
+    if (g_nin < 2 || g_adc < 0) return;
+    const u64 hz = pit::hz() ? pit::hz() : 100, now = pit::ticks();
+    if (now - g_inTick < hz / 2) return;
+    g_inTick = now;
+    input::Source s[MAX_IN];
+    for (int i = 0; i < g_nin; ++i) {
+        if (g_in[i].src.sense) g_in[i].src.present = pinPlugged(g_in[i].path[g_in[i].len - 1]);
+        s[i] = g_in[i].src;
     }
-    g_adc = bestPath[0];
-    g_inPin = bestPath[bestLen - 1];
-    g_inKind = bestKind;
-    // Пин на вход; микрофону питание VREF 80%, если пин его умеет.
-    u32 pcap = getParam(g_inPin, PARAM_PIN_CAP);
-    u32 ctl = 0x20;
-    if (bestKind <= 2 && (pcap & (1u << 10))) ctl |= 0x04;
-    codecCmd(g_codec, g_inPin, VERB_SET_PIN_CTL, ctl, nullptr);
+    const int k = input::choose(s, g_nin);
+    if (k >= 0 && k != g_inNow) selectInput(k);
 }
 
 // Все выходные гнёзда, а не одно лучшее: иначе на ноутбуке звук только в динамиках,
@@ -640,13 +698,11 @@ void setupCaptureStream(u32 iss) {
     w16(inReg(SD_LVI), (u16)(BDL_ENTRIES - 1));
     w32(inReg(SD_BDPL), (u32)(g_inBdlPhys & 0xFFFFFFFF));
     w32(inReg(SD_BDPU), (u32)(g_inBdlPhys >> 32));
-    constexpr u16 FMT = (1u << 4) | 1u;          // 48 кГц, 16 бит, стерео
-    w16(inReg(SD_FMT), FMT);
-    codecCmd(g_codec, g_adc, VERB_SET_FORMAT, FMT, nullptr);
-    constexpr u32 TAG = 2;
+    w16(inReg(SD_FMT), (u16)IN_FMT);
+    codecCmd(g_codec, g_adc, VERB_SET_FORMAT, IN_FMT, nullptr);
     u32 ctl = r32(inReg(SD_CTL)) & 0x000FFFFF;
-    w32(inReg(SD_CTL), ctl | (TAG << 20));
-    codecCmd(g_codec, g_adc, VERB_SET_STREAM, (TAG << 4) | 0, nullptr);
+    w32(inReg(SD_CTL), ctl | (IN_TAG << 20));
+    codecCmd(g_codec, g_adc, VERB_SET_STREAM, IN_TAG << 4, nullptr);
     w8(inReg(SD_STS), 0x1C);
 }
 
@@ -904,7 +960,7 @@ void initLinkClock() {
 bool bringUp(const pci::Device& dev) {
     g_mmio = nullptr; g_ready = false;
     g_codec = -1; g_dac = -1; g_pin = -1; g_vendor = 0; g_nwid = 0;
-    g_capOn = false; g_adc = -1; g_inPin = -1; g_inKind = 0;
+    g_capOn = false; g_adc = -1; g_inPin = -1; g_inKind = 0; g_nin = 0; g_inNow = -1;
 
     u64 base = pci::bar(dev, 0);
     if (!base) { g_name = "нет BAR"; return false; }
@@ -1033,6 +1089,7 @@ void pump() {
     if (!g_ready) return;
     captureDrain();
     pollJack();
+    pollInput();
     u32 play = r32(sdReg(SD_LPIB)) % RING_BYTES;
     u32 lead = (g_writePos + RING_BYTES - play) % RING_BYTES;
     // Голова записи позади играющего места: поток опоздал. Карта сыграла тишину из

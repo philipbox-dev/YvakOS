@@ -3,6 +3,7 @@
 // с сиянием. Под окном во весь экран всё останавливается.
 #include "winter_desk.hpp"
 #include "applist.hpp"
+#include "../drivers/hwinfo.hpp"
 #include "../framebuffer.hpp"
 #include "../ui/parallel.hpp"
 #include "../ui/winter_sim.hpp"
@@ -15,6 +16,12 @@ constexpr float TAU = 6.2831853f;
 u32 mix(u32 a, u32 b, float t) {
     u32 k = (u32)(fclamp(t, 0, 1) * 256), i = 256 - k;
     return ((((a & 0xFF00FFu) * i + (b & 0xFF00FFu) * k) >> 8) & 0xFF00FFu) | ((((a & 0x00FF00u) * i + (b & 0x00FF00u) * k) >> 8) & 0x00FF00u);
+}
+u64 usNow() {
+    u32 lo, hi;
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    const u64 hz = hw::cpu().tscHz;
+    return hz > 1000000 ? ((u64)hi << 32 | lo) / (hz / 1000000) : wm::nowMs() * 1000;
 }
 u32 noise2(int x, int y) { u32 h = (u32)x * 374761393u + (u32)y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return h ^ (h >> 16); }
 float smoothNoise(float x, float y) {
@@ -30,12 +37,15 @@ float ridge(float x, float seed, int octaves) {
     return s;
 }
 
+// Сияние обновляется целиком, но клетки без него и клетки под окнами не трогаем.
+constexpr int CELLS_X = 12, CELLS_Y = 10;
+
 // Один монитор: кусок обоев и его неподвижная копия.
-struct View { Surface out, base; Rect logical; float u; int w, h; u32* curtain = nullptr; };
+struct View { Surface out, base; Rect logical; float u; int w, h; bool lit[CELLS_X * CELLS_Y] = {}; };
 View g_view[fb::MAX_OUTPUTS];
 int g_views = 0;
 int g_scene = SCENE_NONE;
-u64 g_t0 = 0, g_last = 0;
+u64 g_t0 = 0, g_last = 0, g_every = 100;      // раз в сколько мс двигать сияние
 int g_frame = 0;
 
 float horizon(const View& v) { return (float)v.h * (g_scene == SCENE_AURORA ? 0.60f : 0.64f); }
@@ -246,8 +256,9 @@ void buildEvening(View& v) {
 
 // --- сияние ---
 
-constexpr int CW = 256, CH = 72;
-u32 g_curtain[CW * CH];
+constexpr int CW = 256, CH = 96;
+struct Node { u16 c[3]; };                  // красный, зелёный, синий: 8 бит и ещё 4 после запятой
+Node g_curtain[CW * CH];
 
 void curtain(float t) {
     for (int x = 0; x < CW; ++x) {
@@ -256,7 +267,7 @@ void curtain(float t) {
         for (int layer = 0; layer < 3; ++layer) {
             float L = (float)layer, sway = fx * (5.2f + L * 1.7f) + t * (0.11f - L * 0.05f) + L * 2.1f;
             float foot = 0.62f - L * 0.13f + 0.15f * sinf_(sway) + 0.06f * sinf_(sway * 2.3f + t * 0.17f);
-            float rays = 0.45f + 0.55f * smoothNoise(fx * (34 + L * 11) + t * 0.42f + 3 * sinf_(sway), L * 7 + t * 0.12f);
+            float rays = 0.45f + 0.55f * smoothNoise(fx * (34 + L * 11) + t * 0.20f + 3 * sinf_(sway), L * 7 + t * 0.10f);
             float body = fclamp(0.35f + 0.9f * sinf_(fx * 3.1f + L * 1.9f + t * 0.07f), 0.05f, 1) * rays * (0.95f - L * 0.2f), tall = 0.30f + 0.2f * rays;
             for (int y = 0; y < CH; ++y) {
                 float up = foot - (float)y / CH;
@@ -267,40 +278,60 @@ void curtain(float t) {
             }
         }
         for (int y = 0; y < CH; ++y) {
-            auto c = [&](int i) { return (u32)iclamp((int)acc[y][i], 0, 255); };
-            g_curtain[y * CW + x] = c(0) << 16 | c(1) << 8 | c(2);
+            for (int i = 0; i < 3; ++i) g_curtain[y * CW + x].c[i] = (u16)iclamp((int)(acc[y][i] * 16), 0, 255 * 16);
         }
     }
 }
 
+// Три цвета идут в одном u64, по 21 биту на цвет: 12 бит после запятой, 8 целых и один под
+// переполнение. Так на точку уходит одно сложение на все цвета сразу.
+constexpr int FRAC = 12;
+constexpr u64 OVER = 1ull << 20 | 1ull << 41 | 1ull << 62;
+u64 pack(i64 r, i64 g, i64 b) { return (u64)(r * (1ll << 42) + g * (1ll << 21) + b); }
+
 struct SkyJob { View* v; int top, bottom, left, right; bool mirror; };
 void skyRows(int piece, int, void* ctx) {
+    static const u8 BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
     SkyJob& j = *static_cast<SkyJob*>(ctx);
     Surface &o = j.v->out, &b = j.v->base;
     int k = o.scale, n = par::pieces(), y0 = j.top + (j.bottom - j.top) * piece / n, y1 = j.top + (j.bottom - j.top) * (piece + 1) / n;
     float hz = horizon(*j.v) * (float)k;
+    const u32 step = (u32)(((u64)(CW - 1) << 16) / (u32)o.w);
     for (int y = y0; y < y1; ++y) {
         float f, power;
         if (j.mirror) { float d = ((float)y - hz) / ((float)o.h - hz); f = 1 - d * 0.95f; power = 0.55f * (1 - d * 0.6f); }
         else { f = (float)y / hz; power = 1; }
         float cy = fclamp(f, 0, 0.999f) * (CH - 1);
-        int iy = (int)cy; u32 fy = (u32)((cy - (float)iy) * 256);
-        const u32 *r0 = j.v->curtain + iy * CW, *r1 = j.v->curtain + imin(iy + 1, CH - 1) * CW;
-        const u32* src = b.row(y); u32* dst = o.row(y);
-        u32 step = (u32)(((u64)(CW - 1) << 16) / (u32)o.w), pos = 0, pw = (u32)(power * 256);
+        int iy = (int)cy; u32 fy = (u32)((cy - (float)iy) * 256), pw = (u32)(power * 256);
+        const Node *r0 = g_curtain + iy * CW, *r1 = g_curtain + imin(iy + 1, CH - 1) * CW;
+        u32 pos = 0;
         if (j.mirror) pos = (u32)(fclamp(1.5f + 1.5f * sinf_((float)y * 0.21f / (float)k), 0, 3) * 65536);
         pos += step * (u32)j.left;
-        for (int x = j.left; x < j.right; ++x, pos += step) {
+        // Дрожь меньше ступени яркости: без неё на плавном небе видны полосы.
+        u64 dither[4];
+        for (int i = 0; i < 4; ++i) { i64 d = (i64)BAYER[y & 3][i] << (FRAC - 4); dither[i] = pack(d, d, d); }
+        auto node = [&](u32 ix, int c) { return (i32)(((r0[ix].c[c] * (256 - fy) + r1[ix].c[c] * fy) * pw) >> 8); };
+        const u32* src = b.row(y); u32* dst = o.row(y);
+        for (int x = j.left; x < j.right;) {
             u32 ix = pos >> 16; if (ix > CW - 2) ix = CW - 2;
-            u32 fx = (pos >> 8) & 255, s = src[x];
-            if (!(s >> 24)) { dst[x] = s | 0xFF000000u; continue; }          // горы и деревья: метка в альфе
-            auto bl = [&](u32 m, int sh) {
-                u32 a = (r0[ix] >> sh & 255) * (256 - fx) + (r0[ix + 1] >> sh & 255) * fx, c = (r1[ix] >> sh & 255) * (256 - fx) + (r1[ix + 1] >> sh & 255) * fx;
-                u32 v = ((a >> 8) * (256 - fy) + (c >> 8) * fy) >> 8;
-                v = (s >> sh & 255) + (v * pw >> 8);
-                return (v > 255 ? 255 : v) & m;
-            };
-            dst[x] = 0xFF000000u | bl(255, 16) << 16 | bl(255, 8) << 8 | bl(255, 0);
+            const u32 at = pos - (ix << 16);
+            const int run = at >= 65536 ? j.right - x : imin(j.right - x, (int)((65536 - at + step - 1) / step));
+            i64 from[3], by[3];
+            for (int c = 0; c < 3; ++c) {
+                const i64 a = node(ix, c), d = node(ix + 1, c) - a;
+                from[c] = a + d * (i64)(at < 65536 ? at : 65536) / 65536; by[c] = at >= 65536 ? 0 : d * (i64)step / 65536;
+            }
+            u64 glow = pack(from[0], from[1], from[2]);
+            const u64 add = pack(by[0], by[1], by[2]);
+            for (int e = x + run; x < e; ++x, glow += add) {
+                const u32 s = src[x];
+                if (!(s >> 24)) { dst[x] = s | 0xFF000000u; continue; }  // горы и деревья: метка в альфе
+                u64 v = glow + dither[x & 3] + ((u64)(s >> 16 & 255) << (42 + FRAC) | (u64)(s >> 8 & 255) << (21 + FRAC) | (u64)(s & 255) << FRAC);
+                const u64 m = v & OVER;
+                v |= m - (m >> 8);
+                dst[x] = 0xFF000000u | (u32)(v >> (42 + FRAC) & 255) << 16 | (u32)(v >> (21 + FRAC) & 255) << 8 | (u32)(v >> FRAC & 255);
+            }
+            pos += step * (u32)run;
         }
     }
 }
@@ -358,13 +389,6 @@ void changed(const View& v, Rect r) {
     wm::damage(d);
 }
 
-// Сияние обновляется плитками. Раньше двенадцать раз в секунду пересчитывался и уходил на
-// монитор весь экран: на двух 4K это съедало больше двух ядер, и тормозило всё остальное.
-// Теперь у монитора своя копия занавеса, и за раз в неё переносятся только плитки, которые
-// разошлись с настоящим сильнее всех. Небо рисуется по копии, поэтому швов нет.
-constexpr int TILE_X = 16, TILE_Y = 9, TILES = TILE_X * TILE_Y, TILE_W = CW / TILE_X, TILE_H = CH / TILE_Y;
-constexpr int TILES_PER_TICK = 14, TILE_DIFF = 5;
-
 void drawSky(View& v, Rect px, bool mirror) {
     px = px.intersect(Rect(0, 0, v.out.w, v.out.h));
     if (px.empty()) return;
@@ -373,40 +397,20 @@ void drawSky(View& v, Rect px, bool mirror) {
 }
 
 void redrawAurora(View& v) {
-    if (!v.curtain) return;
-    memcpy(v.curtain, g_curtain, sizeof(g_curtain));
     int hz = (int)(horizon(v) * (float)v.out.scale);
     drawSky(v, Rect(0, 0, v.out.w, hz), false);
     drawSky(v, Rect(0, hz, v.out.w, v.out.h - hz), true);
 }
 
-int tileDiff(const View& v, int tx, int ty) {
-    int worst = 0;
-    for (int y = ty * TILE_H; y < (ty + 1) * TILE_H; ++y) for (int x = tx * TILE_W; x < (tx + 1) * TILE_W; ++x) {
-        u32 a = v.curtain[y * CW + x], b = g_curtain[y * CW + x];
-        if (a == b) continue;
-        for (int sh = 0; sh < 24; sh += 8) worst = imax(worst, iabs((int)(a >> sh & 255) - (int)(b >> sh & 255)));
-    }
-    return worst;
+// Есть ли сияние в куске экрана (px). Рябь берёт цвет до трёх узлов правее.
+bool litCell(const View& v, Rect px, float hz, bool mirror) {
+    auto row = [&](int y) { float f = mirror ? 1 - ((float)y - hz) / ((float)v.out.h - hz) * 0.95f : (float)y / hz; return iclamp((int)(f * (CH - 1)), 0, CH - 1); };
+    int a = row(px.y), b = row(px.bottom()), y0 = imax(0, imin(a, b) - 1), y1 = imin(CH - 1, imax(a, b) + 1);
+    int x0 = imax(0, px.x * (CW - 1) / v.out.w - 1), x1 = imin(CW - 1, px.right() * (CW - 1) / v.out.w + 5);
+    for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) { const Node& c = g_curtain[y * CW + x]; if (c.c[0] + c.c[1] + c.c[2] > 16) return true; }
+    return false;
 }
-
-// Где плитка видна: кусок неба и его отражение, в точках монитора (px) с запасом на соседние узлы.
-Rect tileSky(const View& v, int tx, int ty) {
-    float hz = horizon(v) * (float)v.out.scale, sx = (float)v.out.w / (CW - 1), sy = hz / (CH - 1);
-    int x0 = ifloor((float)(tx * TILE_W - 1) * sx), x1 = iceil((float)((tx + 1) * TILE_W) * sx) + 1;
-    int y0 = ifloor((float)(ty * TILE_H - 1) * sy), y1 = ty == TILE_Y - 1 ? (int)hz : iceil((float)((ty + 1) * TILE_H) * sy) + 1;
-    return Rect(x0, y0, x1 - x0, y1 - y0).intersect(Rect(0, 0, v.out.w, (int)hz));
-}
-Rect tileWater(const View& v, int tx, int ty) {
-    float hz = horizon(v) * (float)v.out.scale, sx = (float)v.out.w / (CW - 1), deep = ((float)v.out.h - hz) / 0.95f;
-    // Рябь сдвигает отражение на три узла занавеса влево.
-    int x0 = ifloor((float)(tx * TILE_W - 5) * sx), x1 = iceil((float)((tx + 1) * TILE_W) * sx) + 1;
-    float f0 = (float)(ty * TILE_H - 1) / (CH - 1), f1 = (float)((ty + 1) * TILE_H) / (CH - 1);
-    int y0 = ty == TILE_Y - 1 ? (int)hz : ifloor(hz + (1 - f1) * deep) - 1, y1 = ty == 0 ? v.out.h : iceil(hz + (1 - f0) * deep) + 1;
-    return Rect(x0, y0, x1 - x0, y1 - y0).intersect(Rect(0, (int)hz, v.out.w, v.out.h - (int)hz));
-}
-
-Rect tileOnScreen(const View& v, Rect px) {
+Rect cellOnScreen(const View& v, Rect px) {
     int k = v.out.scale, x = px.x / k, y = px.y / k;
     return Rect(x, y, (px.right() + k - 1) / k - x, (px.bottom() + k - 1) / k - y);
 }
@@ -420,24 +424,23 @@ bool underWindow(const View& v, Rect r) {
 }
 
 void stepAurora(View& v) {
-    if (!v.curtain) return;
-    int diff[TILES];
-    for (int i = 0; i < TILES; ++i) diff[i] = tileDiff(v, i % TILE_X, i / TILE_X);
-    for (int n = 0; n < TILES_PER_TICK;) {
-        int best = 0;
-        for (int i = 1; i < TILES; ++i) if (diff[i] > diff[best]) best = i;
-        if (diff[best] < TILE_DIFF) break;
-        diff[best] = 0;
-        int tx = best % TILE_X, ty = best / TILE_X;
-        Rect sky = tileSky(v, tx, ty), water = tileWater(v, tx, ty);
-        bool noSky = underWindow(v, tileOnScreen(v, sky)), noWater = underWindow(v, tileOnScreen(v, water));
-        if (noSky && noWater) continue;          // за окном: догонит, когда окно уйдёт
-        for (int y = ty * TILE_H; y < (ty + 1) * TILE_H; ++y) memcpy(v.curtain + y * CW + tx * TILE_W, g_curtain + y * CW + tx * TILE_W, TILE_W * sizeof(u32));
-        drawSky(v, sky, false);
-        drawSky(v, water, true);
-        if (!noSky) changed(v, tileOnScreen(v, sky));
-        if (!noWater) changed(v, tileOnScreen(v, water));
-        ++n;
+    const float horizonPx = horizon(v) * (float)v.out.scale;
+    const int hz = (int)horizonPx, skyRowsN = CELLS_Y * 6 / 10;
+    for (int cy = 0; cy < CELLS_Y; ++cy) {
+        const bool mirror = cy >= skyRowsN;
+        const int part = mirror ? cy - skyRowsN : cy, parts = mirror ? CELLS_Y - skyRowsN : skyRowsN, top = mirror ? hz : 0, tall = mirror ? v.out.h - hz : hz;
+        const int k = v.out.scale, y0 = top + tall * part / parts, y1 = top + tall * (part + 1) / parts;
+        Rect run;                                    // соседние клетки рисуются одним куском
+        auto flush = [&]() { if (!run.empty()) { drawSky(v, run, mirror); changed(v, cellOnScreen(v, run)); } run = Rect(); };
+        for (int cx = 0; cx < CELLS_X; ++cx) {
+            const int x0 = v.w * cx / CELLS_X * k, x1 = v.w * (cx + 1) / CELLS_X * k;
+            Rect px(x0, y0, x1 - x0, y1 - y0);
+            bool &was = v.lit[cy * CELLS_X + cx], now = litCell(v, px, horizonPx, mirror);
+            if ((!was && !now) || underWindow(v, cellOnScreen(v, px))) { was |= now; flush(); continue; }
+            was = now;
+            run = run.empty() ? px : run.unite(px);
+        }
+        flush();
     }
 }
 
@@ -466,7 +469,6 @@ void animate(View& v, float t, bool all) {
 void dropViews() {
     for (int i = 0; i < g_views; ++i) {
         g_view[i].base.release();
-        if (g_view[i].curtain) { freeBytes(g_view[i].curtain); g_view[i].curtain = nullptr; }
     }
     g_views = 0;
 }
@@ -478,7 +480,7 @@ bool addView(Surface& s, Rect px, int k, Rect logical) {
     v.logical = logical; v.w = logical.w; v.h = logical.h; v.u = (float)logical.h / 1080.0f;
     if (!v.base.alloc(px.w, px.h)) return false;
     v.base.scale = k;
-    v.curtain = g_scene == SCENE_AURORA ? static_cast<u32*>(allocBytes(sizeof(g_curtain))) : nullptr;
+    for (bool& c : v.lit) c = true;
     if (g_scene == SCENE_AURORA) buildAurora(v); else buildEvening(v);
     for (int y = 0; y < px.h; ++y) { const u32* a = v.out.row(y); u32* b = v.base.row(y); for (int x = 0; x < px.w; ++x) b[x] = a[x]; }
     ++g_views;
@@ -521,12 +523,18 @@ void applyWallScene() {
 void wallSceneTick() {
     if (!g_views || wm::lowPower()) return;
     u64 now = wm::nowMs();
-    if (now - g_last < (g_scene == SCENE_AURORA ? 80u : 50u)) return;
+    if (now - g_last < (g_scene == SCENE_AURORA ? g_every : 50u)) return;
     g_last = now;
     if (sessionActive()) return;
     ++g_frame;
     float t = (float)(now - g_t0) / 1000.0f;
     if (g_scene == SCENE_AURORA) curtain(t);
+    const u64 from = usNow();
     for (int i = 0; i < g_views; ++i) if (!hiddenByWindow(g_view[i].logical)) animate(g_view[i], t, false);
+    // Обои не должны греть ноутбук: на рисование не больше двадцатой доли одного ядра.
+    if (g_scene == SCENE_AURORA) {
+        const u64 want = (usNow() - from) * 20 / 1000;
+        g_every = (g_every * 7 + (want < 100 ? 100 : want > 400 ? 400 : want)) / 8;
+    }
 }
 }

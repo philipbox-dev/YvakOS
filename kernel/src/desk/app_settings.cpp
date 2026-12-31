@@ -28,6 +28,7 @@
 #include "../drivers/board.hpp"
 #include "../framebuffer.hpp"
 #include "../net/net.hpp"
+#include "../net/ntp.hpp"
 #include "../net/wifi.hpp"
 #include "../net/iwlwifi.hpp"
 #include "../net/wificard.hpp"
@@ -68,14 +69,16 @@ const ShellOpt SHELL_OPTS[] = {
     { "Разделы Пуска справа", "start.right", 0 },
     { "Пуск открывается на всех программах", "start.all", 0 },
     { "Спрашивать перед выключением", "power.ask", 1 },
-    { "Плашка раскладки посреди экрана", "osd.layout", 1 },
+    { "Открывать прошлые окна после входа", "session.restore", 1 },
+    { "Номер рабочего стола на панели", "bar.desks", 1 },
     { "Плашка громкости", "osd.volume", 1 },
+    { "Проверка орфографии", "spell.on", 1 },
     { "Всплывающие уведомления", "notify.popup", 1 },
     { "Уведомления держатся дольше", "notify.long", 0 },
 };
 constexpr int SHELL_N = sizeof(SHELL_OPTS) / sizeof(SHELL_OPTS[0]);
 // Страницы из settings_pages идут сразу за Оформлением, как в KDE.
-enum Page { P_LOOK, P_EXTRA, P_EXTRA_END = P_EXTRA + EXTRA_PAGES - 1, P_DISPLAY, P_MOUSE, P_NET, P_ACCOUNT, P_SOUND, P_TIME, P_KEYS, P_TASKBAR, P_SHELL, P_STORAGE, P_SYSTEM, P_ABOUT, P_COUNT };
+enum Page { P_LOOK, P_EXTRA, P_EXTRA_END = P_EXTRA + EXTRA_PAGES - 1, P_DISPLAY, P_MOUSE, P_NET, P_ACCOUNT, P_SOUND, P_TIME, P_TASKBAR, P_SHELL, P_STORAGE, P_SYSTEM, P_ABOUT, P_COUNT };
 
 // Заголовок по странице, а не по номеру в массиве: страниц из settings_pages.cpp
 // становится больше, и массив с пустыми местами под них разъезжался.
@@ -88,7 +91,6 @@ const char* pageTitle(int page) {
         case P_ACCOUNT: return "Учётная запись";
         case P_SOUND: return "Звук";
         case P_TIME: return "Дата и время";
-        case P_KEYS: return "Клавиатура";
         case P_TASKBAR: return "Панель задач";
         case P_SHELL: return "Интерфейс";
         case P_STORAGE: return "Хранилище";
@@ -170,7 +172,7 @@ constexpr int NTZ = sizeof(TZS) / sizeof(TZS[0]);
 class Settings : public Form {
 public:
     NavList* nav;
-    int navPage[32] = {};
+    int navPage[NavList::MAX] = {};
     int page = 0;
 
     Rect themeR[3], accWallR, accR[ACCENT_COUNT], styleR[MAX_THEME_CARDS], themeEditR;
@@ -214,18 +216,18 @@ public:
     Button* bTest[4];
     // Строки выводов звука рисуются заново на каждом кадре: гарнитуру могут воткнуть,
     // пока страница открыта, а старый выпадающий список об этом не узнавал.
-    static constexpr int MAX_OUTS = 9, OUT_ROW_H = 60;
+    static constexpr int MAX_OUTS = 10, OUT_ROW_H = 60, OUT_ROW_BT = -2;
     Rect outR[MAX_OUTS];
     int outIdx[MAX_OUTS] = {};   // номер карты HDA, -1 это USB
 
     Dropdown* tz;
     TextField *fDate, *fTime;
     Button* bSetTime;
+    Switch* ntpSw;
+    Switch* lanSw;                     // программы Linux видны из сети
     Switch* sw24;
 
-    Segmented* layoutSeg;
 
-    Switch* pinSw[16];
     Segmented* barPosSeg;
     Segmented* barStyleSeg;
     Slider* barSizeSl;
@@ -235,9 +237,10 @@ public:
     Switch* barSw[BAR_SW];
     Switch* shellSw[SHELL_N];
     Switch* liveSw;
-    int npin = 0;
+    bool pinMore = false;      // раскрыт список того, что можно закрепить
+    int pinHover = -1;
 
-    Button* bSave;
+    Button *bSave, *bBackup;
     Button *bOpenAbout, *bOpenUpdate;
 
     Segmented* scaleSeg;
@@ -258,7 +261,6 @@ public:
     Switch* bar2Sw;
     Segmented* bar2PosSeg;
     Slider* bar2SizeSl;
-    Button* bHotkeys;
     Dropdown* startDrop;
     TextField* startLabelF;
     Button* bStartPic;
@@ -345,12 +347,15 @@ public:
 
         nav->add("Устройства", "", true);
         addNavPage("Мышь и тачпад", "mouse-pointer-2", P_MOUSE);
-        addNavPage("Клавиатура", "keyboard", P_KEYS);
+        addNavPage(extraPageTitle(15), extraPageIcon(15), P_EXTRA + 15); // Клавиатура
+        addNavPage(extraPageTitle(16), extraPageIcon(16), P_EXTRA + 16); // Сочетания клавиш
+        addNavPage(extraPageTitle(14), extraPageIcon(14), P_EXTRA + 14); // Bluetooth
         addNavPage(extraPageTitle(9), extraPageIcon(9), P_EXTRA + 9); // Сенсорный экран
         { acpi::Battery b; if (acpi::battery(b)) addNavPage(extraPageTitle(10), extraPageIcon(10), P_EXTRA + 10); }   // Батарея
 
         nav->add("Сеть", "", true);
         addNavPage("Сеть", "network", P_NET);
+        addNavPage(extraPageTitle(13), extraPageIcon(13), P_EXTRA + 13); // Вход по SSH
 
         nav->add("Пользователь", "", true);
         addNavPage("Учётная запись", "user", P_ACCOUNT);
@@ -410,6 +415,10 @@ public:
         fTime = add(new TextField("ЧЧ:ММ"));
         bSetTime = add(new Button("Установить", BTN_PRIMARY, "check"));
         bSetTime->onClick = [self]() { self->setTime(); };
+        lanSw = add(new Switch(net::guestLan()));
+        lanSw->onChange = [self]() { setCfgInt("net.linuxLan", self->lanSw->on); net::setGuestLan(self->lanSw->on); };
+        ntpSw = add(new Switch(yvak::net::ntp::enabled()));
+        ntpSw->onChange = [self]() { self->setAutoTime(self->ntpSw->on); };
         fillTime();
 
         bar2Sw = add(new Switch(secondBarOn()));
@@ -422,8 +431,6 @@ public:
         bar2Sw->onChange = applySecondBar;
         bar2PosSeg->onChange = [self](int) { setSecondBar(self->bar2Sw->on, self->bar2PosSeg->selected, self->bar2SizeSl->value); self->invalidate(); };
         bar2SizeSl->onChange = applySecondBar;
-        bHotkeys = add(new Button("Изменить сочетания…", BTN_PRIMARY, "keyboard"));
-        bHotkeys->onClick = []() { openHotkeyEditor(); };
         startDrop = add(new Dropdown());
         for (int i = 0; i < startIconCount(); ++i) startDrop->add(startIconLabel(i));
         startDrop->selected = startIconIndex();
@@ -500,22 +507,10 @@ public:
         liveSw = add(new Switch(liveWallpaper()));
         liveSw->onChange = [self]() { setLiveWallpaper(self->liveSw->on); self->invalidate(); };
 
-        layoutSeg = add(new Segmented());
-        layoutSeg->add("English (US)");
-        layoutSeg->add("Русская");
-        layoutSeg->selected = keyboard::layout() == keyboard::Layout::RU ? 1 : 0;
-        layoutSeg->onChange = [](int i) { keyboard::setLayout(i ? keyboard::Layout::RU : keyboard::Layout::US); setCfgInt("layout", i); taskbarChanged(); };
-
-        for (int i = 0; i < appCount() && npin < 16; ++i) {
-            pinSw[npin] = add(new Switch(isPinned(appAt(i)->id)));
-            pinSw[npin]->tag = i;
-            Switch* sw = pinSw[npin];
-            sw->onChange = [sw]() { setPinned(appAt(sw->tag)->id, sw->on); };
-            ++npin;
-        }
-
         bSave = add(new Button("Сохранить на диск сейчас", BTN_PRIMARY, "save"));
         bSave->onClick = [self]() { bool ok = fs::sync(); notify("Хранилище", ok ? "Все файлы записаны на диск." : "Не удалось записать на диск.", "hard-drive", ok ? N_OK : N_ERROR); self->invalidate(); };
+        bBackup = add(new Button("Резервные копии", BTN_SECONDARY, "archive"));
+        bBackup->onClick = []() { launch("backup"); };
         bOpenAbout = add(new Button("Открыть \"О системе\"", BTN_SECONDARY, "info"));
         bOpenAbout->onClick = []() { launch("about"); };
         bOpenUpdate = add(new Button("Обновление системы", BTN_PRIMARY, "refresh-cw"));
@@ -851,8 +846,63 @@ public:
         });
     }
 
+    // Закреплённые программы: плитки со значками, щелчок убирает, "+" показывает остальные.
+    static constexpr int PIN_TILE = 48, PIN_STEP = 56, PIN_CAPTION = 34, MAX_PINS = 16;
+    int pinCols() const { return imax(1, (cw() + PIN_STEP - PIN_TILE) / PIN_STEP); }
+    int pinRows(int n) const { return (n + pinCols() - 1) / pinCols(); }
+    int pinHeight() const {
+        const int top = pinRows(pinnedCount() + 1) * PIN_STEP + PIN_CAPTION;
+        return pinMore ? top + pinRows(appCount() - pinnedCount()) * PIN_STEP : top;
+    }
+    Rect pinTile(int i, int x, int y) const { return Rect(x + i % pinCols() * PIN_STEP, y + i / pinCols() * PIN_STEP, PIN_TILE, PIN_TILE); }
+    // Плитка под курсором: номер программы, PIN_PLUS или -1.
+    static constexpr int PIN_PLUS = -2;
+    template <typename F> void eachPin(int x, int y, F f) const {
+        int k = 0;
+        for (; k < pinnedCount(); ++k) for (int a = 0; a < appCount(); ++a) if (eq(appAt(a)->id, pinnedAt(k))) f(a, pinTile(k, x, y), true);
+        f(PIN_PLUS, pinTile(k, x, y), false);
+        if (!pinMore) return;
+        const int low = y + pinRows(k + 1) * PIN_STEP + PIN_CAPTION;
+        int m = 0;
+        for (int a = 0; a < appCount(); ++a) if (!isPinned(appAt(a)->id)) f(a, pinTile(m++, x, low), false);
+    }
+    void paintPins(Painter& p, int x, int y) {
+        const Theme& t = theme();
+        const Fonts& F = fonts();
+        p.text(x, y - 24, "Закреплённые программы", F.body, t.textDim);
+        eachPin(x, y, [&](int a, Rect r, bool pinned) {
+            const bool hot = a == pinHover;
+            p.fillRound(r, RADIUS_S, hot ? t.hover : t.card);
+            p.strokeRound(r, RADIUS_S, 2, hot ? t.accent : pinned ? t.ink : t.divider);
+            if (a == PIN_PLUS) p.iconCentered(pinMore ? "chevron-up" : "plus", 22, r, t.text);
+            else p.icon(appAt(a)->icon, 32, r.x + 8, r.y + 8);
+        });
+        char s[128];
+        const char* hint = pinMore ? "Верхний ряд на панели, нижние можно добавить" : "Щёлкните по значку, чтобы убрать его с панели";
+        if (pinHover == PIN_PLUS) hint = pinMore ? "Свернуть список" : "Добавить программу";
+        if (pinHover >= 0) {
+            const bool on = isPinned(appAt(pinHover)->id);
+            scopy(s, ui::locale::tr(appAt(pinHover)->name), sizeof(s));
+            const int l = (int)strlen(s);
+            scopy(s + l, ui::locale::part(on ? ": убрать с панели" : pinnedCount() >= MAX_PINS ? ": на панели уже 16 программ" : ": закрепить на панели"), (int)sizeof(s) - l);
+            hint = s;
+        }
+        p.textIn(Rect(x, y + pinRows(pinnedCount() + 1) * PIN_STEP - 2, cw(), 24), hint, F.small, t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+    }
+    bool pinMouse(const MouseEvent& e) {
+        int hit = -1;
+        if (e.type != MOUSE_LEAVE && e.y >= 96) eachPin(cx(), 108 - scroll + BAR_PIN_Y, [&](int a, Rect r, bool) { if (r.contains(e.x, e.y)) hit = a; });
+        if (hit != pinHover) { pinHover = hit; invalidate(); }
+        if (hit == -1 || e.type != MOUSE_DOWN || e.button != BTN_LEFT) return false;
+        if (hit == PIN_PLUS) pinMore = !pinMore;
+        else setPinned(appAt(hit)->id, !isPinned(appAt(hit)->id));
+        pinHover = -1;
+        layout(); invalidate();
+        return true;
+    }
+
     // Карточка "Кнопка Пуск" идёт последней на странице панели.
-    int startCardY() const { return BAR_PIN_Y + npin * 46 + 16 + (fb::outputCount() > 1 ? 184 : 0); }
+    int startCardY() const { return BAR_PIN_Y + pinHeight() + 16 + (fb::outputCount() > 1 ? 184 : 0); }
 
     void applyBar() {
         BarLook l;
@@ -881,6 +931,28 @@ public:
         fTime->setText(b);
     }
 
+    void setAutoTime(bool on) {
+        setCfgInt("ntp.auto", on ? 1 : 0);
+        yvak::net::ntp::setEnabled(on);
+        ntpSw->on = on;
+        invalidate();
+    }
+
+    // Что сказать под переключателем: когда сверяли, с кем, или почему не вышло.
+    void autoTimeText(char* out, int cap) {
+        out[0] = 0;
+        if (!ntpSw->on) { scat2(out, "Выключено, часы идут по компьютеру.", cap); return; }
+        yvak::net::ntp::State s = yvak::net::ntp::state();
+        if (s.error[0]) { scat2(out, "Не получилось: ", cap); scat2(out, s.error, cap); return; }
+        if (!s.synced) { scat2(out, "Сверю, как только появится сеть.", cap); return; }
+        rtc::DateTime d = rtc::localFromEpoch(s.at);
+        char hm[8] = { (char)('0' + d.hour / 10), (char)('0' + d.hour % 10), ':', (char)('0' + d.minute / 10), (char)('0' + d.minute % 10), 0 };
+        scat2(out, "Сверено в ", cap);
+        scat2(out, hm, cap);
+        scat2(out, ", ", cap);
+        scat2(out, s.server, cap);
+    }
+
     void setTime() {
         const char* d = fDate->value(); const char* t = fTime->value();
         auto num = [](const char*& p) { int v = 0; while (*p && (*p < '0' || *p > '9')) ++p; while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0'); return v; };
@@ -893,6 +965,7 @@ public:
             return;
         }
         dt.weekday = rtc::weekdayOf(dt.year, dt.month, dt.day);
+        setAutoTime(false);                 // иначе через час часы вернулись бы обратно
         rtc::setLocal(dt);
         notify("Дата и время", "Время изменено.", "clock", N_OK);
         taskbarChanged();
@@ -1029,13 +1102,11 @@ public:
         else notify("Отчёт", "Не удалось сохранить.", "save", N_ERROR);
     }
 
-    Widget* clipped[32];
-    int nclipped = 0;
+    static constexpr int PAGE_TOP = 96;      // ниже заголовка страницы
 
     void showPage(int p) {
         if (displayDeadline && p != P_DISPLAY) undoDisplay();
         dragMonitor = -1;
-        nclipped = 0;
         page = p;
         scroll = 0;
         nav->selected = navIndexForPage(p);
@@ -1045,22 +1116,19 @@ public:
         fBirth->visible = partySw->visible = p == P_ACCOUNT;
         Widget* snd[] = { vol, mute, boostSw, bTest[0], bTest[1], bTest[2], bTest[3] };
         for (Widget* w : snd) w->visible = p == P_SOUND;
-        Widget* tm[] = { tz, fDate, fTime, bSetTime };
+        Widget* tm[] = { tz, fDate, fTime, bSetTime, ntpSw };
         for (Widget* w : tm) w->visible = p == P_TIME;
-        layoutSeg->visible = p == P_KEYS;
-        for (int i = 0; i < npin; ++i) pinSw[i]->visible = p == P_TASKBAR;
         barStyleSeg->visible = p == P_TASKBAR;
         barPosSeg->visible = barSizeSl->visible = barLenSl->visible = barHideSw->visible = p == P_TASKBAR;
         for (int i = 0; i < BAR_SW; ++i) barSw[i]->visible = p == P_TASKBAR;
         for (int i = 0; i < SHELL_N; ++i) shellSw[i]->visible = p == P_SHELL;
         liveSw->visible = p == P_LOOK;
-        bSave->visible = p == P_STORAGE;
+        bSave->visible = bBackup->visible = p == P_STORAGE;
         bOpenAbout->visible = bOpenUpdate->visible = p == P_ABOUT;
         bSecond->visible = secondAutoSw->visible = p == P_DISPLAY && hasNvidia;
         for (Switch* w : gpuSw) w->visible = p == P_DISPLAY && hasNvidia;
         bar2Sw->visible = bar2PosSeg->visible = bar2SizeSl->visible = p == P_TASKBAR && fb::outputCount() > 1;
         startDrop->visible = startLabelF->visible = bStartPic->visible = p == P_TASKBAR;
-        bHotkeys->visible = p == P_KEYS;
         wallSeg->visible = p == P_LOOK && fb::outputCount() > 1;
         Widget* disp[] = { fpsSw, gfxSeg, desktopsSl, bScaleAuto, bDiagonal, scaleSeg, nightSw, warmSl, dimSl, textSeg, resDrop, rotationDrop, fitSeg, outputSw, primaryBtn, layoutSegDisplay, displayApply, displayUndo };
         for (Widget* w : disp) w->visible = p == P_DISPLAY;
@@ -1068,13 +1136,12 @@ public:
         Widget* ms[] = { speedSl, scrollSl, invertSw, midSw, nativeSw, tapSw, edgeSw,
                          tpDragSw, tpNatSw, tpSpeedSl, tpScrollSl };
         for (Widget* w : ms) w->visible = p == P_MOUSE;
-        Widget* nw[] = { ifDrop, fIp, fMask, fGw, fDns, bStatic, bDhcp, bRenew };
+        Widget* nw[] = { ifDrop, fIp, fMask, fGw, fDns, bStatic, bDhcp, bRenew, lanSw };
         for (Widget* w : nw) w->visible = p == P_NET;
         bSaveLog->visible = bRefreshLog->visible = p == P_SYSTEM;
         if (p == P_NET) fillIfList();
         if (p == P_SYSTEM) npci = scanPci(pciRows, 64);
         if (p == P_ACCOUNT) { fName->setText(userName()); nAv = avatarChoices(avs, 40); }
-        if (p == P_TASKBAR) for (int i = 0; i < npin; ++i) pinSw[i]->on = isPinned(appAt(pinSw[i]->tag)->id);
         layout();
     }
 
@@ -1119,15 +1186,14 @@ public:
             case P_LOOK: return lookHeight();
             case P_ACCOUNT: return 166 + avatarCardH() + 32 + 276 + 140 + TAIL;
             case P_SOUND: return soundCardsH() + 128 + TAIL;
-            case P_TIME: return 280 + TAIL;
-            case P_KEYS: return 624 + TAIL;
+            case P_TIME: return 396 + TAIL;
             case P_SHELL: return 4 + SHELL_N * 52 + 76 + TAIL;
             case P_TASKBAR: return startCardY() + 242 + TAIL;
             case P_STORAGE: return 344 + TAIL;
             case P_ABOUT: return 304 + TAIL;
             case P_DISPLAY: return 670 + 132 * 3 + 40 + nvidiaBlock() + 280;
             case P_MOUSE: return 378 + 468 + 166 + 190 + TAIL;
-            case P_NET: return netCardsH() + 300 + TAIL;
+            case P_NET: return netCardsH() + 300 + 116 + TAIL;
             case P_SYSTEM: return 166 + 70 + npci * 22 + 16 + 70 + 60 * 18 + TAIL;
         }
         return 0;
@@ -1173,17 +1239,13 @@ public:
             case P_TIME:
                 y -= scroll;
                 tz->r = Rect(x + 24, y + 64, imin(460, cw() - 48), 44);
-                fDate->r = Rect(x + 24, y + 210, 180, 44);
-                fTime->r = Rect(x + 216, y + 210, 120, 44);
-                bSetTime->r = Rect(x + 348, y + 210, 160, 44);
+                fDate->r = Rect(x + 24, y + 222, 180, 44);
+                fTime->r = Rect(x + 216, y + 222, 120, 44);
+                bSetTime->r = Rect(x + 348, y + 222, 160, 44);
+                ntpSw->r = Rect(x + cw() - 84, y + 338, 60, 36);
                 break;
             case P_LOOK:
                 liveSw->r = Rect(x + cw() - 84, y - scroll + liveCardY() + 26, 60, 36);
-                break;
-            case P_KEYS:
-                y -= scroll;
-                layoutSeg->r = Rect(x + 24, y + 64, 360, 42);
-                bHotkeys->r = Rect(x + cw() - 264, y + 166, 240, 40);
                 break;
             case P_SHELL:
                 for (int i = 0; i < SHELL_N; ++i) shellSw[i]->r = Rect(x + cw() - 84, y - scroll + 4 + i * 52 + 6, 60, 36);
@@ -1196,8 +1258,7 @@ public:
                 barLenSl->r = Rect(x + 24, ty + BAR_TOP + 276, imin(420, cw() - 48), 36);
                 barHideSw->r = Rect(x + cw() - 84, ty + BAR_TOP + 348, 60, 36);
                 for (int i = 0; i < BAR_SW; ++i) barSw[i]->r = Rect(x + cw() - 84, ty + BAR_ROWS_Y + i * 46 + 6, 60, 36);
-                for (int i = 0; i < npin; ++i) pinSw[i]->r = Rect(x + cw() - 70, ty + BAR_PIN_Y + i * 46, 52, 36);
-                int sy = ty + BAR_PIN_Y + npin * 46 + 16;
+                int sy = ty + BAR_PIN_Y + pinHeight() + 16;
                 bar2Sw->r = Rect(x + cw() - 84, sy + 14, 60, 36);
                 bar2PosSeg->r = Rect(x + 24, sy + 64, imin(420, cw() - 48), 42);
                 bar2SizeSl->r = Rect(x + 24, sy + 120, imin(420, cw() - 48), 36);
@@ -1210,6 +1271,7 @@ public:
             }
             case P_STORAGE:
                 bSave->r = Rect(x + 24, y - scroll + 300, 280, 44);
+                bBackup->r = Rect(x + 316, y - scroll + 300, 220, 44);
                 break;
             case P_ABOUT:
                 bOpenAbout->r = Rect(x + 24, y - scroll + 260, 240, 44);
@@ -1265,6 +1327,7 @@ public:
                 fDns->r = Rect(x + 256, ny + 176, 200, 42);
                 bStatic->r = Rect(x + 24, ny + 234, 200, 42);
                 bDhcp->r = Rect(x + 236, ny + 234, 240, 42);
+                lanSw->r = Rect(x + cw() - 84, ny + 316 + 32, 60, 36);
                 break;
             }
             case P_SYSTEM:
@@ -1272,14 +1335,10 @@ public:
                 bRefreshLog->r = Rect(x + cw() - 330 - 140, 30, 130, 42);
                 break;
         }
-        for (int i = 0; i < nclipped; ++i) clipped[i]->visible = true;
-        nclipped = 0;
-        for (int i = 0; i < nw_ && nclipped < 32; ++i) {
+        for (int i = 0; i < nw_; ++i) {
             Widget* w = widgets_[i];
-            if (w == nav || !w->visible || w->r.x < x - 4 || w->r.y >= 96) continue;
-            if (page == P_SYSTEM || w == displayApply || w == displayUndo) continue;
-            w->visible = false;
-            clipped[nclipped++] = w;
+            const bool scrolls = w != nav && w->r.x >= x - 4 && page != P_SYSTEM && w != displayApply && w != displayUndo;
+            w->clipTop = scrolls ? PAGE_TOP : 0;
         }
         invalidate();
     }
@@ -1323,15 +1382,17 @@ public:
         int nh = hda::deviceCount();
         for (int i = 0; i < nh && n < MAX_OUTS; ++i) outIdx[n++] = i;
         if (xhci::audioPresent() && n < MAX_OUTS) outIdx[n++] = -1;
+        if (audio::bluetoothPresent() && n < MAX_OUTS) outIdx[n++] = OUT_ROW_BT;
         return n;
     }
     int soundCardsH() const {
-        int n = hda::deviceCount() + (xhci::audioPresent() ? 1 : 0);
+        int n = hda::deviceCount() + (xhci::audioPresent() ? 1 : 0) + (audio::bluetoothPresent() ? 1 : 0);
         if (n > MAX_OUTS) n = MAX_OUTS;
         if (n < 1) n = 1;
         return 224 + 76 + n * (OUT_ROW_H + 8) + 16 + 24;
     }
     bool outputActive(int idx) const {
+        if (idx == OUT_ROW_BT) return audio::output() == audio::OUT_BT;
         if (idx < 0) return audio::output() == audio::OUT_USB;
         return audio::output() == audio::OUT_HDA && hda::currentDevice() == idx;
     }
@@ -1354,10 +1415,10 @@ public:
             bool on = outputActive(idx);
             p.fillRound(r, RADIUS_S, on ? t.selected : t.window);
             p.strokeRound(r, RADIUS_S, 2, on ? t.accent : t.ink);
-            const char* icon = idx < 0 ? "usb" : hda::deviceIsGpu(idx) ? "monitor" : "volume-2";
+            const char* icon = idx == OUT_ROW_BT ? "headphones" : idx < 0 ? "usb" : hda::deviceIsGpu(idx) ? "monitor" : "volume-2";
             p.iconCentered(icon, 22, Rect(r.x + 8, r.y, 44, r.h), on ? t.accent : t.text);
-            const char* name = idx < 0 ? xhci::audioName() : hda::deviceName(idx);
-            const char* kind = idx < 0 ? "USB: гарнитура, микрофон с выходом, внешняя карта"
+            const char* name = idx == OUT_ROW_BT ? "Наушники Bluetooth" : idx < 0 ? xhci::audioName() : hda::deviceName(idx);
+            const char* kind = idx == OUT_ROW_BT ? "Без проводов, играет с небольшой задержкой" : idx < 0 ? "USB: гарнитура, микрофон с выходом, внешняя карта"
                              : hda::deviceIsGpu(idx) ? "HDMI и DisplayPort видеокарты: звук идёт в монитор"
                              : "Разъёмы на плате: колонки и наушники";
             p.textIn(Rect(r.x + 60, r.y + 8, r.w - 200, 24), name, F.bold, t.text, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
@@ -1373,7 +1434,8 @@ public:
     }
 
     void pickOutput(int idx) {
-        if (idx < 0) {
+        if (idx == OUT_ROW_BT) { audio::setOutput(audio::OUT_BT); audio::play(audio::SND_NOTIFY); }
+        else if (idx < 0) {
             if (!xhci::audioPresent()) return;
             audio::setOutput(audio::OUT_USB); setCfgInt("snd.out", 1);
             audio::play(audio::SND_NOTIFY);
@@ -1531,33 +1593,14 @@ public:
         case P_TIME: {
             y -= scroll;
             card(p, Rect(x, y, cw(), 128), "Часовой пояс", nullptr);
-            card(p, Rect(x, y + 152, cw(), 128), "Сейчас", nullptr);
+            card(p, Rect(x, y + 152, cw(), 140), "Сейчас", nullptr);
             rtc::DateTime d = rtc::local();
             char tm[16] = { (char)('0' + d.hour / 10), (char)('0' + d.hour % 10), ':', (char)('0' + d.minute / 10), (char)('0' + d.minute % 10), ':', (char)('0' + d.second / 10), (char)('0' + d.second % 10), 0 };
             p.textIn(Rect(x + cw() - 240, y + 152, 216, 50), tm, font(32, BOLD), t.text, AL_RIGHT | AL_VCENTER);
-            p.text(x + 24, y + 186, "Поставить вручную:", F.small, t.textDim);
-            break;
-        }
-        case P_KEYS: {
-            y -= scroll;
-            card(p, Rect(x, y, cw(), 130), "Раскладка", "Переключение: Alt+Shift, Win+Пробел или кнопка RU/EN на панели.");
-            card(p, Rect(x, y + 154, cw(), 470), "Сочетания по умолчанию");
-            static const char* K[][2] = {
-                { "Win", "меню Пуск" }, { "Alt+Tab", "переключение окон" }, { "Alt+F4", "закрыть окно" },
-                { "Win+стрелки", "окно к краю, развернуть, свернуть" }, { "Win+D", "показать рабочий стол" },
-                { "Win+E", "Файлы" }, { "Ctrl+Alt+T", "Терминал" }, { "Win+L", "заблокировать" },
-                { "Ctrl+Shift+Esc", "Диспетчер задач" }, { "PrtSc", "снимок экрана" }, { "Win+1..9", "закреплённые приложения" },
-            };
-            for (int i = 0; i < 11; ++i) {
-                int yy = y + 210 + i * 36;
-                int kw = textWidth(F.bold, K[i][0]) + 20;
-                Rect kr(x + 24, yy, kw, 28);
-                p.fillRound(kr.offset(2, 2), 5, t.hardShadow);
-                p.fillRound(kr, 5, t.window);
-                p.strokeRound(kr, 5, 2, t.ink);
-                p.textIn(kr, K[i][0], F.bold, t.text, AL_CENTER | AL_VCENTER);
-                p.text(x + 200, yy + 4, K[i][1], F.body, t.text);
-            }
+            p.text(x + 24, y + 196, "Поставить вручную:", F.small, t.textDim);
+            char sync[160];
+            autoTimeText(sync, sizeof(sync));
+            card(p, Rect(x, y + 316, cw(), 80), "Точное время из интернета", sync, 80);
             break;
         }
         case P_SHELL:
@@ -1583,16 +1626,8 @@ public:
                 p.text(x, yy + 14, BAR_LBL[i], F.body, t.text);
                 p.fill(Rect(x, yy + 45, cw(), 1), t.divider);
             }
-            p.text(x, ty + BAR_PIN_Y - 24, "Что держать на панели:", F.body, t.textDim);
-            for (int i = 0; i < npin; ++i) {
-                int yy = ty + BAR_PIN_Y + i * 46;
-                const AppInfo* a = appAt(pinSw[i]->tag);
-                p.icon(a->icon, 28, x, yy + 4);
-                p.text(x + 44, yy + 2, a->name, F.bold, t.text);
-                p.text(x + 44, yy + 20, a->desc, F.caption, t.textDim);
-                p.fill(Rect(x, yy + 42, cw(), 1), t.divider);
-            }
-            if (fb::outputCount() > 1) card(p, Rect(x, ty + BAR_PIN_Y + npin * 46 + 16, cw(), 172), "Панель на втором мониторе", nullptr);
+            paintPins(p, x, ty + BAR_PIN_Y);
+            if (fb::outputCount() > 1) card(p, Rect(x, ty + BAR_PIN_Y + pinHeight() + 16, cw(), 172), "Панель на втором мониторе", nullptr);
             {
                 int st = ty + startCardY();
                 card(p, Rect(x, st, cw(), 242), "Кнопка Пуск", "Значок из набора, логотип, буква или своя картинка.");
@@ -1744,7 +1779,7 @@ public:
                 char title[96]; scopy(title, f->name, 96); scat2(title, " - ", 96); scat2(title, f->desc, 96);
                 const char* st = !f->link ? "нет связи" : f->configured ? "подключено" : "получаю адрес…";
                 card(p, r, title, st);
-                p.iconCentered(f->kind == 1 ? "smartphone" : f->kind == 2 ? "wifi" : "ethernet-port", 22, Rect(r.right() - 56, r.y + 14, 36, 36), f->link ? t.success : t.textFaint);
+                p.iconCentered(f->kind == 1 || f->kind == net::NIF_BT ? "smartphone" : f->kind == 2 ? "wifi" : "ethernet-port", 22, Rect(r.right() - 56, r.y + 14, 36, 36), f->link ? t.success : t.textFaint);
                 char l[200], ip[20], mac[20]; net::ipStr(f->ip, ip); net::macStr(f->mac, mac);
                 scopy(l, "IP ", 200); scat2(l, f->ip ? ip : "-", 200);
                 net::ipStr(f->gw, ip); scat2(l, "   шлюз ", 200); scat2(l, f->gw ? ip : "-", 200);
@@ -1788,6 +1823,7 @@ public:
             }
             int ny = y + netCardsH();
             card(p, Rect(x, ny, cw(), 300), "Настройка адреса", nullptr);
+            card(p, Rect(x, ny + 316, cw(), 100), "Программы Linux видны из сети", "Включайте, только если сами запускаете сервер.");
             break;
         }
         case P_SYSTEM: {
@@ -1964,6 +2000,7 @@ public:
 
     void onMouseContent(const MouseEvent& e) override {
         if (page == P_DISPLAY) displayMouse(e);
+        if (page == P_TASKBAR && e.type != MOUSE_WHEEL && !bar.drag && pinMouse(e)) return;
         if (e.type == MOUSE_WHEEL && page == P_MOUSE && wheelTest.contains(e.x, e.y)) {
             if (e.wheel > 0) wheelUp += e.wheel; else wheelDown -= e.wheel;
             wheelFlash = wm::nowMs();
@@ -2034,6 +2071,11 @@ Window* launchSettings(const char* arg) {
         else if (eq(arg, "network")) s->showPage(P_NET);
         else if (eq(arg, "system")) s->showPage(P_SYSTEM);
         else if (eq(arg, "battery")) s->showPage(P_EXTRA + 10);
+        else if (eq(arg, "bluetooth")) s->showPage(P_EXTRA + 14);
+        else if (eq(arg, "access")) {
+            for (int i = 0; i < extraPageCount(); ++i)
+                if (!strcmp(extraPageTitle(i), "Доступность и тишина")) { s->showPage(P_EXTRA + i); break; }
+        }
         else if (eq(arg, "touch")) {
             for (int i = 0; i < extraPageCount(); ++i)
                 if (!strcmp(extraPageTitle(i), "Сенсорный экран")) { s->showPage(P_EXTRA + i); break; }

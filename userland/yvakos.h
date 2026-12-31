@@ -17,6 +17,8 @@ typedef unsigned char  u8;
 #define YV_EV_RESIZE 5   // окно поменяло размер: x, y - ширина и высота
 #define YV_EV_KEYUP  6   // клавишу отпустили
 #define YV_EV_WHEEL  7   // колесо мыши: x - шаги, плюс от себя
+#define YV_EV_MOVE   8   // мышь захвачена (yv_mouse_lock): x, y - на сколько сдвинулась
+#define YV_EV_UNLOCK 9   // захват мыши снят: Esc или другое окно
 // У событий клавиш в x лежит физическая клавиша: латинская буква в нижнем регистре
 // или код стрелки. Она одна при нажатии и отпускании, в любой раскладке и с Shift.
 // У событий мыши в code кнопки битами: 1 левая, 2 правая.
@@ -28,6 +30,9 @@ typedef unsigned char  u8;
 
 typedef struct { int type; unsigned code; int x; int y; } yv_event;
 
+#ifdef YV_HOST      // проверка на обычном компьютере: вызовы подменяет тест
+long yv_syscall(long n, long a, long b, long c, long d, long e);
+#else
 static inline long yv_syscall(long n, long a, long b, long c, long d, long e) {
     long ret;
     register long r10 asm("r10") = d;
@@ -38,6 +43,7 @@ static inline long yv_syscall(long n, long a, long b, long c, long d, long e) {
                  : "rcx", "r11", "memory");
     return ret;
 }
+#endif
 
 static inline void yv_exit(void)                  { yv_syscall(0, 0, 0, 0, 0, 0); }
 static inline void yv_print(const char* s, u64 n) { yv_syscall(1, (long)s, (long)n, 0, 0, 0); }
@@ -155,5 +161,18 @@ static inline long yv_fs_list(char* buf, u64 cap)     { return yv_syscall(32, (l
 static inline long yv_sysinfo_get(yv_sysinfo* s)      { return yv_syscall(34, (long)s, 0, 0, 0, 0); }
 // Ещё памяти (нули), до 64 МБ за всю жизнь программы. 0 - не дали.
 static inline void* yv_grow(u64 bytes)                { return (void*)yv_syscall(35, (long)bytes, 0, 0, 0, 0); }
+
+// ---- Потоки ----
+// Помощник считает на свободном ядре в той же памяти. Из вызовов ему доступны только
+// yv_wait_on, yv_wake, yv_sleep_ms, yv_ticks_ms и yv_exit (закончить поток): окно, файлы
+// и события ведёт главный поток. До 15 помощников, вернёт номер или -1.
+static inline int  yv_thread(void (*fn)(void*), void* arg) { return (int)yv_syscall(41, (long)fn, (long)arg, 0, 0, 0); }
+// Уснуть, если в *p всё ещё лежит value, пока другой поток не вызовет yv_wake(p) или не
+// пройдёт ms миллисекунд. Просыпается и просто так: условие проверяют заново.
+static inline long yv_wait_on(const u32* p, u32 value, u32 ms) { return yv_syscall(42, (long)p, value, ms, 0, 0); }
+static inline long yv_wake(const u32* p, int n)       { return yv_syscall(43, (long)p, n, 0, 0, 0); }
+// Захватить мышь (1) или отпустить (0): указатель прячется, вместо места приходят сдвиги
+// YV_EV_MOVE. Esc и переход в другое окно снимают захват сами.
+static inline long yv_mouse_lock(int on)              { return yv_syscall(44, on, 0, 0, 0, 0); }
 
 #endif

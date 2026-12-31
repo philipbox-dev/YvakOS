@@ -25,6 +25,11 @@ int main() {
         CHECK(!in.autologin || in.login);
         CHECK((in.shell != SHELL_HOME && in.shell != SHELL_RAZUM) || in.autologin);
     }
+    init("");
+    setOff("connect,share");
+    CHECK(!appAllowed("connect") && !appAllowed("share") && appAllowed("files") && appAllowed("shar"));
+    setOff("");
+    CHECK(appAllowed("connect"));
     init("profile=mostech");
     CHECK(id() == MOSTECH);
     CHECK(appAllowed("board"));

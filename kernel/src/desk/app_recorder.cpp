@@ -1,4 +1,4 @@
-// ЫвакОС - Диктофон: запись с входа звуковой карты в Opus (64 кбит/с) или WAV
+// ЫвакОС - Диктофон: запись с входа звуковой карты в Opus (64 кбит/с), ЫвакЛейер или WAV
 // (48 кГц, моно, 16 бит).
 // Записи лежат в ~/Записи и открываются в Audias. Пока пишем, звук копится в памяти
 // кусками по мегабайту, файл появляется по кнопке "Стоп".
@@ -12,6 +12,7 @@
 #include "../fs/ramfs.hpp"
 #include "../mem/heap.hpp"
 #include "../media/opusenc.hpp"
+#include "ylpack.hpp"
 #include "../lib/string.h"
 #include "../lib/new.hpp"
 
@@ -93,7 +94,7 @@ public:
         if (!d) return;
         // Новые сверху: имена "запись_ГГГГ-ММ-ДД_ЧЧ-ММ-СС.wav" сортируются как время.
         for (fs::Node* n = d->firstChild; n && nitems < MAX_ITEMS; n = n->nextSibling)
-            if (!n->isDir && (hasExt(n->name, ".wav") || hasExt(n->name, ".opus") || hasExt(n->name, ".ogg"))) items[nitems++] = n;
+            if (!n->isDir && (hasExt(n->name, ".wav") || hasExt(n->name, ".opus") || hasExt(n->name, ".ykl") || hasExt(n->name, ".ogg"))) items[nitems++] = n;
         for (int i = 1; i < nitems; ++i)
             for (int j = i; j > 0 && strcmp(items[j - 1]->name, items[j]->name) < 0; --j) {
                 fs::Node* t = items[j]; items[j] = items[j - 1]; items[j - 1] = t;
@@ -138,7 +139,31 @@ public:
         invalidate();
     }
 
-    bool opus() const { return cfgInt("rec.opus", 1) != 0; }
+    // Формат записи: 0 WAV, 1 Opus, 2 ЫвакЛейер.
+    static constexpr const char* FORMATS[3] = { "WAV", "Opus", "ЫвакЛейер" };
+    int format() const { int f = cfgInt("rec.opus", 1); return f < 0 || f > 2 ? 1 : f; }
+
+    void saveLayer(fs::Node* d, const char* base) {
+        ChunkSink out;
+        media::yl::Encoder e;
+        i16 pair[1024];
+        bool ok = e.begin(&out, RATE, 1, media::yl::QUALITY_USUAL, false, nullptr);
+        for (u32 o = 0; ok && o < bytes; ) {
+            const i16* from = reinterpret_cast<const i16*>(chunks[o / CHUNK] + o % CHUNK);
+            u32 n = (bytes - o) / 2, left = (CHUNK - o % CHUNK) / 2;
+            if (n > left) n = left;
+            if (n > 512) n = 512;
+            for (u32 i = 0; i < n; ++i) pair[i * 2] = pair[i * 2 + 1] = from[i];
+            ok = e.feed(pair, (int)n);
+            o += n * 2;
+        }
+        char folder[512], nm[80], t2[16];
+        fs::pathOf(d, folder, sizeof folder);
+        ok = ok && e.finish() && out.save(folder, base, ".ykl", nm, sizeof nm);
+        timeStr(t2, bytes / 2 / RATE);
+        if (ok) Str(msg, sizeof(msg)).add("Сохранено: ").add(nm).add(" (").add(t2).add(")");
+        else scopy(msg, "Файл не записался.");
+    }
 
     void saveOpus(fs::Node* d, const char* base) {
         media::OpusWriter w;
@@ -166,7 +191,8 @@ public:
         char base[64];
         Str(base, sizeof(base)).add("запись_").num(t.year, 4).add("-").num(t.month, 2).add("-").num(t.day, 2)
             .add("_").num(t.hour, 2).add("-").num(t.minute, 2).add("-").num(t.second, 2);
-        if (opus()) { saveOpus(d, base); return; }
+        if (format() == 1) { saveOpus(d, base); return; }
+        if (format() == 2) { saveLayer(d, base); return; }
         u8* out = static_cast<u8*>(heap::kmalloc(bytes + 44));
         if (!out) { scopy(msg, "Не хватило памяти, чтобы сохранить."); return; }
         memcpy(out, "RIFF", 4); put32(out + 4, 36 + bytes); memcpy(out + 8, "WAVEfmt ", 8);
@@ -209,7 +235,7 @@ public:
         if (nl != level || rec) { level = nl; invalidate(); }
     }
 
-    Rect fmtRect() const { return Rect(clientW() - 76, 16, 60, 26); }
+    Rect fmtRect() const { return Rect(clientW() - 106, 16, 90, 26); }
     Rect btnRect() const { return Rect(clientW() / 2 - 44, 70, 88, 88); }
     Rect listTop() const { return Rect(16, 250, clientW() - 32, clientH() - 266); }
 
@@ -245,7 +271,7 @@ public:
         Rect fr = fmtRect();
         p.fillRound(fr, 6, t.card);
         p.strokeRound(fr, 6, 1, t.border);
-        p.textIn(fr, opus() ? "Opus" : "WAV", F.small, t.text, AL_CENTER | AL_VCENTER);
+        p.textIn(fr, FORMATS[format()], F.small, t.text, AL_CENTER | AL_VCENTER);
         p.textIn(Rect(fr.x - 70, fr.y, 64, fr.h), "Формат", F.caption, t.textDim, AL_RIGHT | AL_VCENTER);
 
         Rect L = listTop();
@@ -283,7 +309,7 @@ public:
         Rect b = btnRect();
         int dx = e.x - (b.x + b.w / 2), dy = e.y - (b.y + b.h / 2);
         if (dx * dx + dy * dy <= b.w * b.w / 4) { toggle(); return; }
-        if (fmtRect().contains(e.x, e.y) && !rec) { setCfgInt("rec.opus", opus() ? 0 : 1); invalidate(); return; }
+        if (fmtRect().contains(e.x, e.y) && !rec) { setCfgInt("rec.opus", (format() + 1) % 3); invalidate(); return; }
         int i = rowAt(e.x, e.y);
         if (i < 0) return;
         Rect L = listTop();

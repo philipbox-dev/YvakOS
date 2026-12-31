@@ -39,6 +39,11 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == VK_RETURN) g_app->input({ Input::ENTER });
         if (w == VK_ESCAPE) g_app->input({ Input::ESCAPE });
         return 0;
+    case WM_CHAR:
+        if (w == 8) g_app->input({ Input::BACKSPACE });
+        else if (w == 9) g_app->input({ Input::TAB });
+        else if (w >= 32 && w != 127 && (w & 0xF800) != 0xD800) g_app->input({ Input::TEXT, 0, 0, uint32_t(w) });
+        return 0;
     case WM_TIMER: if (g_app->tick()) InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -111,11 +116,9 @@ std::string downloads() {
 }
 void openUrl(const std::string& url) { ShellExecuteW(nullptr, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 
-void burn(const std::string& image, const std::string& disk, bool update, const flash::Progress& progress) {
-    flash::Image i = flash::openImage(flash::openFile(image));
+void burn(const flash::Order& order, const flash::Progress& progress) {
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);       // не заснуть посреди записи
     struct Awake { ~Awake() { SetThreadExecutionState(ES_CONTINUOUS); } } awake;
-    auto d = flash::openDisk(disk);
-    if (update) flash::update(i, *d, progress); else flash::install(i, *d, progress);
+    flash::carryOut(order, progress);
 }
 }

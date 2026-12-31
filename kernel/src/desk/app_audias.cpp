@@ -3,6 +3,7 @@
 #include "applist.hpp"
 #include "fileutil.hpp"
 #include "player.hpp"
+#include "spectrum.hpp"
 #include "../audio/audio.hpp"
 #include "../sched/sched.hpp"
 #include "../lib/mutex.hpp"
@@ -13,6 +14,8 @@
 #include "../drivers/keyboard.hpp"
 #include "../ui/image.hpp"
 #include "../ai/mathf.hpp"
+#include "music_cache.hpp"
+#include "now_playing.hpp"
 #include "../cpu/pit.hpp"
 #include "../lib/string.h"
 #include "../lib/new.hpp"
@@ -132,7 +135,7 @@ struct Library {
     struct Pending { fs::Node* n; i8 root; u8 depth; };
     Pending stack[512]; int nstack = 0;
     Pending files[512]; int nfiles = 0;
-    bool scanning = false;
+    bool scanning = false, known = false, quiet = false;    // known - кеш уже показан, quiet - из него что-то взяли
     int sinceIndex = 0;
     int gen = 0;
     u32 mountSig = 0;
@@ -185,6 +188,7 @@ void rebuildIndex();
 
 void syncRoots() {
     L.mountSig = mountSig();
+    L.known = false;
     bool removed = false;
     for (int i = 0; i < MAX_ROOT; ++i) {
         Root& r = L.roots[i];
@@ -208,33 +212,25 @@ void syncRoots() {
     for (int i = 0; i < mount::count(); ++i) {
         const mount::Mounted* m = mount::at(i);
         // Флешки просматриваем сами, а диски компьютера только по щелчку в "Источниках":
-        // на них системы и исходники, а не музыка.
-        if (m && m->used && m->root && m->removable) addRoot(m->root, m->name, "usb", true);
+        // на них системы и исходники, а не музыка. Сетевые папки тоже: их обход занял бы сеть.
+        if (m && m->used && m->root && m->removable && !m->remote) addRoot(m->root, m->name, "usb", true);
     }
     rebuildIndex();
 }
 
-bool readTrack(fs::Node* f, int root, Trk& t) {
-    media::Source* s = media::fsrc::openNode(f);
-    if (!s) return false;
-    media::Tags tg;
-    media::readTags(s, f->name, tg, false);
-    u64 dur = tg.durationMs;
-    if (!dur) {
-        if (media::Decoder* d = media::open(s, f->name)) {
-            if (d->rate) dur = d->totalFrames * 1000 / d->rate;
-            delete d;
-        } else { delete s; return false; }
-    }
-    delete s;
+void fromCache(fs::Node* f, int root, const musiccache::Entry& e, Trk& t) {
     memset(&t, 0, sizeof(t));
     t.node = f; t.dir = f->parent; t.root = (i8)root;
-    scopy(t.title, tg.title[0] ? tg.title : f->name, sizeof(t.title));
-    scopy(t.artist, tg.artist, sizeof(t.artist));
-    scopy(t.album, tg.album[0] ? tg.album : (f->parent ? f->parent->name : ""), sizeof(t.album));
-    t.durMs = (u32)dur;
-    t.no = (u16)(tg.track > 0 && tg.track < 10000 ? tg.track : 0);
-    t.year = (u16)(tg.year > 0 && tg.year < 10000 ? tg.year : 0);
+    scopy(t.title, e.title, sizeof(t.title));
+    scopy(t.artist, e.artist, sizeof(t.artist));
+    scopy(t.album, e.album, sizeof(t.album));
+    t.durMs = e.ms; t.no = e.no; t.year = e.year;
+}
+
+bool readTrack(fs::Node* f, int root, Trk& t) {
+    static musiccache::Entry e;                  // только поток поиска
+    if (!musiccache::read(f, e)) return false;
+    fromCache(f, root, e, t);
     return true;
 }
 
@@ -245,17 +241,53 @@ enum JobState { JOB_FREE, JOB_ASKED, JOB_DONE };
 struct ScanJob { volatile int state = JOB_FREE; fs::Node* node = nullptr; int root = 0, depth = 0; bool dir = false, ok = false; Trk trk; };
 constexpr int SCAN_JOBS = 16;
 ScanJob g_jobs[SCAN_JOBS];
+// Известное с прошлых раз отдаём пачками: список появляется сразу, а диски досматриваются потом.
+constexpr int KNOWN = 128;
+struct KnownJob { volatile int state = JOB_FREE; int at = 0, n = 0; bool end = false; Trk trk[KNOWN]; };
+KnownJob g_known;
 bool g_scanThread = false;
 
+// Обложку читает и разбирает тот же поток: с флешки это доли секунды, а то и секунды.
+bool loadCover(fs::Node* track, Surface& out, int size);
+void audiasStep(int dir);
+struct ArtJob { volatile int state = JOB_FREE; fs::Node* node = nullptr; int size = 0, cover = -1; u32 key = 0; bool ok = false; Surface s; };
+ArtJob g_albumArt, g_nowArt;
+void doArt(ArtJob& j) {
+    if (__atomic_load_n(&j.state, __ATOMIC_ACQUIRE) != JOB_ASKED) return;
+    j.ok = loadCover(j.node, j.s, j.size);
+    __atomic_store_n(&j.state, JOB_DONE, __ATOMIC_RELEASE);
+}
+bool artReady(ArtJob& j) { return __atomic_load_n(&j.state, __ATOMIC_ACQUIRE) == JOB_DONE; }
+void askArt(ArtJob& j, fs::Node* node, int size) {
+    j.node = node; j.size = size; j.ok = false; j.s = Surface();
+    __atomic_store_n(&j.state, JOB_ASKED, __ATOMIC_RELEASE);
+}
+
+void doKnown() {
+    KnownJob& j = g_known;
+    if (__atomic_load_n(&j.state, __ATOMIC_ACQUIRE) != JOB_ASKED) return;
+    static musiccache::Entry e;
+    fs::Node* f = nullptr;
+    j.n = 0;
+    while (j.n < KNOWN && !(j.end = !musiccache::next(j.at, e, f))) fromCache(f, -1, e, j.trk[j.n++]);
+    __atomic_store_n(&j.state, JOB_DONE, __ATOMIC_RELEASE);
+}
+
 [[noreturn]] void scanThread() {
+    constexpr int SAVE_AFTER = 100;              // две секунды без дела - записать кеш
+    int idle = 0;
     for (;;) {
         bool worked = false;
+        doKnown();
         for (ScanJob& j : g_jobs) {
+            doArt(g_nowArt); doArt(g_albumArt);
             if (__atomic_load_n(&j.state, __ATOMIC_ACQUIRE) != JOB_ASKED) continue;
             j.ok = !fs::gone(j.node) && (j.dir ? fs::list(j.node) : readTrack(j.node, j.root, j.trk));
             __atomic_store_n(&j.state, JOB_DONE, __ATOMIC_RELEASE);
             worked = true;
         }
+        idle = worked ? 0 : idle + 1;
+        if (idle == SAVE_AFTER) musiccache::save();
         if (!worked) sched::nap(20);
     }
 }
@@ -352,8 +384,34 @@ void takeFolder(const ScanJob& j) {
     }
 }
 
+int rootOf(fs::Node* n) {
+    int best = -1;
+    for (int i = 0; i < MAX_ROOT; ++i)
+        if (L.roots[i].used && fs::isAncestor(L.roots[i].node, n) && (best < 0 || fs::isAncestor(L.roots[best].node, L.roots[i].node))) best = i;
+    return best;
+}
+
+void takeKnown() {
+    KnownJob& j = g_known;
+    const int state = __atomic_load_n(&j.state, __ATOMIC_ACQUIRE);
+    if (state == JOB_ASKED) return;
+    if (state == JOB_DONE) {
+        for (int i = 0; i < j.n; ++i) {
+            Trk& t = j.trk[i];
+            if (fs::gone(t.node) || (t.root = (i8)rootOf(t.node)) < 0) continue;
+            addTrack(t);
+            L.quiet = true;
+        }
+        j.state = JOB_FREE;
+        if (L.sinceIndex) rebuildIndex();
+        if (j.end) { j.at = 0; j.end = false; L.known = true; return; }
+    } else { j.at = 0; j.end = false; }
+    __atomic_store_n(&j.state, JOB_ASKED, __ATOMIC_RELEASE);
+}
+
 void scanStep() {
     if (!L.scanning || !startScanThread()) return;
+    if (!L.known) { takeKnown(); return; }
     bool busy = false;
     for (ScanJob& j : g_jobs) {
         int state = __atomic_load_n(&j.state, __ATOMIC_ACQUIRE);
@@ -420,14 +478,20 @@ bool loadCover(fs::Node* track, Surface& out, int size) {
 
     fs::Node* dir = track->parent;
     if (!dir) return false;
-    fs::Node* any = nullptr; int nimg = 0;
+    constexpr int MAX_NAMED = 8;
+    fs::Node *any = nullptr, *named[MAX_NAMED];
+    int nimg = 0, nnamed = 0;
     fs::list(dir);
-    for (fs::Node* c = dir->firstChild; c; c = c->nextSibling) {
-        if (c->isDir || !isImageName(c->name)) continue;
-        if (isCoverName(c->name) && loadImageFile(c, out, size)) return true;
-        any = c; ++nimg;
+    {
+        MutexGuard tree(fs::treeLock());
+        for (fs::Node* c = dir->firstChild; c; c = c->nextSibling) {
+            if (c->isDir || !isImageName(c->name)) continue;
+            if (nnamed < MAX_NAMED && isCoverName(c->name)) named[nnamed++] = c;
+            any = c; ++nimg;
+        }
     }
-    return nimg == 1 && loadImageFile(any, out, size);
+    for (int i = 0; i < nnamed; ++i) if (loadImageFile(named[i], out, size)) return true;
+    return nimg == 1 && !nnamed && loadImageFile(any, out, size);
 }
 
 const u32 kArtColors[] = { 0xF0729A, 0xF2B229, 0x5B95E8, 0x3CBFA2, 0xF29155, 0xA27BEA, 0x6CCB6A, 0x45B3D1 };
@@ -443,72 +507,6 @@ void paintArt(Painter& p, Rect r, const Surface* s, u32 seed, float rad) {
     p.strokeRound(r, rad, r.w >= 100 ? 3.0f : 2.0f, t.ink);
 }
 
-constexpr int FFT_N = 1024, BANDS = 32;
-struct Spectrum {
-    float cosT[FFT_N / 2], sinT[FFT_N / 2], win[FFT_N];
-    float re[FFT_N], im[FFT_N];
-    float level[BANDS], peak[BANDS];
-    int lo[BANDS], hi[BANDS];
-    bool init = false;
-    void setup() {
-        for (int i = 0; i < FFT_N / 2; ++i) { float s, c; ai::sincosf_(-6.2831853f * i / FFT_N, s, c); cosT[i] = c; sinT[i] = s; }
-        for (int i = 0; i < FFT_N; ++i) { float s, c; ai::sincosf_(6.2831853f * i / (FFT_N - 1), s, c); win[i] = 0.5f - 0.5f * c; }
-
-        for (int b = 0; b < BANDS; ++b) {
-            double f0 = 40.0 * ai::powd(400.0, (double)b / BANDS), f1 = 40.0 * ai::powd(400.0, (double)(b + 1) / BANDS);
-            lo[b] = (int)(f0 * FFT_N / 48000); hi[b] = (int)(f1 * FFT_N / 48000);
-            if (lo[b] < 1) lo[b] = 1;
-            if (hi[b] <= lo[b]) hi[b] = lo[b] + 1;
-            level[b] = peak[b] = 0;
-        }
-        init = true;
-    }
-    void fft() {
-        for (int i = 1, j = 0; i < FFT_N; ++i) {
-            int bit = FFT_N >> 1;
-            for (; j & bit; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j) { float tr = re[i]; re[i] = re[j]; re[j] = tr; float ti = im[i]; im[i] = im[j]; im[j] = ti; }
-        }
-        for (int len = 2; len <= FFT_N; len <<= 1) {
-            int step = FFT_N / len;
-            for (int i = 0; i < FFT_N; i += len)
-                for (int k = 0; k < len / 2; ++k) {
-                    float wr = cosT[k * step], wi = sinT[k * step];
-                    int a = i + k, b = a + len / 2;
-                    float xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
-                    re[b] = re[a] - xr; im[b] = im[a] - xi;
-                    re[a] += xr; im[a] += xi;
-                }
-        }
-    }
-    void update(bool playing) {
-        if (!init) setup();
-        if (playing) {
-            i16 s[FFT_N];
-            audio::streamScope(s, FFT_N);
-            for (int i = 0; i < FFT_N; ++i) { re[i] = s[i] * win[i] * (1.0f / 32768.0f); im[i] = 0; }
-            fft();
-        }
-        for (int b = 0; b < BANDS; ++b) {
-            float v = 0;
-            if (playing) {
-                float m = 0;
-                for (int k = lo[b]; k < hi[b] && k < FFT_N / 2; ++k) { float e = re[k] * re[k] + im[k] * im[k]; if (e > m) m = e; }
-
-                double db = m > 1e-12f ? 10.0 * ai::logd((double)m) / 2.302585093 - 20.0 * 2.4082 : -200;
-                v = (float)((db + 66.0) / 66.0);
-                if (v < 0) v = 0;
-                if (v > 1) v = 1;
-            }
-            if (v > level[b]) level[b] = level[b] * 0.4f + v * 0.6f;
-            else level[b] = level[b] - 0.035f > v ? level[b] - 0.035f : v;
-            if (level[b] > peak[b]) peak[b] = level[b];
-            else peak[b] = peak[b] - 0.012f > 0 ? peak[b] - 0.012f : 0;
-        }
-    }
-    bool idle() const { for (int b = 0; b < BANDS; ++b) if (level[b] > 0.001f || peak[b] > 0.001f) return false; return true; }
-};
 Spectrum g_spec;
 
 void paintSpectrum(Painter& p, Rect r, int bands, bool big) {
@@ -635,7 +633,9 @@ public:
         if (q) freeBytes(q);
     }
 
-    bool onCloseRequest() override { player::stop(); return true; }
+    // Голосовое из Ывакграма или звук другой программы закрытие окна не трогает.
+    bool onCloseRequest() override { if (mine()) player::stop(); return true; }
+    bool mine() const { return player::stepper() == audiasStep; }
 
     void buildNav() {
         int keepPage = page, keepRoot = rootFilter;
@@ -872,6 +872,8 @@ public:
             notify("Audias", player::lastError(), "app-audias", N_WARN);
             return;
         }
+        player::setStep(audiasStep);
+        if (player::speed() != 100) player::setSpeed(100);
         plCur = q[qpos]; plGen = player::gen();
         updateNext();
         invalidate();
@@ -883,6 +885,7 @@ public:
         return repeat == 1 ? 0 : -1;
     }
     void updateNext() {
+        if (!mine()) return;
         int n = nextIndex();
         player::setNext(n >= 0 ? q[n] : nullptr);
     }
@@ -907,7 +910,7 @@ public:
         if (player::gen() == plGen) return;
         plGen = player::gen();
         fs::Node* cur = player::current();
-        if (cur && cur != plCur) {
+        if (cur && cur != plCur && mine()) {
             int n = nextIndex();
             if (n >= 0 && q[n] == cur) qpos = n;
             else for (int i = 0; i < qn; ++i) if (q[i] == cur) { qpos = i; break; }
@@ -974,8 +977,8 @@ public:
         {
             char s[96];
             countText(L.ntrk, "трек", "трека", "треков", s);
-            if (L.scanning) cat(s, " · ищу…", sizeof(s));
-            p.textIn(Rect(20, H - BAR_H - 40, NAV_W - 30, 30), s, F.small, L.scanning ? t.accent : t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
+            if (L.scanning && !L.quiet) cat(s, " · ищу…", sizeof(s));
+            p.textIn(Rect(20, H - BAR_H - 40, NAV_W - 30, 30), s, F.small, L.scanning && !L.quiet ? t.accent : t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
         }
 
         Rect c = contentR();
@@ -1020,6 +1023,36 @@ public:
         p.textIn(Rect(c.x + 40, ib.bottom() + 56, c.w - 80, 24),
                  L.scanning ? "Читаю названия в папке \"Музыка\" и на флешках" : "Положите MP3, FLAC или WAV в папку \"Музыка\" или вставьте флешку.",
                  F.body, t.textDim, AL_CENTER | AL_VCENTER | AL_ELLIPSIS);
+    }
+
+    // Готовые обложки забрать, следующую попросить.
+    void coverStep() {
+        if (artReady(g_albumArt)) {
+            const int i = g_albumArt.cover;
+            if (i >= 0 && i < L.ncov && L.cov[i].key == g_albumArt.key && L.cov[i].state == 0) {
+                L.cov[i].state = g_albumArt.ok ? 1 : 2;
+                L.cov[i].s = g_albumArt.s;
+                invalidate();
+            } else g_albumArt.s.release();
+            g_albumArt.state = JOB_FREE;
+        }
+        if (artReady(g_nowArt)) {
+            if (g_nowArt.ok && g_nowArt.node == plCur && nowArtFor == plCur) { nowArt.release(); nowArt = g_nowArt.s; invalidate(contentR()); }
+            else g_nowArt.s.release();
+            g_nowArt.state = JOB_FREE;
+        }
+        if (wantCover >= 0 && g_albumArt.state == JOB_FREE && startScanThread()) {
+            const int c = wantCover < L.nalb ? L.alb[wantCover].cover : -1;
+            if (c >= 0 && L.cov[c].state == 0) {
+                g_albumArt.cover = c; g_albumArt.key = L.cov[c].key;
+                askArt(g_albumArt, L.trk[L.alb[wantCover].first].node, THUMB);
+            }
+            wantCover = -1;
+        }
+        if (page == P_NOW && plCur && !nowArtTried && nowArtFor == plCur && g_nowArt.state == JOB_FREE && startScanThread()) {
+            nowArtTried = true;
+            askArt(g_nowArt, plCur, 320);
+        }
     }
 
     const Surface* albumCover(int a) {
@@ -1283,7 +1316,8 @@ public:
         bool act = player::active();
 
         coverR = Rect(18, b.y + 18, 76, 76);
-        const Surface* cs = ti >= 0 ? albumCover(L.trk[ti].alb) : nullptr;
+        const NowPlaying& now = nowPlaying();     // у трека бывает своя обложка, не та, что у альбома
+        const Surface* cs = act && now.art.px ? &now.art : ti >= 0 ? albumCover(L.trk[ti].alb) : nullptr;
         if (!act && !plCur) {
             p.fillRound(coverR, RADIUS_S, t.card);
             p.strokeRound(coverR, RADIUS_S, 2, t.ink);
@@ -1553,19 +1587,7 @@ public:
         else if (wasScanning) invalidate(Rect(0, clientH() - BAR_H - 44, NAV_W, 44));
         syncPlayer();
 
-        if (wantCover >= 0 && wantCover < L.nalb) {
-            const Alb& al = L.alb[wantCover];
-            if (al.cover >= 0 && L.cov[al.cover].state == 0) {
-                Cover& cv = L.cov[al.cover];
-                cv.state = loadCover(L.trk[al.first].node, cv.s, THUMB) ? 1 : 2;
-                invalidate();
-            }
-            wantCover = -1;
-        }
-        if (page == P_NOW && plCur && !nowArtTried && nowArtFor == plCur) {
-            nowArtTried = true;
-            if (loadCover(plCur, nowArt, 320)) invalidate(contentR());
-        }
+        coverStep();
 
         bool playing = player::active() && !player::paused();
         if (playing || !g_spec.idle()) {
@@ -1576,6 +1598,9 @@ public:
     }
 };
 }
+
+namespace { void audiasStep(int dir) { if (g_inst && !g_inst->dead) g_inst->step(dir); } }
+bool trackCover(fs::Node* track, Surface& out, int size) { return loadCover(track, out, size); }
 
 bool audiasOpenFile(const char* path) {
     if (!g_inst || g_inst->dead) return false;

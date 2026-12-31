@@ -1,6 +1,8 @@
 // ЫвакОС - обновление системы (см. update.hpp). Порядок записи описан в list.hpp.
 #include "update.hpp"
+#include "../profile.hpp"
 #include "list.hpp"
+#include "sign.hpp"
 #include "../desk/desk.hpp"
 #include "../drivers/blk.hpp"
 #include "../fs/mount.hpp"
@@ -12,7 +14,6 @@
 #include "../mem/heap.hpp"
 #include "../net/http.hpp"
 #include "../net/net.hpp"
-#include "../profile.hpp"
 #include "../sched/sched.hpp"
 #include "../version.hpp"
 #include "bearssl.h"
@@ -303,7 +304,7 @@ void say(const char* event, u64 build) {                 // только ном�
     net::http::free(r);
 }
 
-void found(bool fromFile) {
+void found(bool fromFile, bool trusted) {
     u64 need = plan(*g_next, g_curBuild ? g_cur : nullptr);
     MutexGuard g(g_lock);
     copyz(g_st.version, g_next->version, sizeof(g_st.version));
@@ -311,6 +312,7 @@ void found(bool fromFile) {
     copyz(g_st.edition, g_next->edition, sizeof(g_st.edition));
     g_st.otherEdition = strcmp(g_next->edition, edition()) != 0;
     g_st.build = g_next->build; g_st.need = need; g_st.fromFile = fromFile;
+    g_st.trusted = trusted;
     g_st.phase = P_FOUND;
     klog::f("обновление: есть %s, сборка %llu, качать %llu КБ\n", g_next->version, (unsigned long long)g_next->build, (unsigned long long)(need >> 10));
 }
@@ -326,11 +328,13 @@ void doCheck() {
     net::http::Response r;
     bool ok = net::http::get(url, r) && r.status == 200 && r.body && parse(reinterpret_cast<const char*>(r.body), r.len, *g_next) &&
               g_next->url[0] && !strcmp(g_next->edition, edition());
+    bool trusted = ok && signedBy(reinterpret_cast<const char*>(r.body), r.len, RELEASE_KEY);
     net::http::free(r);
     if (!ok) { if (g_quiet) phase(P_IDLE); else fail("сайт не ответил, попробуйте позже"); return; }
     if (g_next->build <= g_curBuild) { phase(P_LATEST); return; }
+    if (!trusted) { fail("у обновления на сайте нет подписи Ывак Inc., ставить его нельзя"); return; }
     { MutexGuard g(g_lock); g_file[0] = 0; }
-    found(false);
+    found(false, true);
 }
 
 void doFile() {
@@ -349,7 +353,7 @@ void doFile() {
         fail("образ повреждён, скачайте его ещё раз"); return;
     }
     if (g_next->build == g_curBuild) { fail("в этом файле та же версия, что уже стоит"); return; }
-    found(true);
+    found(true, signedBy(b.p, n, RELEASE_KEY));
 }
 
 bool doInstall() {
@@ -507,6 +511,7 @@ void start() {
 }
 
 const char* refuse() {
+    if (!profile::appAllowed("update")) return "обновления выключил администратор";
     if (!blk::systemDevSure()) return NOT_HERE;
     static int able = -1;
     if (able < 0) {
