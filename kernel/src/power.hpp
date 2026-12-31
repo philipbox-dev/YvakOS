@@ -32,6 +32,7 @@ void* mapAcpi(yvak::u64 pa, yvak::u64 len);
 void handOverEvents();
 void notePowerButton();
 void noteEcEvent(int q);
+void logOff();                          // чем будем выключать, строкой в журнал
 [[noreturn]] void reboot();
 [[noreturn]] void shutdown();
 }

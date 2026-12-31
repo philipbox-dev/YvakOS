@@ -339,6 +339,7 @@ extern "C" [[noreturn]] void kmain() {
     ui::splash::show("Диски", 10);
 
     klog::init();
+    power::logOff();
     klog::f(YDRO_VERSION_FULL " (" YVAK_VERSION_FULL "): ядро запущено\n");
     klog::f("сборка: %s (profile=%s)\n", profile::info().name, profile::info().key);
     klog::f("таймер ACPI: порт 0x%x, %u бит\n", (unsigned)power::pmTimerPort(), power::pmTimerBits());

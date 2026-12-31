@@ -1022,6 +1022,13 @@ void silence(u32 pos, u32 len) {
     }
 }
 
+void off() {
+    if (!g_ready || !g_mmio) return;
+    g_ready = false;
+    w8(sdReg(SD_CTL), (u8)(r8(sdReg(SD_CTL)) & ~0x02u));
+    captureStop();
+}
+
 void pump() {
     if (!g_ready) return;
     captureDrain();

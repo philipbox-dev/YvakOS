@@ -11,6 +11,7 @@
 #include <uacpi/notify.h>
 #include <uacpi/opregion.h>
 #include <uacpi/resources.h>
+#include <uacpi/sleep.h>
 #include <uacpi/tables.h>
 #include <uacpi/utilities.h>
 #include <uacpi/acpi.h>
@@ -361,6 +362,41 @@ bool battery(Battery& out) {
     out = g_bat;
     return g_ready && g_bat.present;
 }
+
+namespace {
+volatile int g_off5 = 0;                 // 0 не просили, 1 идёт, 2 готово, 3 плата отказала
+volatile u8 g_typA = 0, g_typB = 0;
+void offThread() {
+    uacpi_object_array pkg;
+    uacpi_object* obj = nullptr;
+    uacpi_u64 a = 0, b = 0;
+    bool ok = uacpi_eval_simple_package(nullptr, "\\_S5", &obj) == UACPI_STATUS_OK && uacpi_object_get_package(obj, &pkg) == UACPI_STATUS_OK
+        && pkg.count >= 1 && uacpi_object_get_integer(pkg.objects[0], &a) == UACPI_STATUS_OK;
+    if (ok) {
+        // Второго числа у части плат нет, а бывает, что оба лежат в первом.
+        if (pkg.count < 2 || uacpi_object_get_integer(pkg.objects[1], &b) != UACPI_STATUS_OK) b = a >> 8;
+        g_typA = (u8)(a & 7); g_typB = (u8)(b & 7);
+        const uacpi_status st = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5);
+        if (st != UACPI_STATUS_OK) klog::f("acpi: подготовка к выключению: %s\n", uacpi_status_to_string(st));
+        uacpi_disable_all_gpes();
+    }
+    g_off5 = ok ? 2 : 3;
+    for (;;) sched::nap(1000);
+}
+}
+bool prepareOff(u32 limitMs, u8& typA, u8& typB) {
+    if (!g_ready || g_off5) return false;
+    g_off5 = 1;
+    const int t = sched::create(offThread, 64 * 1024);
+    if (t < 0) return false;
+    sched::setName(t, "Выключение");
+    const u64 from = msNow();
+    while (g_off5 == 1 && msNow() - from < limitMs) sched::nap(5);
+    if (g_off5 != 2) return false;
+    typA = g_typA; typB = g_typB;
+    return true;
+}
+
 int acPower() { return g_ac; }
 int batteryHistory(u8* out, int max) {
     MutexGuard g(g_batLock);

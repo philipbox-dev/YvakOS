@@ -7,6 +7,9 @@
 #include "cpu/pit.hpp"
 #include "lib/klog.hpp"
 #include "drivers/nvme.hpp"
+#include "drivers/hda.hpp"
+#include "acpi/acpi.hpp"
+#include "ui/splash.hpp"
 
 namespace yvak::power {
 using namespace yvak;
@@ -264,6 +267,7 @@ void init(u64 rsdpAddr) {
     if (rsdt) scanSdt(rsdt, false);
 }
 
+void logOff() { klog::f("выключение: PM1a %x, PM1b %x, тип S5 %d%s\n", g_pm1aCnt, g_pm1bCnt, g_slpTypA >> 10, g_acpiReady ? "" : " (в основной таблице ACPI нет)"); }
 bool acpiReady() { return g_acpiReady || g_pm1aCnt != 0; }
 u16 sciIrq() { return g_sci; }
 
@@ -307,22 +311,48 @@ bool buttonPressed() {
     return true;
 }
 
-[[noreturn]] void shutdown() {
-    nvme::shutdown();
-    constexpr u16 SLP_EN = 1 << 13;
-    if (g_acpiReady) {
-        io::outw(g_pm1aCnt, g_slpTypA | SLP_EN);
-        if (g_pm1bCnt) io::outw(g_pm1bCnt, g_slpTypB | SLP_EN);
-    }
+namespace {
+constexpr u32 PREPARE_MS = 4000;
+constexpr int OFF_TRIES = 3, OFF_WAIT_MS = 700;
+constexpr u16 SLP_EN = 1 << 13, SLP_TYP = 7 << 10, PM1_STATUS = 0x8F31;
 
-    io::outw(0x604, 0x2000);
-    io::outw(0xB004, 0x2000);
-    io::outw(0x600, 0x34);
+// Порядок из стандарта ACPI (16.1.6): снять старые события, назвать тип сна, потом дать команду.
+// Прочие биты регистра остаются как были: часть плат смотрит и на них.
+void enterS5() {
+    u64 fl;
+    asm volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    if (g_pm1aEvt) io::outw(g_pm1aEvt, PM1_STATUS);
+    const u16 ca = (u16)((io::inw(g_pm1aCnt) & ~(SLP_EN | SLP_TYP)) | g_slpTypA);
+    const u16 cb = g_pm1bCnt ? (u16)((io::inw(g_pm1bCnt) & ~(SLP_EN | SLP_TYP)) | g_slpTypB) : (u16)0;
+    io::outw(g_pm1aCnt, ca);
+    if (g_pm1bCnt) io::outw(g_pm1bCnt, cb);
+    asm volatile("wbinvd" ::: "memory");
+    io::outw(g_pm1aCnt, (u16)(ca | SLP_EN));
+    if (g_pm1bCnt) io::outw(g_pm1bCnt, (u16)(cb | SLP_EN));
+    if (fl & (1u << 9)) asm volatile("sti" ::: "memory");
+}
+}
+
+[[noreturn]] void shutdown() {
+    hda::off();                          // иначе карта крутит последний кусок звука, пока компьютер гаснет
+    u8 a = 0, b = 0;
+    if (acpi::prepareOff(PREPARE_MS, a, b)) { g_slpTypA = (u16)(a << 10); g_slpTypB = (u16)(b << 10); g_acpiReady = g_pm1aCnt != 0; }
+    nvme::shutdown();
+    for (int i = 0; i < OFF_TRIES; ++i) {
+        if (g_acpiReady) enterS5();
+        // Эмуляторы без ACPI: старые QEMU, Bochs, VirtualBox.
+        io::outw(0x604, 0x2000);
+        io::outw(0xB004, 0x2000);
+        io::outw(0x600, 0x34);
+        for (int ms = 0; ms < OFF_WAIT_MS; ++ms) if (!pmDelayUs(1000)) pit::spinMs(1);
+    }
+    ui::splash::stayedOn();
     asm volatile("cli");
     for (;;) asm volatile("hlt");
 }
 
 [[noreturn]] void reboot() {
+    hda::off();
     nvme::shutdown();
     asm volatile("cli");
     u8 st;

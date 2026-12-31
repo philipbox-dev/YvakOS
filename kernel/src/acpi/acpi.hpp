@@ -26,5 +26,8 @@ yvak::u32 lidGeneration();     // растёт при каждом событи�
 // В байте процент (0..100), старший бит - шла зарядка. Порядок от старых к новым.
 constexpr int HISTORY_STEP_SEC = 60, HISTORY_MAX = 720;
 constexpr yvak::u8 HISTORY_CHARGING = 0x80;
+// Подготовить компьютер к выключению: методы _PTS и _GTS платы и тип сна из _S5. Дольше limitMs
+// не ждёт: разбор ACPI на чужой плате может и повиснуть. false - ACPI не поднят или не успел.
+bool prepareOff(yvak::u32 limitMs, yvak::u8& typA, yvak::u8& typB);
 int batteryHistory(yvak::u8* out, int max);
 }

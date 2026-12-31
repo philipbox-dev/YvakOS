@@ -438,6 +438,21 @@ void finish() {
     g_drawnId = profile::COUNT;
 }
 
+// Питание не отключилось: система уже всё записала, дальше человек сам.
+void stayedOn() {
+    if (textBoot() || !fb::ready() || !fontsInit()) return;
+    Surface s = screen();
+    const int k = fb::uiScale();
+    {
+        Painter p(s);
+        p.fill(s.rect(), INK);
+        p.textIn(Rect(0, s.h / 2 - 50 * k, s.w, 40 * k), "Всё сохранено, но питание не отключилось", font(28 * k, 700), rgb(0xFFFFFF), AL_CENTER | AL_VCENTER);
+        p.textIn(Rect(0, s.h / 2, s.w, 30 * k), "Подержите кнопку питания пять секунд", font(18 * k, 400), rgb(0xC8CCD6), AL_CENTER | AL_VCENTER);
+    }
+    fb::markDirtyAll();
+    fb::present();
+}
+
 void farewell(const char* title, const volatile bool* savingDone) {
     if (textBoot()) { yvak::desk::tvideo::bootFarewell(title, savingDone); return; }
     if (!fb::ready() || !fontsInit()) return;
