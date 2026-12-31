@@ -146,7 +146,7 @@ void runPar(void (*job)(int, void*), void* ctx, int pieces) {
 }
 
 struct Level { int div, quality; };
-constexpr Level LEVELS[] = { { 1, 2 }, { 2, 2 }, { 2, 1 }, { 3, 1 }, { 3, 0 }, { 4, 0 } };
+constexpr Level LEVELS[] = { { 1, 2 }, { 1, 1 }, { 2, 2 }, { 2, 1 }, { 2, 0 }, { 3, 0 }, { 4, 0 } };
 constexpr int NLEVELS = (int)(sizeof LEVELS / sizeof LEVELS[0]);
 
 // Представление на одну поверхность: своё внутреннее разрешение и растяжка до экрана.
@@ -165,24 +165,22 @@ public:
         w_ = w; h_ = h; role_ = role;
         return show_->begin(&g_pack, sw, sh, mem_, role, LEVELS[level].quality);
     }
-    // Самый тяжёлый миг известен заранее: меряем взрыв и берём уровень, который укладывается.
-    void fit(int w, int h, int role, int budgetMs) {
+    // Счёт легче салюта. Меряем оба заранее, самый тяжёлый миг каждого, и берём для них свои уровни.
+    void fit(int w, int h, int role, int budgetMs, double t) {
         Surface probe;
-        if (!probe.alloc(w, h)) { setup(w, h, role, NLEVELS - 1); return; }
-        int level = 0; u64 ms = 0;
-        for (; level < NLEVELS; ++level) {
-            if (!setup(w, h, role, level)) continue;
-            constexpr int FRAMES = 5;
-            draw(probe, 0.02);
-            const u64 from = wm::nowMs();
-            for (int i = 0; i < FRAMES; ++i) draw(probe, .25 + i * .05);
-            ms = (wm::nowMs() - from) / FRAMES;
-            if (ms <= (u64)budgetMs || level == NLEVELS - 1) break;
+        for (int& l : phase_) l = NLEVELS - 1;
+        if (probe.alloc(w, h)) {
+            phase_[0] = measure(probe, role, budgetMs, 0, -31);
+            phase_[1] = measure(probe, role, budgetMs, phase_[0], .25);
+            probe.release();
         }
-        probe.release();
-        if (level >= NLEVELS) level = NLEVELS - 1;
-        setup(w, h, role, level);
-        klog::f("новый год: экран %dx%d, уровень %d, кадр %u мс\n", w, h, level, (u32)ms);
+        setup(w, h, role, phase_[t >= 0]);
+        klog::f("новый год: экран %dx%d, уровень %d, для салюта %d\n", w, h, phase_[0], phase_[1]);
+    }
+    // Полночь: уровень меняется под вспышкой, этого не видно.
+    void follow(double t) {
+        const int want = phase_[t >= 0];
+        if (mem_ && want != level_) setup(w_, h_, role_, want);
     }
     void draw(Surface& s, double t) {
         if (!mem_ || s.w < w_ || s.h < h_) return;
@@ -195,6 +193,19 @@ public:
     int level() const { return level_; }
     bool fits(int w, int h) const { return w == w_ && h == h_; }
 private:
+    int measure(Surface& probe, int role, int budgetMs, int level, double at) {
+        for (; level < NLEVELS - 1; ++level) {
+            if (!setup(probe.w, probe.h, role, level)) continue;
+            constexpr int FRAMES = 5;
+            draw(probe, at - .02);
+            const u64 from = wm::nowMs();
+            for (int i = 0; i < FRAMES; ++i) draw(probe, at + i * .05);
+            const u32 ms = (u32)(wm::nowMs() - from) / FRAMES;
+            klog::f("новый год: уровень %d, %s: кадр %u мс из %d\n", level, at < 0 ? "счёт" : "салют", ms, budgetMs);
+            if (ms <= (u32)budgetMs) break;
+        }
+        return level;
+    }
     static void stretchJob(int piece, void* self) { ((Stage*)self)->stretch(piece * 32, imin((piece + 1) * 32, ((Stage*)self)->h_)); }
     void stretch(int y0, int y1) {
         const u32 M = 0xFF00FF, d = (u32)div_;
@@ -218,6 +229,7 @@ private:
     Surface small_;
     Surface* out_ = nullptr;
     int w_ = 0, h_ = 0, div_ = 1, level_ = 0, role_ = 0;
+    int phase_[2] = {};                                     // уровни: счёт, салют
 };
 
 // --- экран ---------------------------------------------------------------
@@ -244,9 +256,10 @@ public:
     Color background() const override { return rgb(0x000000); }
     void paint(Painter& p) override {
         Surface& s = p.surface();
-        if (!stage_.ready() || !stage_.fits(s.w, s.h)) stage_.fit(s.w, s.h, role_, budget_);
+        if (!stage_.ready() || !stage_.fits(s.w, s.h)) stage_.fit(s.w, s.h, role_, budget_, nowT());
         const double t = nowT();
-        if (g_mode == REAL && last_ < REFIT && t >= REFIT) stage_.fit(s.w, s.h, role_, budget_);
+        if (g_mode == REAL && last_ < REFIT && t >= REFIT) stage_.fit(s.w, s.h, role_, budget_, t);
+        stage_.follow(t);
         last_ = t;
         const u64 from = wm::nowMs();
         stage_.draw(s, t);
@@ -275,7 +288,7 @@ void startShow(Mode mode, double from) {
     const int outs = fb::outputCount(), first = fb::primaryOutput();
     int n = 0;
     for (int i = 0; i < outs; ++i) if (fb::output(i) && fb::output(i)->config.width > 0) ++n;
-    const int budget = imax(8, 24 / imax(1, n));
+    const int budget = imax(12, 32 / imax(1, n));
     int role = 1;
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < imax(1, outs) && g_screens < MAX_SCREENS; ++i) {

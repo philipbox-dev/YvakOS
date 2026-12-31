@@ -7,7 +7,7 @@
 ## Из строки
 
 ```sh
-sudo yvak-flasher write yvakos-2.1.iso /dev/sdX --setup klass.txt --linux yvakos-linux.zip
+sudo yvak-flasher write yvakos-2.1.1.iso /dev/sdX --setup klass.txt --linux yvakos-linux.zip
 ```
 
 | Ключ | Что делает |

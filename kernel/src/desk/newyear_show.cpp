@@ -614,7 +614,7 @@ void Show::glowDigit(int y0, int y1, const Digit& d) const {
 void Show::paintDigit(int y0, int y1, const Digit& d) const {
     if (d.alpha < .01f) return;
     const int w = pk_->dw, h = pk_->dh; const u8* f = pk_->digits + d.g * w * h;
-    const int deep = quality_ == 2 ? d.extrude : quality_ ? d.extrude * 2 / 3 : 4;
+    const int deep = quality_ == 2 ? d.extrude : quality_ ? d.extrude * 2 / 3 : d.extrude / 2;
     const float reach = d.scale * (float)h * (d.style ? .075f : .05f);
     const Box b = place(d.cx, d.cy, (float)w, (float)h, d.scale, d.rot, reach, y0, y1, w_);
     const float lx = cosine(light_ * .35f) * .8f, ly = -.75f, soft = (float)pk_->dspread * d.scale;      // точек экрана на единицу поля
@@ -622,43 +622,86 @@ void Show::paintDigit(int y0, int y1, const Digit& d) const {
     float ex = ((float)w_ * .5f - d.cx) / (float)w_ * 1.3f, ey = 1; { const float n = reach / root(ex * ex + ey * ey); ex *= n; ey *= n; }
     const float kx = ex * b.ia + ey * b.ib, ky = ex * b.ic + ey * b.id;
     const u32 al = (u32)(d.alpha * 256);
-    for (int y = b.y0; y < b.y1; ++y) {
-        u32* o = out_.px + y * out_.stride;
-        const float qy = (float)y - d.cy, vy0 = qy * b.ib + (float)w * .5f, vy1 = qy * b.id + (float)h * .5f;
-        for (int x = b.x0; x < b.x1; ++x) {
-            const float qx = (float)x - d.cx, u = qx * b.ia + vy0, v = qx * b.ic + vy1;
-            const float s = take(f, w, h, u, v), cover = s * soft + .5f;
-            u32 c; float a;
-            if (cover > 0) {
-                float gx = take(f, w, h, u + 1.5f, v) - take(f, w, h, u - 1.5f, v), gy = take(f, w, h, u, v + 1.5f) - take(f, w, h, u, v - 1.5f);
-                const float n = gx * gx + gy * gy; float lit = 0;
-                if (n > 1e-5f) { const float q = 1 / root(n); lit = (-gx * lx - gy * ly) * -q; }
-                lit = lit * .5f + .5f;
-                const float vert = v / (float)h;
-                float shine = (u + v * .45f) / (float)w * .5f + (d.cx / (float)w_) * 2 - sweep_ * 2.2f; shine = 1 - absf(shine) * 5; if (shine < 0) shine = 0;
-                if (d.style) { c = blend(0xA8540C, 0xFFE27A, (u32)(sat(lit) * 256)); c = blend(c, 0xFFF6D0, (u32)(sat(1 - vert * 1.6f) * 90)); }
-                else c = blend(0xB52A1C, 0xFBF3E2, (u32)(sat(lit) * 256));
-                if (s * (float)pk_->dspread < 1.6f) c = blend(c, d.style ? 0xFFF9E0 : 0xFFE9D8, 150);     // кромка
-                if (shine > 0) c = addSat(c, scale(0xFFFFFF, (u32)(shine * 120)));
-                a = cover > 1 ? 1 : cover;
-                if (a < 1) { const u32 back = d.style ? 0x5A2406 : 0x10203A; o[x] = blend(o[x], blend(back, c, (u32)(a * 256)), al); continue; }
-            } else {
-                // Ближе чем на s до цифры не подойти: дальние точки отпадают сразу, остальным не с начала.
-                const float far0 = -s * soft - .5f;
-                if (far0 > reach) continue;
-                int k = (int)(far0 / reach * (float)deep); if (k < 1) k = 1;
-                float best = 0, was = s;
-                for (; k <= deep; ++k) {
-                    const float q = (float)k / (float)deep, e = take(f, w, h, u - kx * q, v - ky * q);
-                    if (e * soft + .5f > 0) { best = minf(1, e * soft + .5f); was = e > was ? sat(e / (e - was + 1e-4f)) : 0; break; }
-                    was = e;
-                }
-                if (k > deep) continue;
-                const float depth = sat(((float)k - was) / (float)deep);
-                const u32 near = d.style ? 0xB4570F : 0x274A78, far = d.style ? 0x3A1404 : 0x0A1426;
-                c = blend(near, far, (u32)(depth * 256)); a = best;
+    // Цвет точки и её плотность 0..256. edge - рядом край, где соседние точки разные.
+    // skip - на сколько точек вокруг заведомо пусто.
+    struct Dot { u32 c, a; bool edge; float skip = 0; };
+    constexpr float CLOSE = 2;
+    auto shade = [&](int x, int y) -> Dot {
+        const float qx = (float)x - d.cx, qy = (float)y - d.cy;
+        const float u = qx * b.ia + qy * b.ib + (float)w * .5f, v = qx * b.ic + qy * b.id + (float)h * .5f;
+        const float s = take(f, w, h, u, v), cover = s * soft + .5f;
+        if (cover > 0) {
+            float gx = take(f, w, h, u + 1.5f, v) - take(f, w, h, u - 1.5f, v), gy = take(f, w, h, u, v + 1.5f) - take(f, w, h, u, v - 1.5f);
+            const float n = gx * gx + gy * gy; float lit = 0;
+            if (n > 1e-5f) { const float q = 1 / root(n); lit = (-gx * lx - gy * ly) * -q; }
+            lit = lit * .5f + .5f;
+            const float vert = v / (float)h;
+            float shine = (u + v * .45f) / (float)w * .5f + (d.cx / (float)w_) * 2 - sweep_ * 2.2f; shine = 1 - absf(shine) * 5; if (shine < 0) shine = 0;
+            u32 c;
+            if (d.style) { c = blend(0xA8540C, 0xFFE27A, (u32)(sat(lit) * 256)); c = blend(c, 0xFFF6D0, (u32)(sat(1 - vert * 1.6f) * 90)); }
+            else c = blend(0xB52A1C, 0xFBF3E2, (u32)(sat(lit) * 256));
+            if (s * (float)pk_->dspread < 1.6f) c = blend(c, d.style ? 0xFFF9E0 : 0xFFE9D8, 150);     // кромка
+            if (shine > 0) c = addSat(c, scale(0xFFFFFF, (u32)(shine * 120)));
+            if (cover >= 1) return { c, al, s * soft < CLOSE };
+            // Край грани: тёмное подмешиваем только там, где за ним тело, иначе по верху идут чёрные чёрточки.
+            const float q = 1 / (float)deep, body = sat(take(f, w, h, u - kx * q, v - ky * q) * soft + .5f);
+            const float full = cover + (1 - cover) * body;
+            c = blend(d.style ? 0x5A2406 : 0x10203A, c, (u32)(cover / full * 256));
+            return { c, (u32)(full * (float)al), true };
+        }
+        // Ближе чем на s до цифры не подойти: дальние точки отпадают сразу, остальным не с начала.
+        const float far0 = -s * soft - .5f;
+        if (far0 > reach) return { 0, 0, false, far0 - reach };
+        int k = (int)(far0 / reach * (float)deep); if (k < 1) k = 1;
+        float best = 0, was = s;
+        for (; k <= deep; ++k) {
+            const float q = (float)k / (float)deep, e = take(f, w, h, u - kx * q, v - ky * q);
+            if (e * soft + .5f > 0) { best = minf(1, e * soft + .5f); was = e > was ? sat(e / (e - was + 1e-4f)) : 0; break; }
+            was = e;
+        }
+        if (k > deep) return { 0, 0, far0 < CLOSE };
+        // Луч задел край слоя: тело сплошное, поэтому смотрим и следующий слой. Иначе между слоями просвечивает фон.
+        if (best < 1 && k < deep) { const float q = (float)(k + 1) / (float)deep; best = maxf(best, minf(1, take(f, w, h, u - kx * q, v - ky * q) * soft + .5f)); }
+        const float depth = sat(((float)k - was) / (float)deep);
+        const u32 near = d.style ? 0xB4570F : 0x274A78, far = d.style ? 0x3A1404 : 0x0A1426;
+        return { blend(near, far, (u32)(depth * 256)), (u32)(best * (float)al), far0 < CLOSE || best < 1 };
+    };
+    // Внутри грани цвет меняется плавно: считаем углы клетки, остальное между ними. Клетку с краем
+    // или ребром считаем по точкам. Сетка общая для всех кусков кадра, швов нет.
+    constexpr int GRID = 1024;
+    Dot line[2][GRID];
+    const int gx0 = b.x0 / CELL, cols = (b.x1 + CELL - 1) / CELL - gx0;
+    if (cols + 1 > GRID || b.x0 >= b.x1 || b.y0 >= b.y1) return;
+    Dot *top = line[0], *low = line[1];
+    auto fillLine = [&](Dot* o, int y) {
+        for (int i = 0; i <= cols;) {
+            o[i] = shade((gx0 + i) * CELL, y);
+            int n = (int)(o[i].skip * (1.f / CELL));
+            for (++i; n > 0 && i <= cols; --n, ++i) o[i] = { 0, 0, false };
+        }
+    };
+    auto apart = [](u32 a, u32 q) {
+        for (int k = 0; k < 24; k += 8) { const int e = (int)(a >> k & 255) - (int)(q >> k & 255); if (e > 14 || e < -14) return true; }
+        return false;
+    };
+    fillLine(low, b.y0 / CELL * CELL);
+    for (int cy = b.y0 / CELL * CELL; cy < b.y1; cy += CELL) {
+        Dot* t = top; top = low; low = t;
+        fillLine(low, cy + CELL);
+        const int ya = cy < b.y0 ? b.y0 : cy, yb = cy + CELL > b.y1 ? b.y1 : cy + CELL;
+        for (int i = 0; i < cols; ++i) {
+            const Dot &p = top[i], &q = top[i + 1], &r = low[i], &e = low[i + 1];
+            const bool edge = p.edge || q.edge || r.edge || e.edge;
+            if (!edge && !(p.a | q.a | r.a | e.a)) continue;
+            const int cx = (gx0 + i) * CELL, xa = cx < b.x0 ? b.x0 : cx, xb = cx + CELL > b.x1 ? b.x1 : cx + CELL;
+            const bool flat = !edge && p.a == q.a && p.a == r.a && p.a == e.a && !apart(p.c, q.c) && !apart(p.c, r.c) && !apart(p.c, e.c) && !apart(q.c, r.c);
+            for (int y = ya; y < yb; ++y) {
+                u32* o = out_.px + y * out_.stride;
+                if (flat) {
+                    const u32 k = (u32)(y - cy) * (256 / CELL), l = blend(p.c, r.c, k), m = blend(q.c, e.c, k);
+                    for (int x = xa; x < xb; ++x) { const u32 c = blend(l, m, (u32)(x - cx) * (256 / CELL)); o[x] = p.a >= 256 ? c : blend(o[x], c, p.a); }
+                } else for (int x = xa; x < xb; ++x) { const Dot z = shade(x, y); if (z.a) o[x] = blend(o[x], z.c, z.a); }
             }
-            o[x] = blend(o[x], c, (u32)(a * (float)al));
         }
     }
 }
@@ -744,21 +787,34 @@ void Show::finalRows(int y0, int y1) {
         for (int i = 0; i < SW; ++i) {
             const int xa = w_ * i / SW, xb = w_ * (i + 1) / SW; if (xa == xb) continue;
             const float inv = 1 / (float)(xb - xa);
-            i32 r = (i32)row[i][0], g = (i32)row[i][1], b = (i32)row[i][2];
-            r <<= 8; g <<= 8; b <<= 8;
-            const i32 dr = (i32)((row[i + 1][0] - row[i][0]) * inv * 256), dg = (i32)((row[i + 1][1] - row[i][1]) * inv * 256), db = (i32)((row[i + 1][2] - row[i][2]) * inv * 256);
-            for (int x = xa; x < xb; ++x, r += dr, g += dg, b += db) {
-                const u32 q = di[x & 3];
-                u32 rr = ((u32)(r >> 8) + q) >> 8, gg = ((u32)(g >> 8) + q) >> 8, bb = ((u32)(b >> 8) + q) >> 8;
-                u32 c = (rr > 255 ? 255 : rr) << 16 | (gg > 255 ? 255 : gg) << 8 | (bb > 255 ? 255 : bb);
-                int gx = (x >> 1) + sx; if (gx < 0) gx = 0; if (gx > gw_ - 2) gx = gw_ - 2;
-                // Ровно вдвое: хватает полусумм соседей.
-                u32 a0 = g0[gx];
-                if (vy) a0 = half(a0, g1[gx]);
-                if (x & 1) { u32 a1 = g0[gx + 1]; if (vy) a1 = half(a1, g1[gx + 1]); a0 = half(a0, a1); }
-                if (a0) c = addSat(c, a0);
-                o[x] = c;
+            i32 at[3], by[3];
+            for (int c = 0; c < 3; ++c) { at[c] = (i32)row[i][c] << 8; by[c] = (i32)((row[i + 1][c] - row[i][c]) * inv * 256); }
+            // Простые проходы без ветвлений: компилятор раскладывает их на векторы.
+            for (int x = xa; x < xb; ++x) {
+                const i32 n = x - xa, q = di[x & 3];
+                i32 r = (((at[0] + by[0] * n) >> 8) + q) >> 8, g = (((at[1] + by[1] * n) >> 8) + q) >> 8, bl = (((at[2] + by[2] * n) >> 8) + q) >> 8;
+                r = r > 255 ? 255 : r; g = g > 255 ? 255 : g; bl = bl > 255 ? 255 : bl;
+                o[x] = (u32)r << 16 | (u32)g << 8 | (u32)bl;
             }
+        }
+        // Свечение ровно вдвое мельче: хватает полусумм соседей. Кусками, чтобы не держать строку в памяти.
+        constexpr int PART = 256;
+        for (int x0 = 0; x0 < w_; x0 += PART * 2) {
+            u32 near[PART + 1];
+            const int n = w_ - x0 < PART * 2 ? w_ - x0 : PART * 2, m = (n + 1) / 2, from = (x0 >> 1) + sx;
+            u32 any = 0;
+            if (from >= 0 && from + m < gw_) {
+                const u32 *a = g0 + from, *b = vy ? g1 + from : a;
+                for (int k = 0; k <= m; ++k) { near[k] = half(a[k], b[k]); any |= near[k]; }
+            } else for (int k = 0; k <= m; ++k) {
+                int gx = from + k; if (gx < 0) gx = 0; if (gx > gw_ - 1) gx = gw_ - 1;
+                near[k] = vy ? half(g0[gx], g1[gx]) : g0[gx]; any |= near[k];
+            }
+            if (!any) continue;
+            u32 wide[PART * 2];
+            for (int k = 0; k < m; ++k) { wide[k * 2] = near[k]; wide[k * 2 + 1] = half(near[k], near[k + 1]); }
+            u32* q = o + x0;
+            for (int k = 0; k < n; ++k) q[k] = addSat(q[k], wide[k]);
         }
     }
     for (int i = 0; i < sharps_; ++i) paintPrim(out_.px, w_, out_.stride, y0, y1, sharp_[i], 1);

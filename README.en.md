@@ -4,7 +4,7 @@
   <h1>YvakOS</h1>
 
   An x86-64 operating system written from scratch in C++ and assembly.<br>
-  Version 2.1 "Brusok". Made by philipbox, Yvak Inc.
+  Version 2.1.1 "Brusok". Made by philipbox, Yvak Inc.
 </div>
 
 [Русский](README.md) | [Illustrated handbook](docs/2.0.en.md) | [News](docs/news.en.md)
@@ -23,7 +23,7 @@ YvakOS boots from a USB drive on an ordinary PC and goes straight to a desktop. 
 Start with the full image and press F2 in the boot menu for English. In QEMU:
 
 ```sh
-qemu-system-x86_64 -machine q35 -m 4096 -smp 4 -enable-kvm -cpu host -cdrom yvakos-2.1.iso
+qemu-system-x86_64 -machine q35 -m 4096 -smp 4 -enable-kvm -cpu host -cdrom yvakos-2.1.1.iso
 ```
 
 Without a disk, changes disappear at shutdown. The [handbook](docs/2.0.en.md) covers USB drives, all the desktops, keyboard shortcuts and what to do when something breaks.

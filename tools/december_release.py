@@ -90,6 +90,10 @@ def build():
         for name in ('yvak-flasher', 'yvak-flasher.exe'):
             shutil.copy(tree / 'build/flasher' / name, stage / name)
             outputs.append(stage / name)
+        # То же приложение, что лежит внутри системы.
+        apk = stage / 'yvak-connect.apk'
+        shutil.copyfile(tree / 'kernel/assets/connect.apk', apk)
+        outputs.append(apk)
         sums = stage / 'SHA256SUMS'
         with sums.open('w') as f:
             for path in outputs:

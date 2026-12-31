@@ -53,6 +53,7 @@ private:
     struct Grain { float x, y, vx, vy, tx, ty, delay; u32 c, tc; };
     struct Shell { float x, y, vx, vy, fuse; u32 c; u8 style; bool on; };
     struct Digit { int g; float cx, cy, scale, sx, rot; int extrude; float glow; int style; float alpha; };
+    static constexpr int CELL = 4;                          // клетка, внутри которой цвет цифры плавный
     struct Label { const char* s; float cx, cy, size; u32 c; float alpha; };
     struct Pic { int which; float cx, cy, scale, alpha; };
 

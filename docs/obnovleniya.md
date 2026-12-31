@@ -56,8 +56,8 @@ exFAT, поэтому его видят и Windows, и Linux.
 
 ```sh
 yvak-flasher list
-sudo yvak-flasher write  yvakos-2.0.5.iso /dev/sdX    # начисто, сотрёт весь диск
-sudo yvak-flasher update yvakos-2.0.5.iso /dev/sdX    # только система
+sudo yvak-flasher write  yvakos-2.1.1.iso /dev/sdX    # начисто, сотрёт весь диск
+sudo yvak-flasher update yvakos-2.1.1.iso /dev/sdX    # только система
 ```
 
 ## Что узнаёт сайт
@@ -81,8 +81,8 @@ sudo yvak-flasher update yvakos-2.0.5.iso /dev/sdX    # только систе�
 
 ```
 YVAK-UPDATE 1
-version 2.0.5
-build 202612261216
+version 2.1.1
+build 202612311930
 edition full
 iso 114976768
 file <sha256> <размер> <место в образе> boot/ydro.elf.gz
