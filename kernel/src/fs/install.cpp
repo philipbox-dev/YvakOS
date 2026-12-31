@@ -181,6 +181,11 @@ void run();
 }
 
 void run() {
+    // Разделы внутренних дисков система открывает сама, перед стиранием их надо закрыть.
+    // Здесь, а не в start(): дописать хвосты на медленную флешку может занять секунды.
+    g_stage = "Закрываю разделы";
+    for (int i = 0; i < mount::count(); ++i)
+        if (const mount::Mounted* m = mount::at(i); m && m->dev == g_dst) mount::eject(i);
     Layout l;
     if (!sourceLayout(g_src, l)) return;
     u64 dstSectors = blk::info(g_dst).sectors;
@@ -223,12 +228,10 @@ const char* refuse(int dst) {
 bool start(int dst) {
     if (g_state == ST_RUNNING) return false;
     if (const char* why = refuse(dst)) { fail(why); return false; }
-    // Разделы внутренних дисков система открывает сама, перед стиранием их надо закрыть.
-    for (int i = 0; i < mount::count(); ++i)
-        if (const mount::Mounted* m = mount::at(i); m && m->dev == dst) mount::eject(i);
     g_src = sourceDev();
     g_dst = dst;
     g_error[0] = 0;
+    g_done = g_total = 0;
     g_state = ST_RUNNING;
     int t = sched::create(thread, 64 * 1024);
     if (t < 0) { fail("не создался поток"); return false; }

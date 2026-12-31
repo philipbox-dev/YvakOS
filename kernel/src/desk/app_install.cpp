@@ -10,6 +10,8 @@
 #include "../drivers/blk.hpp"
 #include "../profile.hpp"
 #include "../ui/dialogs.hpp"
+#include "../lib/lock.hpp"
+#include "../sched/sched.hpp"
 
 namespace yvak::desk {
 namespace {
@@ -29,6 +31,75 @@ void sizeText(u64 sectors, char* out, int cap) {
     int k = 0;
     if (gb >= 1000) { k = putNum(out, k, cap, gb / 1000); k = put(out, k, cap, ","); k = putNum(out, k, cap, gb % 1000 / 100); put(out, k, cap, " ТБ"); }
     else { k = putNum(out, k, cap, gb); put(out, k, cap, " ГБ"); }
+}
+
+// Что лежит на дисках, узнаёт отдельный поток. Раньше таблицу разделов читала сама
+// перерисовка окна, и медленная флешка останавливала весь стол.
+struct DiskNote { bool ready = false; u32 gen = 0; char text[160] = {}; };
+DiskNote g_notes[blk::MAX_DEV];
+Lock g_notesLock;
+volatile u32 g_wanted = 0;                   // биты дисков, о которых спросили
+static_assert(blk::MAX_DEV <= 32);
+
+int diskHead(const blk::Info& inf, char* out, int cap) {
+    char sz[24]; sizeText(inf.sectors, sz, sizeof sz);
+    int k = put(out, 0, cap, sz);
+    k = put(out, k, cap, ", ");
+    return put(out, k, cap, blk::kindName(inf.kind));
+}
+
+void readDisk(int d) {
+    const blk::Info inf = blk::info(d);
+    char line[160];
+    int k = diskHead(inf, line, sizeof line);
+    part::Part ps[part::MAX_PARTS];
+    int np = part::scan(d, ps, part::MAX_PARTS);
+    if (np) {
+        // Диск с чужой системой легко принять за пустой: показываем, что на нём лежит.
+        u32 seen = 0;
+        for (int i = 0; i < np; ++i) {
+            if (!vol::readable(ps[i].fs) || (seen & (1u << ps[i].fs))) continue;
+            k = put(line, k, sizeof line, seen ? " и " : ", есть ");
+            k = put(line, k, sizeof line, vol::fsName(ps[i].fs));
+            seen |= 1u << ps[i].fs;
+        }
+        k = put(line, k, sizeof line, ", разделов: "); k = putNum(line, k, sizeof line, (u64)np); put(line, k, sizeof line, " - всё будет стёрто");
+    } else put(line, k, sizeof line, ", разделов не видно");
+    Guard g(g_notesLock);
+    g_notes[d].ready = true; g_notes[d].gen = inf.gen;
+    memcpy(g_notes[d].text, line, sizeof line);
+}
+
+[[noreturn]] void notesThread() {
+    for (;;) {
+        const u32 want = __atomic_exchange_n(&g_wanted, 0u, __ATOMIC_SEQ_CST);
+        for (int d = 0; d < blk::MAX_DEV; ++d) if ((want & (1u << d)) && blk::info(d).present) {
+            readDisk(d);
+            __atomic_and_fetch(&g_wanted, ~(1u << d), __ATOMIC_SEQ_CST);      // пока читали, спросили ещё раз
+        }
+        sched::nap(want ? 20 : 200);
+    }
+}
+
+void askDisk(int d) {
+    static bool started = false;
+    if (!started) {
+        const int t = sched::create(notesThread, 64 * 1024);
+        if (t < 0) return;
+        sched::setName(t, "Опрос дисков");
+        started = true;
+    }
+    __atomic_or_fetch(&g_wanted, 1u << d, __ATOMIC_SEQ_CST);
+}
+
+// Из перерисовки: только то, что уже прочитано.
+void diskLine(int d, char* out, int cap) {
+    const blk::Info inf = blk::info(d);
+    {
+        Guard g(g_notesLock);
+        if (g_notes[d].ready && g_notes[d].gen == inf.gen) { put(out, 0, cap, g_notes[d].text); return; }
+    }
+    put(out, diskHead(inf, out, cap), cap, ", смотрю, что на нём");
 }
 
 enum Step { S_PICK, S_CONFIRM, S_RUN, S_DONE, S_FAIL };
@@ -63,6 +134,11 @@ public:
         for (int d = 0; d < blk::MAX_DEV && ndev < MAX_ROWS; ++d)
             if (blk::info(d).present && blk::info(d).kind != blk::K_LOOP && d != install::sourceDev()) devs[ndev++] = d;
         if (sel >= ndev) sel = -1;
+        for (int i = 0; i < ndev; ++i) {
+            bool known;
+            { Guard g(g_notesLock); known = g_notes[devs[i]].ready && g_notes[devs[i]].gen == blk::info(devs[i]).gen; }
+            if (!known) askDisk(devs[i]);
+        }
     }
 
     void go(Step s) {
@@ -99,7 +175,7 @@ public:
         if (step == S_PICK) {
             int was = ndev;
             scan();
-            if (was != ndev) sync();
+            if (was != ndev) sync(); else invalidate();
         }
         if (step == S_RUN) {
             install::State st = install::state();
@@ -114,27 +190,6 @@ public:
     void onMouseContent(const MouseEvent& e) override {
         if (step != S_PICK || e.type != MOUSE_DOWN || e.button != BTN_LEFT) return;
         for (int i = 0; i < ndev; ++i) if (rowRect(i).contains(e.x, e.y)) { sel = i; sync(); }
-    }
-
-    void diskLine(int d, char* out, int cap) {
-        blk::Info inf = blk::info(d);
-        char sz[24]; sizeText(inf.sectors, sz, sizeof sz);
-        int k = put(out, 0, cap, sz);
-        k = put(out, k, cap, ", ");
-        k = put(out, k, cap, blk::kindName(inf.kind));
-        part::Part ps[part::MAX_PARTS];
-        int np = part::scan(d, ps, part::MAX_PARTS);
-        if (np) {
-            // Диск с чужой системой легко принять за пустой: показываем, что на нём лежит.
-            u32 seen = 0;
-            for (int i = 0; i < np; ++i) {
-                if (!vol::readable(ps[i].fs) || (seen & (1u << ps[i].fs))) continue;
-                k = put(out, k, cap, seen ? " и " : ", есть ");
-                k = put(out, k, cap, vol::fsName(ps[i].fs));
-                seen |= 1u << ps[i].fs;
-            }
-            k = put(out, k, cap, ", разделов: "); k = putNum(out, k, cap, (u64)np); k = put(out, k, cap, " - всё будет стёрто"); }
-        else k = put(out, k, cap, ", пустой");
     }
 
     void paintPick(Painter& p) {

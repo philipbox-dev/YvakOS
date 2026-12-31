@@ -21,7 +21,10 @@ constexpr u32 RBUF = 1024 * 1024;
 constexpr int  RCV_SHIFT = 5;
 constexpr int  SACK_MAX = 4;
 constexpr u32  LOOPBACK_IP = 0x7F000001;
-constexpr int  MAX_SOCK = 64;   // буферы заводятся при соединении; браузеру Linux нужно много
+constexpr int  MAX_SOCK = 80;   // буферы заводятся при соединении; браузеру Linux нужно много
+// Дальше этого номера только гости из домашней сети: VPN с браузером занимают всё, что дают,
+// и телефону с Ывак Connect или ssh не оставалось места.
+constexpr int  MAX_OWN = 64;
 
 struct Tcb {
     bool used = false;
@@ -32,7 +35,7 @@ struct Tcb {
     u16  lport = 0, rport = 0;
     u16  mss = 536;
 
-    u32  iss = 0, sndUna = 0, sndNxt = 0, sndWnd = 0, sndWl1 = 0, sndWl2 = 0;
+    u32  iss = 0, sndUna = 0, sndNxt = 0, sndMax = 0, sndWnd = 0, sndWl1 = 0, sndWl2 = 0;
     int  sndShift = 0;
     int  rcvShift = RCV_SHIFT;
     u8*  sbuf = nullptr;
@@ -41,6 +44,7 @@ struct Tcb {
     u32  finSeq = 0;
     u32  cwnd = 0, ssthresh = 0;
     int  dupAcks = 0;
+    bool inRec = false; u32 recover = 0;   // быстрое восстановление (RFC 6582): до какого номера
 
     u32  rto = 1000, srtt = 0, rttvar = 0;
     u64  rtoAt = 0;
@@ -159,7 +163,7 @@ bool sendSeg(Tcb& t, u32 seq, u8 flags, const u8* data, int len, bool syn) {
     return ipSend(t.rip, PROTO_TCP, seg, hl + len, nullptr, t.lip);
 }
 
-void sendAck(Tcb& t) { sendSeg(t, t.sndNxt, ACK, nullptr, 0, false); }
+void sendAck(Tcb& t) { sendSeg(t, t.sndMax, ACK, nullptr, 0, false); }
 
 void sendRst(u32 lip, u32 rip, u16 lport, u16 rport, u32 seq, u32 ack, bool withAck) {
     u8 seg[20];
@@ -173,6 +177,18 @@ void sendRst(u32 lip, u32 rip, u16 lport, u16 rport, u32 seq, u32 ack, bool with
     ipSend(rip, PROTO_TCP, seg, 20, nullptr, lip);
 }
 
+// Дома потеря это помеха Wi-Fi на секунду, а не затор: удвоенный до полуминуты таймер держал
+// бы звук и пульт молчащими ещё долго после того, как сеть вернулась.
+constexpr u32 RTO_MAX = 30000, RTO_MAX_HOME = 800;
+constexpr int RETRIES = 10, RETRIES_HOME = 40;
+bool home(const Tcb& t) {
+    const u8 a = (u8)(t.rip >> 24), b = (u8)(t.rip >> 16);
+    return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b < 32) || (a == 169 && b == 254);
+}
+void backoff(Tcb& t) {
+    const u32 top = home(t) && t.state != SYN_SENT && t.state != SYN_RCVD ? RTO_MAX_HOME : RTO_MAX;
+    t.rto = t.rto * 2 > top ? top : t.rto * 2;
+}
 void armRto(Tcb& t) { t.rtoAt = nowMs() + t.rto; }
 
 void dequeue(Tcb& t) {
@@ -216,6 +232,7 @@ void output(Tcb& t) {
                 t.finSeq = t.sndNxt;
                 sendSeg(t, t.sndNxt, FIN | ACK, nullptr, 0, false);
                 t.sndNxt++;
+                if (seqLt(t.sndMax, t.sndNxt)) t.sndMax = t.sndNxt;
                 t.finSent = true;
                 if (t.state == ESTABLISHED) t.state = FIN_WAIT_1;
                 else if (t.state == CLOSE_WAIT) t.state = LAST_ACK;
@@ -233,6 +250,7 @@ void output(Tcb& t) {
         if (!t.rttRun) { t.rttRun = true; t.rttSeq = t.sndNxt; t.rttStart = nowMs(); }
         sendSeg(t, t.sndNxt, ACK | PSH, tmp, (int)n, false);
         t.sndNxt += n;
+        if (seqLt(t.sndMax, t.sndNxt)) t.sndMax = t.sndNxt;
         if (!t.rtoAt) armRto(t);
     }
 }
@@ -295,7 +313,7 @@ void* allocPages(u32 bytes);
 u32 newIss() { u64 tsc; asm volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(tsc) :: "rdx"); return (u32)(tsc ^ (tsc >> 29)); }
 
 // Входящий SYN на слушающий порт: завести соединение в SYN_RCVD и ответить SYN+ACK.
-void passiveOpen(u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, int hl) {
+void passiveOpen(const Netif* from, u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, int hl) {
     int lid = -1;
     for (int i = 0; i < MAX_LISTEN; ++i)
         if (g_lis[i].used && g_lis[i].port == dport && (!g_lis[i].ip || g_lis[i].ip == dst)) { lid = i; break; }
@@ -303,7 +321,7 @@ void passiveOpen(u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, i
     Listener& l = g_lis[lid];
     if (pendingFor(lid) >= l.backlog) return;          // очередь полна: SYN молча теряется, клиент повторит
     int idx = -1;
-    for (int i = 0; i < MAX_SOCK; ++i) if (!g_tcb[i].used) { idx = i; break; }
+    for (int i = (from->name[0] == 'l' && from->name[1] == 'o' && !from->name[2]) ? MAX_OWN - 1 : MAX_SOCK - 1; i >= 0; --i) if (!g_tcb[i].used) { idx = i; break; }
     if (idx < 0) { logFull(); return; }
     Tcb& t = g_tcb[idx];
     t = Tcb{};
@@ -322,7 +340,7 @@ void passiveOpen(u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, i
     t.sndShift = ws ? shift : 0;
     if (!ws) t.rcvShift = 0;
     t.iss = newIss();
-    t.sndUna = t.iss; t.sndNxt = t.iss + 1;
+    t.sndUna = t.iss; t.sndNxt = t.sndMax = t.iss + 1;
     t.rto = 1000;
     t.state = SYN_RCVD;
     t.listener = lid;
@@ -331,9 +349,22 @@ void passiveOpen(u32 src, u32 dst, u16 sport, u16 dport, u32 seq, const u8* s, i
     armRto(t);
 }
 
-void ackUpdate(Tcb& t, u32 ack, u32 win, u32 seq) {
-    if (seqLt(t.sndUna, ack) && seqLe(ack, t.sndNxt)) {
+void resendFirst(Tcb& t) {
+    u32 n = t.sbufLen < t.mss ? t.sbufLen : t.mss;
+    if (!n) return;
+    u8 tmp[1460];
+    sbufRead(t, 0, tmp, n);
+    sendSeg(t, t.sndUna, ACK | PSH, tmp, (int)n, false);
+}
+
+void ackUpdate(Tcb& t, u32 ack, u32 win, u32 seq, bool bare) {
+    // Сравнивать надо с самым дальним отправленным: таймер откатывает sndNxt к потере, а
+    // собеседник, получив её, подтверждает и всё, что пришло раньше неё. Такой ответ
+    // отбрасывался, и один и тот же кусок уходил без конца, пока связь не рвалась.
+    if (seqLt(t.sndUna, ack) && seqLe(ack, t.sndMax)) {
         u32 acked = ack - t.sndUna;
+        if (t.finQueued && !t.finSent && acked == t.sbufLen + 1) { t.finSent = true; t.finSeq = ack - 1; }
+        if (seqLt(t.sndNxt, ack)) t.sndNxt = ack;
         u32 dataAcked = acked;
         if (t.finSent && seqLe(t.finSeq + 1, ack)) dataAcked--;
         if (dataAcked > t.sbufLen) dataAcked = t.sbufLen;
@@ -352,13 +383,20 @@ void ackUpdate(Tcb& t, u32 ack, u32 win, u32 seq) {
                 t.rttvar = (3 * t.rttvar + d) / 4;
                 t.srtt = (7 * t.srtt + r) / 8;
             }
-            t.rto = t.srtt + (4 * t.rttvar > 10 ? 4 * t.rttvar : 10);
-            if (t.rto < 200) t.rto = 200;
-            if (t.rto > 30000) t.rto = 30000;
             t.rttRun = false;
         }
+        // Подтверждение нового снимает удвоение, даже если замера времени не было.
+        if (t.srtt) {
+            t.rto = t.srtt + (4 * t.rttvar > 10 ? 4 * t.rttvar : 10);
+            if (t.rto < 200) t.rto = 200;
+            if (t.rto > RTO_MAX) t.rto = RTO_MAX;
+        }
 
-        if (t.cwnd < t.ssthresh) t.cwnd += acked < t.mss ? acked : t.mss;
+        if (t.inRec && seqLt(ack, t.recover)) {            // потерян не один кусок: следующий шлём сразу, а не по таймеру
+            resendFirst(t);
+            t.cwnd = (t.cwnd > acked ? t.cwnd - acked : 0) + t.mss;
+        } else if (t.inRec) { t.inRec = false; t.cwnd = t.ssthresh; }
+        else if (t.cwnd < t.ssthresh) t.cwnd += acked < t.mss ? acked : t.mss;
         else t.cwnd += (u32)t.mss * t.mss / (t.cwnd ? t.cwnd : 1) + 1;
         if (t.cwnd > 4u * 1024 * 1024) t.cwnd = 4u * 1024 * 1024;
         t.rtoAt = (t.sndUna == t.sndNxt) ? 0 : nowMs() + t.rto;
@@ -368,19 +406,17 @@ void ackUpdate(Tcb& t, u32 ack, u32 win, u32 seq) {
             else if (t.state == CLOSING) { t.state = TIME_WAIT; t.timeWaitAt = nowMs() + 2000; }
             else if (t.state == LAST_ACK) { t.state = CLOSED; if (t.appClosed) freeTcb(t); return; }
         }
-    } else if (ack == t.sndUna && t.sndNxt != t.sndUna && (win << t.sndShift) == t.sndWnd) {
-        if (++t.dupAcks == 3) {
+    } else if (bare && ack == t.sndUna && t.sndNxt != t.sndUna && (win << t.sndShift) == t.sndWnd) {
+        // Сегмент с данными повтором не считается: собеседник просто шлёт своё.
+        if (t.inRec) t.cwnd += t.mss;
+        else if (++t.dupAcks == 3) {
             u32 flight = t.sndNxt - t.sndUna;
             t.ssthresh = flight / 2 > 2u * t.mss ? flight / 2 : 2u * t.mss;
             t.cwnd = t.ssthresh + 3u * t.mss;
-            u32 n = t.sbufLen < t.mss ? t.sbufLen : t.mss;
-            if (n) {
-                u8 tmp[1460];
-                sbufRead(t, 0, tmp, n);
-                sendSeg(t, t.sndUna, ACK | PSH, tmp, (int)n, false);
-            }
+            t.inRec = true; t.recover = t.sndMax;
+            resendFirst(t);
             t.rttRun = false;
-        } else if (t.dupAcks > 3) t.cwnd += t.mss;
+        }
     }
 
     if (seqLt(t.sndWl1, seq) || (t.sndWl1 == seq && seqLe(t.sndWl2, ack))) {
@@ -409,7 +445,7 @@ void tcpInput(Netif* nif, u32 src, u32 dst, const u8* s, int len) {
     for (auto& t : g_tcb)
         if (t.used && t.state != CLOSED && t.lport == dport && t.rport == sport && t.rip == src && t.lip == dst) { tp = &t; break; }
     if (!tp) {
-        if ((fl & SYN) && !(fl & (ACK | RST))) { passiveOpen(src, dst, sport, dport, seq, s, hl); return; }
+        if ((fl & SYN) && !(fl & (ACK | RST))) { passiveOpen(nif, src, dst, sport, dport, seq, s, hl); return; }
         if (!(fl & RST)) {
             if (fl & ACK) sendRst(dst, src, dport, sport, ack, 0, false);
             else sendRst(dst, src, dport, sport, 0, seq + dlen + ((fl & SYN) ? 1 : 0), true);
@@ -474,7 +510,7 @@ void tcpInput(Netif* nif, u32 src, u32 dst, const u8* s, int len) {
     if (fl & SYN) { sendRst(dst, src, dport, sport, t.sndNxt, 0, false); fail(t, "неожиданный SYN"); return; }
     if (!(fl & ACK)) return;
 
-    ackUpdate(t, ack, win, seq);
+    ackUpdate(t, ack, win, seq, !dlen && !(fl & FIN));
     if (!t.used || t.state == CLOSED) return;
 
     bool fin = fl & FIN;
@@ -507,16 +543,16 @@ void tcpTick() {
         if (!t.rtoAt || now < t.rtoAt) continue;
         if (t.state == SYN_RCVD) {
             if (++t.retries > 5) { t.state = CLOSED; freeTcb(t); continue; }
-            t.rto = t.rto * 2 > 30000 ? 30000 : t.rto * 2;
+            backoff(t);
             sendSeg(t, t.iss, SYN | ACK, nullptr, 0, true);
             t.rtoAt = now + t.rto;
             continue;
         }
-        if (++t.retries > (t.state == SYN_SENT ? 5 : 10)) {
+        if (++t.retries > (t.state == SYN_SENT ? 5 : home(t) ? RETRIES_HOME : RETRIES)) {
             fail(t, t.state == SYN_SENT ? "сервер не отвечает" : "соединение потеряно (нет подтверждений)");
             continue;
         }
-        t.rto = t.rto * 2 > 30000 ? 30000 : t.rto * 2;
+        backoff(t);
         t.rttRun = false;
         if (t.state == SYN_SENT) {
             sendSeg(t, t.iss, SYN, nullptr, 0, true);
@@ -527,6 +563,7 @@ void tcpTick() {
         u32 flight = t.sndNxt - t.sndUna;
         t.ssthresh = flight / 2 > 2u * t.mss ? flight / 2 : 2u * t.mss;
         t.cwnd = t.mss;
+        t.inRec = false; t.dupAcks = 0;
         if (t.finSent && seqLe(t.sndUna, t.finSeq)) t.finSent = false;
         t.sndNxt = t.sndUna;
         u32 saveWnd = t.sndWnd;
@@ -581,7 +618,7 @@ int connectStart(u32 ip, u16 port, u32 origIp, u16 origPort) {
     Netif* nif = routeFor(ip, &hop);
     if (!nif) { g_lock.unlock(); setError("нет маршрута (сеть не подключена)"); return -1; }
     int idx = -1;
-    for (int i = 0; i < MAX_SOCK; ++i) if (!g_tcb[i].used) { idx = i; break; }
+    for (int i = 0; i < MAX_OWN; ++i) if (!g_tcb[i].used) { idx = i; break; }
     if (idx < 0) { logFull(); g_lock.unlock(); setError("слишком много соединений"); return -1; }
     Tcb& t = g_tcb[idx];
     t = Tcb{};
@@ -594,7 +631,7 @@ int connectStart(u32 ip, u16 port, u32 origIp, u16 origPort) {
     t.lport = g_nextPort++;
     if (g_nextPort > 65000) g_nextPort = 49200;
     t.iss = newIss();
-    t.sndUna = t.iss; t.sndNxt = t.iss + 1;
+    t.sndUna = t.iss; t.sndNxt = t.sndMax = t.iss + 1;
     t.mss = (u16)(nif->mtu - 40);
     t.rto = 1000;
     t.state = SYN_SENT;
