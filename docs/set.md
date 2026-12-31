@@ -9,7 +9,10 @@
 | Телефон по USB в режиме модема (RNDIS, CDC-ECM) | `drivers/xhci.cpp` | Android и Huawei |
 | Intel Wireless 7260 и 3160 | `net/iwlwifi.cpp` | прошивка грузится, доводится на железе |
 | USB Wi-Fi на Ralink RT3070 | `net/rt3070.cpp` | доводится на железе |
-| Atheros AR9462 | `net/ath9k.cpp` | первые шаги |
+| USB Wi-Fi на Realtek RTL8192EU: TP-Link TL-WN821N v5/v6, TL-WN822N v4, TL-WN823N v2, D-Link DWA-131 E1 | `net/rtl8192eu.cpp` | 802.11g, 2,4 ГГц, WPA2; по OpenBSD urtwn, на железе ещё не проверен |
+| Atheros AR9462, AR9380, AR9485, AR9580, AR9565 | `net/ath9k.cpp` | 802.11a/g, 2,4 и 5 ГГц, WPA2; с чипом работает ath9k_hw из Linux 6.12; AR9462 проверена на Dell M4800 |
+| Intel WiFi Link 5100 и 5300 | `net/iwn.cpp`, `net/iwn_chip.cpp` | 802.11a/g, 2,4 и 5 ГГц, WPA2; по OpenBSD iwn, 5100 работает на Dell M6400 (31.12.2026), 5300 на железе ещё не проверен |
+| Intel Wi-Fi 6 AX201 (8086:51f1) | `net/iwx.cpp`, `net/iwx_chip.cpp` | 802.11a/g до 54 Мбит/с, 2,4 и 5 ГГц, WPA2; по OpenBSD iwx, скоростей Wi-Fi 4, 5 и 6 пока нет, на железе ещё не проверен |
 
 В QEMU работает e1000, `make run` подключает его сам. Кабель и модем
 подхватываются горячо: воткнули, и через пару секунд DHCP выдал адрес.
@@ -25,6 +28,12 @@ HTTPS даёт BearSSL. Цепочка X.509 проверяется полнос
 сертификатам Mozilla, свои корни можно добавить в `/etc/ssl/extra.pem`. Поверх
 TLS работает HTTP/1.1 с chunked, gzip и deflate, куками и редиректами
 (`net/http.cpp`).
+
+Подключением к точке занимается общий для драйверов класс `net/station.cpp`: поиск,
+вход, ключи, шифрование кадров. Драйверу остаётся радио. Проверяется на хосте с
+поддельным чипом и точкой доступа (`tests/test_wifi.cpp`, `tests/test_rtl8192eu.cpp`,
+`tests/test_iwn.cpp`, `tests/test_iwx.cpp`). Адаптеры USB перечислены в `net/usbwifi.cpp`,
+карты внутри компьютера в `net/wificard.cpp`.
 
 Wi-Fi устроен слоем над драйверами (`net/wifi.cpp`): список сетей, сохранённые
 пароли в `/etc/wifi.conf`, события подключения. WPA2-PSK с четырёхсторонним

@@ -445,7 +445,7 @@ void fwInfo(void (*out)(const char*)) {
 void info(void (*out)(const char*)) {
     char b[160];
     auto line = [&](const char* a, const char* v) { scopy(b, a, sizeof(b)); int k = (int)strlen(b); scopy(b + k, v, (int)sizeof(b) - k); k = (int)strlen(b); if (k < (int)sizeof(b) - 1) { b[k] = '\n'; b[k + 1] = 0; } out(b); };
-    line("Карта:     ", g.found ? g.name : "не найдена (нужна Intel 7260/3160)");
+    line("Карта:     ", g.found ? g.name : "не найдена");
     line("Состояние: ", g.state);
     if (g.fw.ok) line("Прошивка:  ", g.fw.human);
 }

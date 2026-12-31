@@ -1,8 +1,12 @@
-Файлы в этой папке взяты из драйвера ath9k (ядро Linux, каталог
-drivers/net/wireless/ath/ath9k). Это таблицы начальных значений регистров
-для чипа AR9462. Лицензия ISC, текст из шапки самих файлов:
+Файлы в этой папке взяты из ядра Linux 6.12, каталог drivers/net/wireless/ath
+(общая часть) и drivers/net/wireless/ath/ath9k. Это аппаратный слой ath9k_hw:
+включение чипа, каналы, калибровки, очереди. Одно отличие от исходных файлов:
+в ath9k/hw.c вместо ath9k.h подключается hw.h. Прослойка, которая заменяет
+этим файлам ядро Linux, лежит рядом в ath9k_compat и написана для ЫвакОС.
 
-  Copyright (c) 2010-2011 Atheros Communications Inc.
+Лицензия ISC, текст из шапки самих файлов:
+
+  Copyright (c) 2008-2011 Atheros Communications Inc.
   Copyright (c) 2011-2012 Qualcomm Atheros Inc.
 
   Permission to use, copy, modify, and/or distribute this software for any
@@ -18,5 +22,4 @@ drivers/net/wireless/ath/ath9k). Это таблицы начальных зна
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 Лицензия ISC разрешает брать код куда угодно, лишь бы эта заметка осталась
-рядом. Сам драйвер ЫвакОС написан заново, из ath9k взяты только факты:
-номера регистров, порядок сброса и вот эти таблицы.
+рядом. В каждом файле сохранена его собственная шапка с авторами.

@@ -51,6 +51,7 @@
 #include "panel.hpp"
 #include "../lang/python.hpp"
 #include "../net/tls.hpp"
+#include "../net/wifi.hpp"
 #include "../fs/journal.hpp"
 
 namespace yvak::desk {
@@ -915,6 +916,7 @@ void pumpAutostart() {
         pumpAutosave();
         pumpMemory();
         player::pump();
+        net::wifi::autoTick();
         shotPump();
         // Кнопка питания: спящую систему будит, иначе открывает меню выключения.
         if (power::buttonPressed()) { if (sleeping()) sleepWake(); else if (!sessionActive()) logoutScreen(2); }

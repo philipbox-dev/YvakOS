@@ -30,7 +30,7 @@
 #include "../net/net.hpp"
 #include "../net/wifi.hpp"
 #include "../net/iwlwifi.hpp"
-#include "../net/ath9k.hpp"
+#include "../net/wificard.hpp"
 #include "../mem/heap.hpp"
 #include "../cpu/pit.hpp"
 #include "../update/update.hpp"
@@ -910,7 +910,7 @@ public:
 
     net::Netif* curIf() { int i = ifDrop->selected; return i >= 0 && i < net::ifCount() ? net::ifAt(i) : nullptr; }
     int ifCardsH() const { int n = net::ifCount(); return n ? n * 112 + 8 : 128; }
-    static bool hasWifi() { return net::wifi::available() || net::iwl::present() || net::ath9k::present(); }
+    static bool hasWifi() { return net::wifi::available() || net::iwl::present() || net::wificard::present(); }
     int wifiCardH() const { return hasWifi() ? 132 + imax(1, imin(net::wifi::savedCount(), 8)) * 34 + 12 : 0; }
     int netCardsH() const { return ifCardsH() + wifiCardH(); }
     void fillIfList() {
@@ -1756,14 +1756,14 @@ public:
                 int wy = y + ifCardsH();
                 Rect wr(x, wy, cw(), wifiCardH() - 12);
                 char sub[160];
-                scopy(sub, net::wifi::available() ? net::wifi::cardName() : net::ath9k::present() ? net::ath9k::name() : net::iwl::name(), 160);
+                scopy(sub, net::wifi::available() ? net::wifi::cardName() : net::wificard::present() ? net::wificard::name() : net::iwl::name(), 160);
                 scat2(sub, " - ", 160);
-                scat2(sub, net::wifi::available() ? net::wifi::stateText() : "драйвер ещё не умеет искать сети", 160);
+                scat2(sub, net::wifi::available() ? net::wifi::stateText() : net::wificard::present() ? "не работает" : "драйвер ещё не умеет искать сети", 160);
                 card(p, wr, "Wi-Fi", sub);
                 p.iconCentered(net::wifi::state() == net::wifi::ST_CONNECTED ? "wifi" : "wifi-off", 22, Rect(wr.right() - 56, wr.y + 14, 36, 36),
                                net::wifi::state() == net::wifi::ST_CONNECTED ? t.success : t.textFaint);
-                if (net::ath9k::present()) {
-                    char l[160]; scopy(l, "Карта: ", 160); scat2(l, net::ath9k::status(), 160);
+                if (net::wificard::present()) {
+                    char l[160]; scopy(l, "Карта: ", 160); scat2(l, net::wificard::status(), 160);
                     p.textIn(Rect(wr.x + 24, wr.y + 62, wr.w - 48, 20), l, F.small, t.textDim, AL_LEFT | AL_VCENTER | AL_ELLIPSIS);
                 } else if (net::iwl::present()) {
                     char l[160]; scopy(l, "Карта: ", 160); scat2(l, net::iwl::status(), 160);

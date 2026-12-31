@@ -126,6 +126,67 @@ UACPI_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -fno-stack-protector -O
                 -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only -w \
                 -I$(UACPI_DIR)/include -DUACPI_USE_BUILTIN_STRING -DUACPI_SIZED_FREES
 
+# Atheros AR9300 и новее: аппаратный слой ath9k_hw из Linux (лицензия ISC).
+ATH_DIR := kernel/third_party/ath9k
+ifeq ($(ARCH),aarch64)
+  ATH_SRCS :=
+else
+  ATH_SRCS := $(wildcard $(ATH_DIR)/*.c) $(wildcard $(ATH_DIR)/ath9k/*.c) $(ATH_DIR)_compat/yvak_ath_chip.c
+endif
+ATH_OBJS := $(patsubst kernel/%.c,$(OBJDIR)/%.c.o,$(ATH_SRCS))
+ATH_INC := -I$(ATH_DIR)_compat -I$(ATH_DIR) -I$(ATH_DIR)/ath9k
+ATH_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-protector -O2 -fno-pic -fno-pie \
+              -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2 -mgeneral-regs-only -w \
+              -Ikernel/third_party/libc/include $(ATH_INC)
+
+# Тест Wi-Fi на хосте: те же файлы, но регистры отдаёт поддельный чип.
+WIFI_T   := $(BUILD)/tests/wifi
+WIFI_BR  := aead/ccm codec/ccopy codec/dec32be codec/dec32le codec/enc32be codec/enc32le hash/sha1 mac/hmac \
+            symcipher/aes_ct symcipher/aes_ct_enc symcipher/aes_ct_dec symcipher/aes_ct_cbcenc symcipher/aes_ct_cbcdec symcipher/aes_ct_ctrcbc
+WIFI_OBJ := $(patsubst kernel/%.c,$(WIFI_T)/%.o,$(ATH_SRCS)) $(patsubst %,$(WIFI_T)/br/%.o,$(WIFI_BR)) \
+            $(WIFI_T)/station.o $(WIFI_T)/wpa.o $(WIFI_T)/ccmp.o $(WIFI_T)/test_wifi.o
+WIFI_SAN := -g -O1 -fsanitize=address,undefined
+$(WIFI_T)/third_party/%.o: kernel/third_party/%.c
+	@mkdir -p $(dir $@)
+	clang $(WIFI_SAN) -fno-sanitize=shift -std=gnu11 -w -DYVAK_ATH_SIM $(ATH_INC) -MMD -MP -c $< -o $@
+$(WIFI_T)/br/%.o: $(BEARSSL_DIR)/src/%.c
+	@mkdir -p $(dir $@)
+	clang -O2 -w -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src -c $< -o $@
+$(WIFI_T)/%.o: kernel/src/net/%.cpp
+	@mkdir -p $(dir $@)
+	clang++ $(WIFI_SAN) -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-const-variable -ffreestanding -nostdlibinc \
+	    -Ikernel/third_party/bearssl_compat -Ikernel/src -I$(BEARSSL_DIR)/inc -MMD -MP -c $< -o $@
+$(WIFI_T)/test_wifi.o: tests/test_wifi.cpp
+	@mkdir -p $(dir $@)
+	clang++ $(WIFI_SAN) -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Ikernel/src -I$(BEARSSL_DIR)/inc -MMD -MP -c $< -o $@
+$(WIFI_T)/test_rtl8192eu.o: tests/test_rtl8192eu.cpp
+	@mkdir -p $(dir $@)
+	clang++ $(WIFI_SAN) -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Ikernel/src -I$(BEARSSL_DIR)/inc -MMD -MP -c $< -o $@
+$(WIFI_T)/%.S.o: kernel/src/net/%.S
+	@mkdir -p $(dir $@)
+	clang -c $< -o $@
+RTL8192_OBJ := $(patsubst %,$(WIFI_T)/br/%.o,$(WIFI_BR)) $(addprefix $(WIFI_T)/,station.o wpa.o ccmp.o rtl8192eu.o rtl8192eufw.S.o test_rtl8192eu.o)
+$(BUILD)/tests/test_rtl8192eu: $(RTL8192_OBJ)
+	clang++ $(WIFI_SAN) $^ -o $@
+-include $(RTL8192_OBJ:.o=.d)
+$(WIFI_T)/test_iwn.o: tests/test_iwn.cpp
+	@mkdir -p $(dir $@)
+	clang++ $(WIFI_SAN) -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Ikernel/src -I$(BEARSSL_DIR)/inc -MMD -MP -c $< -o $@
+IWN_OBJ := $(patsubst %,$(WIFI_T)/br/%.o,$(WIFI_BR)) $(addprefix $(WIFI_T)/,station.o wpa.o ccmp.o iwn_chip.o iwnfw.S.o test_iwn.o)
+$(BUILD)/tests/test_iwn: $(IWN_OBJ)
+	clang++ $(WIFI_SAN) $^ -o $@
+-include $(IWN_OBJ:.o=.d)
+$(WIFI_T)/test_iwx.o: tests/test_iwx.cpp
+	@mkdir -p $(dir $@)
+	clang++ $(WIFI_SAN) -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Ikernel/src -I$(BEARSSL_DIR)/inc -MMD -MP -c $< -o $@
+IWX_OBJ := $(patsubst %,$(WIFI_T)/br/%.o,$(WIFI_BR)) $(addprefix $(WIFI_T)/,station.o wpa.o ccmp.o iwx_chip.o iwxfw.S.o test_iwx.o)
+$(BUILD)/tests/test_iwx: $(IWX_OBJ)
+	clang++ $(WIFI_SAN) $^ -o $@
+-include $(IWX_OBJ:.o=.d)
+$(BUILD)/tests/test_wifi: $(WIFI_OBJ)
+	clang++ $(WIFI_SAN) $^ -o $@
+-include $(WIFI_OBJ:.o=.d)
+
 QJS_DIR := kernel/third_party/quickjs
 ifeq ($(ARCH),aarch64)
   QJS_SRCS :=
@@ -221,7 +282,7 @@ OPUS_CFLAGS := $(TARGETFLAGS) -std=gnu11 -ffreestanding -nostdlibinc -fno-stack-
                -DNONTHREADSAFE_PSEUDOSTACK -DGLOBAL_STACK_SIZE=200000 \
                -Ikernel/third_party/libc/include $(OPUS_INC)
 
-OBJS     := $(BEARSSL_OBJS) $(UACPI_OBJS) $(QJS_OBJS) $(MPY_OBJS) $(PLM_OBJS) $(OPUS_OBJS) $(H264_OBJS) $(H264_ASM_OBJS) $(FDK_OBJS) $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
+OBJS     := $(BEARSSL_OBJS) $(UACPI_OBJS) $(ATH_OBJS) $(QJS_OBJS) $(MPY_OBJS) $(PLM_OBJS) $(OPUS_OBJS) $(H264_OBJS) $(H264_ASM_OBJS) $(FDK_OBJS) $(patsubst kernel/%.cpp,$(OBJDIR)/%.cpp.o,$(SRCS_CPP)) \
             $(patsubst kernel/%.S,$(OBJDIR)/%.S.o,$(SRCS_ASM))
 
 AI_SRCS := kernel/src/audio/edition.cpp $(wildcard kernel/src/ai/*.cpp) $(wildcard kernel/src/js/*.cpp) $(wildcard kernel/src/web/*.cpp) $(wildcard kernel/src/ui/*.cpp) $(wildcard kernel/src/desk/*.cpp) $(wildcard kernel/src/media/*.cpp) $(wildcard kernel/src/doc/*.cpp)
@@ -426,6 +487,10 @@ $(OBJDIR)/%.S.o: kernel/%.S
 	@mkdir -p $(@D)
 	$(CXX) $(ASFLAGS) -c $< -o $@
 
+$(ATH_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
+	@mkdir -p $(dir $@)
+	$(KCC) $(ATH_CFLAGS) -MMD -MP -c $< -o $@
+
 $(UACPI_OBJS): $(OBJDIR)/%.c.o: kernel/%.c
 	@mkdir -p $(@D)
 	$(KCC) $(UACPI_CFLAGS) -MMD -MP -c $< -o $@
@@ -482,6 +547,9 @@ $(OBJDIR)/src/desk/about_info.cpp.o: $(PACKDIR)/buildinfo.hpp
 $(OBJDIR)/src/desk/about_info.cpp.o: AI_CXXFLAGS += -I$(PACKDIR)
 FORCE:
 $(OBJDIR)/src/ui/bootassets.S.o: kernel/assets/browser-logo.png kernel/assets/browser-home.html kernel/assets/home-shop.jpg kernel/assets/home-aurora.jpg kernel/assets/home-zen.jpg kernel/assets/home-plan.jpg kernel/assets/boot-sign.qoi kernel/assets/boot-gear.qoi kernel/assets/boot-text.qoi kernel/assets/boot-os.qoi
+$(OBJDIR)/src/net/rtl8192eufw.S.o: kernel/third_party/rtl8192eu/rtl8192eu_nic.bin
+$(OBJDIR)/src/net/iwnfw.S.o: kernel/assets/firmware/iwlwifi-5000-5.ucode
+$(OBJDIR)/src/net/iwxfw.S.o: kernel/assets/firmware/iwlwifi-so-a0-hr-b0-77.ucode
 $(OBJDIR)/src/net/rt3070fw.S.o: kernel/third_party/rt3070/rt2870.bin
 $(OBJDIR)/src/net/rtl8125fw.S.o: kernel/third_party/rtl8125/rtl8125b-2.fw
 $(OBJDIR)/src/net/rtl8168fw.S.o: kernel/third_party/rtl8168/rtl8168h-2.fw
@@ -879,6 +947,14 @@ test:
 	$(CXX) -std=c++20 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Ikernel/src \
 	    -o $(BUILD)/tests/test_update tests/test_update.cpp kernel/src/update/list.cpp
 	@$(BUILD)/tests/test_update
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_wifi
+	@$(BUILD)/tests/test_wifi
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_rtl8192eu
+	@$(BUILD)/tests/test_rtl8192eu
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_iwn
+	@$(BUILD)/tests/test_iwn
+	$(MAKE) --no-print-directory -j8 $(BUILD)/tests/test_iwx
+	@$(BUILD)/tests/test_iwx
 	g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel/src \
 	    -DEXAMPLES='$(subst $(eval) ,$(COMMA),$(patsubst %,"%",$(wildcard examples/cc/*.c)))' \
 	    -o $(BUILD)/tests/test_cc tests/test_cc.cpp $(wildcard kernel/src/lang/cc*.cpp)

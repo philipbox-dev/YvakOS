@@ -7,6 +7,7 @@ namespace yvak::klog {
 void init();
 
 void f(const char* fmt, ...);
+void vf(const char* fmt, __builtin_va_list args);
 void puts(const char* s);
 void hexdump(const char* title, const void* data, int len);
 const char* text();

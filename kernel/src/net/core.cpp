@@ -1,7 +1,7 @@
 // ЫвакОС - сеть: интерфейсы, Ethernet, ARP, IPv4, ICMP, UDP и поток "Сеть".
 #include "internal.hpp"
 #include "iwlwifi.hpp"
-#include "ath9k.hpp"
+#include "wificard.hpp"
 #include "../cpu/pit.hpp"
 #include "../sched/sched.hpp"
 #include "../lib/klog.hpp"
@@ -446,13 +446,14 @@ void init() {
     rtl8125Probe();
     rtl8168Probe();
     iwl::probe();
-    ath9k::probe();
+    wificard::probe();
 }
 
 void startThread() {
     int id = sched::create(thread, 64 * 1024);
     sched::setName(id, "Сеть");
     sched::setAnyCpu(id);
+    wificard::startThread();
 }
 
 int addIf(Netif* nif) {

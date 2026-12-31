@@ -3,10 +3,7 @@
 // Исходные определения регистров и лицензия лежат в kernel/third_party/rt3070.
 #include "rt3070.hpp"
 #include "internal.hpp"
-#include "wifi.hpp"
-#include "wpa.hpp"
-#include "ccmp.hpp"
-#include "../drivers/hwinfo.hpp"
+#include "station.hpp"
 #include "../cpu/pit.hpp"
 #include "../lib/string.h"
 #include "../lib/klog.hpp"
@@ -22,15 +19,10 @@ namespace yvak::net::rt3070 {
 namespace {
 Transport io{};bool found=false,ok=false,radio=true,efuse=false;
 const char* state="Не подключён";
-Netif nif;Lock queueLock;
-struct Packet {int length=0;u32 flags=0;int rssi=0;u8 data[2048];};
-Packet rxq[32],txq[32];int rxHead=0,rxCount=0,txHead=0,txCount=0;
-int command=0;wifi::Ap requested,ap;u8 requestedPmk[32];
-int phase=0,scanChannel=0,currentChannel=1;u64 deadline=0,lastRx=0;
-u16 sequence=0,revision=0;u8 eeprom[512],frequency=0,lna=0,filter=0x1f;bool extLna=false;
-wpa::Handshake handshake;bool keys=false;u8 pairKey[16],groupKeys[4][16];bool haveGroup[4]={};
-u64 txPn=0,rxPn[17]={},groupPn[4][17]={};
-const u8 rates[]={0x82,0x84,0x8b,0x96,12,18,24,36,48,72,96,108};
+Station station;Netif& nif=station.netif();Lock queueLock;
+struct Packet {int length=0;int rssi=0;u8 data[2048];};
+Packet rxq[32];int rxHead=0,rxCount=0;
+u16 revision=0;u8 eeprom[512],frequency=0,lna=0,filter=0x1f;bool extLna=false;
 u16 le16(const u8* p){return p[0]|((u16)p[1]<<8);}
 u32 le32(const u8* p){return p[0]|((u32)p[1]<<8)|((u32)p[2]<<16)|((u32)p[3]<<24);}
 void put16(u8* p,u16 v){p[0]=v;p[1]=v>>8;}
@@ -78,7 +70,7 @@ void channel(int ch){
     bbpWrite(86,0);bbpWrite(82,extLna?0x62:0x84);bbpWrite(75,extLna?0x46:0x50);bbpWrite(66,0x1c+2*lna);
     write(RT2860_TX_BAND_CFG,(read(RT2860_TX_BAND_CFG)&~6)|4);
     write(RT2860_TX_PIN_CFG,RT2860_RFTR_EN|RT2860_TRSW_EN|RT2860_LNA_PE0_EN|RT2860_PA_PE_G0_EN);
-    delay(1);currentChannel=ch;
+    delay(1);
 }
 void calibrate(){
     u8 old=rfRead(22),value=(rfRead(24)&0xc0)|7;rfWrite(24,value);rfWrite(22,old|1);bbpWrite(24,0);
@@ -141,155 +133,57 @@ bool hardware(){
     write(RT2860_MAC_SYS_CTRL,RT2860_MAC_TX_EN|RT2860_MAC_RX_EN);
     return ok;
 }
-void clearKeys(){keys=false;txPn=0;memset(pairKey,0,16);memset(groupKeys,0,sizeof(groupKeys));memset(haveGroup,0,sizeof(haveGroup));memset(rxPn,0,sizeof(rxPn));memset(groupPn,0,sizeof(groupPn));handshake=wpa::Handshake{};}
-void down(const char* error=nullptr){nif.link=false;phase=0;scanChannel=0;clearKeys();state=error?error:"Не подключён";wifi::reportState(error?wifi::ST_FAILED:radio?wifi::ST_IDLE:wifi::ST_OFF,error);}
-bool randomNonce(u8* out){
-    if(!hw::cpu().rdrand)return false;
-    for(int i=0;i<4;++i){u64 v=0;u8 success=0;for(int j=0;j<10 && !success;++j)asm volatile("rdrand %0; setc %1":"=r"(v),"=qm"(success));if(!success)return false;memcpy(out+i*8,&v,8);}return true;
-}
-bool transmit(u8* frame,int length,bool data=false){
-    if(length<24 || length>2000 || !ok)return false;
+Sent transmit(u8* frame,int length,bool data){
+    if(length<24 || length>2000 || !ok)return Sent::FAILED;
     u8 usb[2048]={};int padded=(16+length+3)&~3;
     put16(usb,padded);usb[3]=RT2860_TX_QSEL_EDCA|RT2860_TX_WIV;
     usb[5]=RT2860_TX_TXOP_BACKOFF;put16(usb+6,data?RT2860_PHY_OFDM:RT2860_PHY_CCK);
     usb[8]=RT2860_TX_NSEQ|((frame[4]&1)?0:RT2860_TX_ACK);usb[9]=0xff;put16(usb+10,length);
     put16(frame+2,(frame[4]&1)?0:data?60:314);memcpy(usb+20,frame,length);
-    return io.send(io.context,usb,padded+8);
+    return io.send(io.context,usb,padded+8)?Sent::OK:Sent::FAILED;
 }
-void header(u8* f,u16 fc,const u8* receiver,const u8* third){
-    memset(f,0,24);put16(f,fc);memcpy(f+4,receiver,6);memcpy(f+10,nif.mac,6);memcpy(f+16,third,6);put16(f+22,(sequence++&0xfff)<<4);
+bool tune(int ch,bool){channel(ch);return ok;}
+void associate(const u8 bssid[6],int aid){
+    write(RT2860_MAC_BSSID_DW0,le32(bssid));write(RT2860_MAC_BSSID_DW1,le16(bssid+4));
+    if(aid)write(RT2860_BCN_TIME_CFG,100*16|RT2860_TSF_TIMER_EN|RT2860_TBTT_TIMER_EN|(1<<RT2860_TSF_SYNC_MODE_SHIFT));
 }
-void auth(){u8 f[32];header(f,0x00b0,ap.bssid,ap.bssid);put16(f+24,0);put16(f+26,1);put16(f+28,0);transmit(f,30);}
-void associate(){
-    u8 f[256];header(f,0,ap.bssid,ap.bssid);put16(f+24,ap.secure?0x11:1);put16(f+26,3);
-    int n=28;int ssid=(int)strlen(ap.ssid);f[n++]=0;f[n++]=ssid;memcpy(f+n,ap.ssid,ssid);n+=ssid;
-    f[n++]=1;f[n++]=8;memcpy(f+n,rates,8);n+=8;f[n++]=50;f[n++]=4;memcpy(f+n,rates+8,4);n+=4;
-    if(ap.secure)n+=wpa::rsnIe(f+n,4);transmit(f,n);
-}
-bool dataFrame(const u8* ethernet,int length,bool protect){
-    if(length<14 || length>1518)return false;u8 f[1664];header(f,0x0108,ap.bssid,ethernet);
-    const u8 llc[]={0xaa,0xaa,3,0,0,0};memcpy(f+24,llc,6);memcpy(f+30,ethernet+12,2);memcpy(f+32,ethernet+14,length-14);
-    int n=length+18;if(protect){if(!keys)return false;n=ccmp::seal(pairKey,++txPn,0,f,n,sizeof(f));if(n<0)return false;}
-    return transmit(f,n,true);
-}
-bool rsn(const u8* p,int n){
-    if(n<8 || le16(p)!=1 || memcmp(p+2,"\x00\x0f\xac\x04",4))return false;
-    int count=le16(p+6),off=8;bool cipher=false,psk=false;
-    if(count<1 || count>(n-off)/4)return false;
-    for(int i=0;i<count;++i,off+=4)if(!memcmp(p+off,"\x00\x0f\xac\x04",4))cipher=true;
-    if(off+2>n)return false;count=le16(p+off);off+=2;if(count<1 || count>(n-off)/4)return false;
-    for(int i=0;i<count;++i,off+=4)if(!memcmp(p+off,"\x00\x0f\xac\x02",4))psk=true;
-    if(off+2<=n && (le16(p+off)&0x40))return false;return cipher&&psk;
-}
-void beacon(const u8* f,int len,int rssi){
-    if(len<36)return;wifi::Ap a;memcpy(a.bssid,f+16,6);a.channel=currentChannel;a.rssi=rssi;a.secure=(le16(f+34)&0x10)!=0;
-    for(int off=36;off+2<=len;){int id=f[off++],n=f[off++];if(n>len-off)return;
-        if(id==0 && n<=32){memcpy(a.ssid,f+off,n);a.ssid[n]=0;}
-        else if(id==3 && n==1)a.channel=f[off];
-        else if(id==48)a.wpa2=rsn(f+off,n);
-        off+=n;
-    }
-    if(a.channel>=1 && a.channel<=13 && a.ssid[0])wifi::reportAp(a);
-    if(phase>=2 && !memcmp(f+16,ap.bssid,6))lastRx=nowMs();
-}
-void receiveFrame(Packet& packet){
-    u8* f=packet.data;int len=packet.length;if(len<24 || (f[0]&3))return;
-    u16 fc=le16(f);int type=fc&0xfc;
-    if(type==0x80 || type==0x50){beacon(f,len,packet.rssi);return;}
-    if(memcmp(f+10,ap.bssid,6) || (memcmp(f+4,nif.mac,6) && !(f[4]&1)))return;
-    if(type==0xb0 && phase==1 && len>=30){if(le16(f+24)||le16(f+26)!=2||le16(f+28)){down("Отказ авторизации");return;}phase=2;associate();deadline=nowMs()+3000;return;}
-    if(type==0x10 && phase==2 && len>=30){
-        if(le16(f+26)){down("Отказ подключения");return;}
-        phase=3;lastRx=nowMs();deadline=nowMs()+10000;
-        write(RT2860_BCN_TIME_CFG,100*16|RT2860_TSF_TIMER_EN|RT2860_TBTT_TIMER_EN|(1<<RT2860_TSF_SYNC_MODE_SHIFT));
-        if(!ap.secure){phase=4;nif.link=true;state="Подключён";wifi::reportState(wifi::ST_CONNECTED);}return;
-    }
-    if((type==0xc0 || type==0xa0) && phase>=2){down("Соединение прервано");return;}
-    if((fc&0xc)!=8 || (fc&0x300)!=0x200 || (fc&0x0400) || (le16(f+22)&15))return;
-    int h=(fc&0x80)?26:24;if(len<h)return;
-    if(h==26 && (f[24]&0x80))return; // A-MSDU не согласуем.
-    bool encrypted=(fc&0x4000)!=0;
-    if(encrypted){
-        if(!keys || len<h+16)return;
-        int id=f[h+3]>>6,tid=h==26?(f[24]&15):16;bool group=(f[4]&1)!=0;
-        if(group && !haveGroup[id])return;
-        u64 pn=0;len=ccmp::open(group?groupKeys[id]:pairKey,f,len,pn);if(len<0)return;
-        u64& previous=group?groupPn[id][tid]:rxPn[tid];if(pn<=previous)return;previous=pn;
-    }
-    if(len<h+8 || memcmp(f+h,"\xaa\xaa\x03\x00\x00\x00",6))return;
-    const u8* payload=f+h+8;int size=len-h-8;u16 protocol=rd16(f+h+6);
-    if(protocol==0x888e && ap.secure && phase>=3){
-        u8 response[512],eth[540];bool wasKeys=keys;
-        int n=wpa::onEapol(handshake,payload,size,response,sizeof(response));
-        if(n<0){down("Ошибка WPA2");return;}if(!n)return;
-        memcpy(eth,ap.bssid,6);memcpy(eth+6,nif.mac,6);wr16(eth+12,0x888e);memcpy(eth+14,response,n);
-        // M4 уходит до смены парного ключа, ответы на GTK уже шифруются им.
-        if(!dataFrame(eth,n+14,wasKeys && encrypted)){down("Ошибка передачи WPA2");return;}
-        if(handshake.state==wpa::S_DONE){
-            if(!keys || memcmp(pairKey,handshake.ptk+32,16)){memcpy(pairKey,handshake.ptk+32,16);txPn=0;memset(rxPn,0,sizeof(rxPn));}
-            if(handshake.installGtk && handshake.gtkLen==16){int id=handshake.gtkIdx&3;if(!haveGroup[id] || memcmp(groupKeys[id],handshake.gtk,16)){memcpy(groupKeys[id],handshake.gtk,16);memset(groupPn[id],0,sizeof(groupPn[id]));}haveGroup[id]=true;}
-            keys=true;phase=4;nif.link=true;state="Подключён";wifi::reportState(wifi::ST_CONNECTED);
-        }
-        return;
-    }
-    if(phase!=4 || (ap.secure&&!encrypted) || size>1500)return;
-    Packet ethernet;ethernet.length=size+14;memcpy(ethernet.data,f+4,6);memcpy(ethernet.data+6,f+16,6);wr16(ethernet.data+12,protocol);memcpy(ethernet.data+14,payload,size);
-    // Отдельная очередь Ethernet: сырые кадры 802.11 в IP-стек не попадают.
-    extern void deliver(const Packet&);
-    deliver(ethernet);lastRx=nowMs();wifi::reportSignal(packet.rssi);
-}
-Packet ethq[32];int ethHead=0,ethCount=0;
-void deliver(const Packet& p){Guard g(queueLock);if(ethCount==32){++nif.rxDrops;return;}ethq[(ethHead+ethCount++)%32]=p;}
-bool send(Netif*,const u8* f,int len){Guard g(queueLock);if(!found||!nif.link||len<14||len>1518||txCount==32)return false;auto& p=txq[(txHead+txCount++)%32];p.length=len;memcpy(p.data,f,len);return true;}
-int poll(Netif*,u8* f,int cap){Guard g(queueLock);if(!ethCount)return 0;auto& p=ethq[ethHead];int n=p.length<=cap?p.length:0;if(n)memcpy(f,p.data,n);ethHead=(ethHead+1)%32;--ethCount;return n;}
-bool setRadio(bool on){Guard g(queueLock);radio=on;command=on?1:3;return found;}
-bool scan(){Guard g(queueLock);if(!found||!radio||nif.link)return false;command=1;return true;}
-bool connect(const wifi::Ap& a,const u8 pmk[32]){Guard g(queueLock);if(!found||!radio||a.channel<1||a.channel>13|| (a.secure && (!a.wpa2 || a.groupCipher!=4)))return false;requested=a;memcpy(requestedPmk,pmk,32);command=2;return true;}
-void disconnect(){Guard g(queueLock);command=3;}
+void power(bool){write(RT2860_MAC_SYS_CTRL,radio?RT2860_MAC_TX_EN|RT2860_MAC_RX_EN:0);}
+const u8 channels[]={1,2,3,4,5,6,7,8,9,10,11,12,13};
+bool send(Netif*,const u8* f,int len){return found&&station.send(f,len);}
+int poll(Netif*,u8* f,int cap){return station.poll(f,cap);}
+bool setRadio(bool on){radio=on;return station.setRadio(on)&&found;}
+bool scan(){return found&&station.scan();}
+bool connect(const wifi::Ap& a,const u8 pmk[32]){return found&&station.connect(a,pmk);}
+void disconnect(){station.disconnect();}
 }
 bool attach(const Transport& transport){
     if(found)return false;io=transport;ok=true;nif=Netif{};state="Инициализация";
     if(!hardware()){state="Ошибка инициализации";klog::f("rt3070: %s, rev %04x\n",state,revision);return false;}
     nif.kind=2;nif.send=send;nif.poll=poll;memcpy(nif.desc,"Ralink RT3070",14);
     if(addIf(&nif)<0)return false;
-    found=true;radio=wifi::radioOn();state="Не подключён";command=radio?1:3;
+    found=true;radio=wifi::radioOn();state=nullptr;
+    Radio r;r.transmit=transmit;r.tune=tune;r.associate=associate;r.power=power;r.channels=channels;r.channelCount=sizeof(channels);
+    station.begin(r);
     wifi::registerDriver({"Ralink RT3070",setRadio,scan,connect,disconnect});
     klog::f("rt3070: rev %04x, firmware готова, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",revision,nif.mac[0],nif.mac[1],nif.mac[2],nif.mac[3],nif.mac[4],nif.mac[5]);return true;
 }
-void detach(){if(!found)return;found=false;nif.link=false;removeIf(&nif);clearKeys();wifi::unregisterDriver("Ralink RT3070");Guard g(queueLock);rxCount=txCount=ethCount=0;rxHead=txHead=ethHead=0;command=phase=scanChannel=0;state="Отключён";memset(requestedPmk,0,32);}
+void detach(){if(!found)return;found=false;station.forget();removeIf(&nif);wifi::unregisterDriver("Ralink RT3070");Guard g(queueLock);rxCount=0;rxHead=0;state="Отключён";}
 void receive(const u8* data,int length){
     for(int off=0;off+8<=length;){int dma=le32(data+off)&0xffff;if(dma<16 || (dma&3) || dma>length-off-8)return;
         const u8* wi=data+off+4;u32 flags=le32(wi+dma);int len=le16(wi+2)&0xfff;const u8* frame=wi+16;
         int h=len>=24?((frame[0]&0x80)&&((frame[0]&0xc)==8)?26:24):0;int pad=(flags&RT2860_RX_L2PAD)?2:0;
         if(h && len>=h && len<=2048 && len+16+pad<=dma && !(flags&RT2860_RX_CRCERR)){
-            Guard g(queueLock);if(rxCount<32){auto& p=rxq[(rxHead+rxCount++)%32];p.length=len;p.flags=flags;p.rssi=-12-(int)wi[8]-(int)(i8)eeprom[RT2860_EEPROM_RSSI1_2GHZ*2]-lna;memcpy(p.data,frame,h);memcpy(p.data+h,frame+h+pad,len-h);}else ++nif.rxDrops;
+            Guard g(queueLock);if(rxCount<32){auto& p=rxq[(rxHead+rxCount++)%32];p.length=len;p.rssi=-12-(int)wi[8]-(int)(i8)eeprom[RT2860_EEPROM_RSSI1_2GHZ*2]-lna;memcpy(p.data,frame,h);memcpy(p.data+h,frame+h+pad,len-h);}else ++nif.rxDrops;
         }
         off+=dma+8;
     }
 }
 void service(){
     if(!found)return;
-    int cmd;{Guard g(queueLock);cmd=command;command=0;}
-    if(cmd){
-        if(cmd==2){nif.link=false;phase=scanChannel=0;clearKeys();}else down();
-        {Guard g(queueLock);txCount=ethCount=0;txHead=ethHead=0;}
-        write(RT2860_MAC_SYS_CTRL,radio?RT2860_MAC_TX_EN|RT2860_MAC_RX_EN:0);
-        if(cmd==1&&radio){scanChannel=1;channel(1);wifi::reportScanStart();deadline=nowMs()+220;state="Поиск сетей";}
-        else if(cmd==2&&radio){
-            u8 pmk[32];{Guard g(queueLock);ap=requested;memcpy(pmk,requestedPmk,32);memset(requestedPmk,0,32);}
-            channel(ap.channel);write(RT2860_MAC_BSSID_DW0,le32(ap.bssid));write(RT2860_MAC_BSSID_DW1,le16(ap.bssid+4));
-            if(ap.secure){u8 nonce[32];if(!randomNonce(nonce)){memset(pmk,0,32);down("Нет источника случайных чисел");return;}wpa::start(handshake,pmk,ap.bssid,nif.mac,nonce,4);memset(nonce,0,32);}
-            memset(pmk,0,32);phase=1;auth();deadline=nowMs()+3000;state="Подключение";
-            // SSID и пароль уже сохранил wifi::connect, здесь их не трогаем.
-        }
-    }
-    for(int i=0;i<32;++i){Packet p;{Guard g(queueLock);if(!rxCount)break;p=rxq[rxHead];rxHead=(rxHead+1)%32;--rxCount;}receiveFrame(p);}
-    if(scanChannel && nowMs()>=deadline){if(++scanChannel>13){scanChannel=0;wifi::reportScanDone();state="Не подключён";}else{channel(scanChannel);deadline=nowMs()+220;}}
-    if(phase>0 && phase<4 && nowMs()>deadline)down("Нет ответа от сети");
-    if(phase==4 && nowMs()-lastRx>30000)down("Сеть недоступна");
-    for(int i=0;i<8 && phase==4;++i){Packet p;{Guard g(queueLock);if(!txCount)break;p=txq[txHead];txHead=(txHead+1)%32;--txCount;}if(!dataFrame(p.data,p.length,ap.secure))++nif.txErrors;}
-    if(!ok){down("Ошибка USB");found=false;removeIf(&nif);wifi::unregisterDriver("Ralink RT3070");}
+    for(int i=0;i<32;++i){Packet p;{Guard g(queueLock);if(!rxCount)break;p=rxq[rxHead];rxHead=(rxHead+1)%32;--rxCount;}station.heard(p.data,p.length,p.rssi);}
+    station.service();
+    if(!ok){station.down("Ошибка USB");found=false;removeIf(&nif);wifi::unregisterDriver("Ralink RT3070");}
 }
 bool present(){return found;}
-const char* status(){return state;}
+const char* status(){return state?state:station.status();}
 }

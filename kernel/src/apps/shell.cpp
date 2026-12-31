@@ -48,7 +48,7 @@
 #include "../net/net.hpp"
 #include "../net/http.hpp"
 #include "../net/iwlwifi.hpp"
-#include "../net/ath9k.hpp"
+#include "../net/wificard.hpp"
 #include "../net/wifi.hpp"
 #include "../js/engine.hpp"
 

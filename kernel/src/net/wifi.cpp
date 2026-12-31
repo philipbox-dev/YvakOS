@@ -31,6 +31,7 @@ char g_pend[64] = {};
 int g_rssi = -100;
 u64 g_demoAt = 0;
 int g_demoNext = ST_NONE;
+bool g_byHand = false;                 // человек отключился сам: не лезть обратно
 
 struct Saved { char ssid[33]; char pass[64]; };
 Saved g_saved[MAX_SAVED];
@@ -43,6 +44,7 @@ void loadSaved() {
     g_nsaved = 0;
     fs::Node* f = fs::resolve("/etc/wifi.conf", nullptr);
     if (!f || f->isDir || !f->data) return;
+    f->mode = 0600; f->uid = f->gid = 0;                 // от прошлых версий файл лежит открытым
     const char* d = f->data;
     u64 n = f->size;
     for (u64 i = 0; i < n && g_nsaved < MAX_SAVED;) {
@@ -67,7 +69,7 @@ void storeSaved() {
         buf[k++] = '\n';
     }
     fs::mkdirs("/etc");
-    fs::writePath("/etc/wifi.conf", buf, (u64)k);
+    if (fs::Node* f = fs::writePath("/etc/wifi.conf", buf, (u64)k)) { f->mode = 0600; f->uid = f->gid = 0; }
 }
 
 Saved* findSaved(const char* ssid) {
@@ -77,6 +79,7 @@ Saved* findSaved(const char* ssid) {
 }
 
 void remember(const char* ssid, const char* pass) {
+    for (const char* c = ssid; *c; ++c) if ((u8)*c < 32) return;      // такое имя сломало бы файл
     Saved* s = findSaved(ssid);
     if (!s) {
         if (g_nsaved >= MAX_SAVED) { for (int i = 1; i < g_nsaved; ++i) g_saved[i - 1] = g_saved[i]; --g_nsaved; }
@@ -189,6 +192,7 @@ bool known(const char* ssid) { Guard g(g_lk); return findSaved(ssid) != nullptr;
 bool connect(const char* ssid, const char* pass) {
     Ap ap;
     bool found = false;
+    g_byHand = false;
     {
         Guard g(g_lk);
         for (int i = 0; i < g_nap; ++i) if (!strcmp(g_aps[i].ssid, ssid)) { ap = g_aps[i]; found = true; break; }
@@ -226,6 +230,7 @@ bool connect(const char* ssid, const char* pass) {
 }
 
 void disconnect() {
+    g_byHand = true;
     if (g_haveDrv && g_drv.disconnect) g_drv.disconnect();
     Guard g(g_lk);
     g_cur[0] = 0;
@@ -243,6 +248,43 @@ void forget(const char* ssid) {
         break;
     }
     bump();
+}
+
+void save(const char* ssid, const char* pass) { Guard g(g_lk); remember(ssid, pass); bump(); }
+
+namespace {
+// Сеть с сохранённым паролем должна его просить: одноимённая открытая точка - подделка.
+bool pickSaved(char ssid[33]) {
+    int best = -1;
+    for (int i = 0; i < g_nap; ++i) {
+        const Saved* s = findSaved(g_aps[i].ssid);
+        if (s && g_aps[i].secure == (s->pass[0] != 0) && (best < 0 || g_aps[i].rssi > g_aps[best].rssi)) best = i;
+    }
+    if (best < 0) return false;
+    scopy(ssid, g_aps[best].ssid, 33);
+    return true;
+}
+}
+
+void autoTick() {
+    constexpr u64 LOOK_MS = 1000, SOON_MS = 30000, LATER_MS = 300000;
+    constexpr int SOON_TRIES = 5;
+    static u64 look = 0, next = 0;
+    static int tries = 0;
+    static bool scanned = false;
+    u64 t = nowMs();
+    if (t < look) return;
+    look = t + LOOK_MS;
+    if (!available() || !g_radio || g_byHand || !savedCount()) return;
+    int st = state();
+    if (st == ST_CONNECTED) { tries = 0; scanned = false; next = 0; return; }
+    if ((st != ST_IDLE && st != ST_FAILED) || t < next) return;
+    if (!scanned) { scanned = true; scan(); return; }
+    scanned = false;
+    next = t + (++tries < SOON_TRIES ? SOON_MS : LATER_MS);
+    char ssid[33];
+    { Guard g(g_lk); if (!pickSaved(ssid)) return; }
+    connect(ssid, nullptr);
 }
 
 int savedCount() { Guard g(g_lk); loadSaved(); return g_nsaved; }

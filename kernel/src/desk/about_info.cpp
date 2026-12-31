@@ -212,7 +212,7 @@ int pageLicenses(Painter& p, int x, int y, int w) {
                                "CC-BY-SA 3.0, CC-BY 3.0, GPL 2+" };
     y += kvCard(p, x, y, w, "Загрузчик, шрифты, значки, звуки", K, V, 9) + 24;
     static const char* K2[] = { "MicroPython", "QuickJS-ng", "BearSSL", "Корни Mozilla", "libopus", "FDK AAC", "OpenH264", "pl_mpeg",
-                                "minimp4", "simplewebp", "musl (математика)", "Таблицы ath9k", "Realtek r8125, r8168",
+                                "minimp4", "simplewebp", "musl (математика)", "ath9k_hw", "Realtek r8125, r8168",
                                 "Прошивки Wi-Fi", "Схема Telegram (TDLib)", "uACPI (AML)" };
     static const char* V2[] = { "MIT", "MIT", "MIT", "MPL 2.0", "BSD-3-Clause", "лицензия Fraunhofer FDK AAC", "BSD-2-Clause", "MIT",
                                 "CC0", "BSD-3-Clause", "MIT", "ISC", "GPL 2 (по образцу драйвера)",

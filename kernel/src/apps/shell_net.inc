@@ -175,10 +175,10 @@ void wifiOut(const char* s) { pr(s); }
 
 void xWifi() {
     if (g_argc >= 2 && streq(g_argv[1], "start")) {
-        if (net::ath9k::present()) {
-            pr("включаю карту Atheros (подробности - dmesg)...\n");
-            bool ok = net::ath9k::start();
-            prc(ok ? term::C_OK : term::C_ERROR, net::ath9k::status()); pr("\n");
+        if (net::wificard::present()) {
+            pr("включаю карту Wi-Fi (подробности - dmesg)...\n");
+            bool ok = net::wificard::start();
+            prc(ok ? term::C_OK : term::C_ERROR, net::wificard::status()); pr("\n");
             g_status = ok ? 0 : 1;
             return;
         }
@@ -198,10 +198,10 @@ void xWifi() {
     }
     if (g_argc >= 2 && streq(g_argv[1], "fw")) { net::iwl::fwInfo(wifiOut); return; }
     if (g_argc >= 2 && streq(g_argv[1], "stop")) {
-        if (net::ath9k::present()) { net::ath9k::stop(); pr(net::ath9k::status()); pr("\n"); return; }
+        if (net::wificard::present()) { net::wificard::stop(); pr(net::wificard::status()); pr("\n"); return; }
         net::iwl::stop(); pr(net::iwl::status()); pr("\n"); return;
     }
-    if (net::ath9k::present()) net::ath9k::info(wifiOut);
+    if (net::wificard::present()) net::wificard::info(wifiOut);
     else net::iwl::info(wifiOut);
 }
 

@@ -1,7 +1,7 @@
 // ЫвакОС - драйвер xHCI (USB) + HID boot-протокол (клавиатура/мышь).
 
 #include "xhci.hpp"
-#include "../net/rt3070.hpp"
+#include "../net/usbwifi.hpp"
 #include "pci.hpp"
 #include "keyboard.hpp"
 #include "mouse.hpp"
@@ -474,6 +474,7 @@ struct UsbNet {
 UsbNet g_unet;
 UsbNet g_uwifi;
 Dev g_wifiDev;
+const net::usbwifi::Driver* g_wifiDrv = nullptr;
 Dev g_netDev;
 constexpr u32 NET_RXBUF = 16384;
 constexpr int NET_RXN = 8;
@@ -499,7 +500,7 @@ inline int xchg(volatile int* p, int v) { asm volatile("xchg %0,%1" : "+r"(v), "
 
 void setupMsc(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u32 speed,
               int bulkIn, int bulkInMps, int bulkOut, int bulkOutMps, int ifNum);
-struct NetDesc { int kind, ctlIf, dataIf, dataAlt, in, inMps, out, outMps, macStr, cfgValue; };
+struct NetDesc { int kind, ctlIf, dataIf, dataAlt, in, inMps, out, outMps, macStr, cfgValue; const net::usbwifi::Driver* wifi; };
 void setupNet(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u32 speed, const NetDesc& nd);
 void setupAudio(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u32 speed,
                 const uac::Desc& ua, int cfgValue, int nameIdx);
@@ -838,7 +839,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
         waitEvent(&ev2, 500, 33); (void)ecp;
     }
 
-    bool rt3070 = false;
+    const net::usbwifi::Driver* wifi = nullptr;
     int productStr = 0, numCfg = 1;
     if (control(tmp, 0x80, 0x06, 0x0100, 0, 18, true)) {
         productStr = tmp.ctrlbuf[15];
@@ -849,15 +850,15 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
         tmp.vid = vendor; tmp.pid = product;
         if (g_curSum >= 0) { g_sum[g_curSum].vid = vendor; g_sum[g_curSum].pid = product; }
         if (tmp.ctrlbuf[4]) sumClass(tmp.ctrlbuf[4]);
-        rt3070 = vendor == 0x148f && product == 0x3070;
+        wifi = net::usbwifi::find(vendor, product);
         klog::f("usb: устройство %04x:%04x, порт %d\n", vendor, product, rootPort);
-        if (rt3070) klog::f("usb: Ralink RT3070 148f:3070, порт %d\n", rootPort);
+        if (wifi) klog::f("usb: Wi-Fi %s %04x:%04x, порт %d\n", wifi->name, vendor, product, rootPort);
     }
     // У сетевых переходников бывает несколько конфигураций: AX88179A в первой отдаёт
     // свой вендорский протокол, а во второй стандартный CDC NCM (его берёт и Linux).
     // Берём ту, где есть понятный нам класс.
     int cfgIdx = 0;
-    if (numCfg > 1 && !rt3070) {
+    if (numCfg > 1 && !wifi) {
         int bestScore = -1;
         for (int ci = 0; ci < numCfg && ci < 4; ++ci) {
             if (!control(tmp, 0x80, 0x06, (u16)(0x0200 | ci), 0, 9, true)) continue;
@@ -894,7 +895,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
     bool bootTaken = false;     // дальше смотрим только HID, как раньше после break
 
     NetDesc nd{}; nd.cfgValue = cfg[5];
-    if (rt3070) nd.kind = 3;
+    if (wifi) { nd.kind = 3; nd.wifi = wifi; }
     int curCls = 0, curIfNo = 0, curAlt = 0;
     for (int i = 0; i + 1 < total; ) {
         u8 len = cfg[i], type = cfg[i + 1];
@@ -921,7 +922,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
             if (cls == 2 && sub == 6 && !nd.kind) { nd.kind = 2; nd.ctlIf = curIfNo; }
             if (cls == 2 && sub == 0x0D && !nd.kind) { nd.kind = 4; nd.ctlIf = curIfNo; }
             if (cls == 0x0A && nd.kind && !nd.in) { nd.dataIf = curIfNo; nd.dataAlt = curAlt; }
-            if (rt3070 && cls == 255 && curAlt == 0) { nd.dataIf = curIfNo; nd.ctlIf = curIfNo; }
+            if (wifi && cls == 255 && curAlt == 0) { nd.dataIf = curIfNo; nd.ctlIf = curIfNo; }
             if (inHid) { curProto = pro; curIfHid = cfg[i + 2]; curSub = sub; curRepLen = 0; }
             dputs("  иф "); dnum(cfg[i + 2]); dputs(" кл="); dnum(cls);
             dputs("/"); dnum(sub); dputs(" пр="); dnum(pro); dputc('\n');
@@ -946,7 +947,7 @@ void enumDevice(int rootPort, u32 route, int parentSlot, int parentPort, u32 spe
                 if (curIfBoot) bootTaken = true;
             }
             if (bootTaken) { i += len; continue; }
-            if ((curCls == 0x0A || (rt3070 && curCls == 255)) && nd.kind && curIfNo == nd.dataIf && (attr & 3) == 2) {
+            if ((curCls == 0x0A || (wifi && curCls == 255)) && nd.kind && curIfNo == nd.dataIf && (attr & 3) == 2) {
                 if (ea & 0x80) { if (!nd.in) { nd.in = ea & 0x0F; nd.inMps = mps; nd.dataAlt = curAlt; } }
                 else if (!nd.out) { nd.out = ea & 0x0F; nd.outMps = mps; }
             }
@@ -1585,7 +1586,7 @@ void dropBehindHub(Hub& hb, int p) {
     // Сетевые адаптеры за хабом: иначе поток USB продолжал слать им запросы и ждать таймаутов.
     if (g_uwifi.present && g_uwifi.route && behind(g_uwifi.hc, g_uwifi.rootPort, g_uwifi.route)) {
         g_uwifi.present = false;
-        net::rt3070::detach();
+        g_wifiDrv->detach();
         for (int j = 0; j < NET_RXN; ++j) g_uwifi.rxPosted[j] = false;
         releaseDev(g_wifiDev);
         klog::f("usb: Wi-Fi за хабом снят\n");
@@ -1610,7 +1611,7 @@ void dropDevicesOnPort(int port) {
     }
     if (g_uwifi.present && g_uwifi.hc == g_curHc && g_uwifi.rootPort == port) {
         g_uwifi.present = false;
-        net::rt3070::detach();
+        g_wifiDrv->detach();
         for (int j = 0; j < NET_RXN; ++j) g_uwifi.rxPosted[j] = false;
         releaseDev(g_wifiDev);
     }
@@ -2689,7 +2690,7 @@ void netRxDone(UsbNet& u, const Trb& ev, int cc) {
     if (cc == 1 || cc == 13) {
         u32 got = NET_RXBUF - (ev.status & 0xFFFFFF);
         if (got > NET_RXBUF) got = 0;
-        if (u.kind == 3) net::rt3070::receive(buf, (int)got);
+        if (u.kind == 3) g_wifiDrv->receive(buf, (int)got);
         else if (u.kind == 2) rxPush(u, buf, got);
         else if (u.kind == 4) cdcncm::unwrap(buf, got, [&](const u8* f, u32 n) { rxPush(u, f, n); });
         else {
@@ -2730,7 +2731,7 @@ bool wifiSend(void*, const u8* data, int length) {
 void serviceWifi() {
     auto& u = g_uwifi;
     if (!u.present) return;
-    loadHc(u.hc); net::rt3070::service(); saveHc(u.hc);
+    loadHc(u.hc); g_wifiDrv->service(); saveHc(u.hc);
 }
 void serviceNet() {
     UsbNet& u = g_unet;
@@ -2816,10 +2817,11 @@ void setupNet(Dev& d, int rootPort, u32 route, int parentSlot, int parentPort, u
             nd.ctlIf, nd.dataIf, nd.dataAlt, nd.in, nd.inMps, nd.out, nd.outMps);
     if (nd.kind == 3) {
         u.present = true;
-        bool ready = net::rt3070::attach({nullptr, wifiControl, wifiSend});
+        g_wifiDrv = nd.wifi;
+        bool ready = g_wifiDrv->attach({nullptr, wifiControl, wifiSend});
         if (!ready) {
             u.present = false; releaseDev(dev);
-            klog::f("rt3070: %s\n", net::rt3070::status()); return;
+            klog::f("usb: Wi-Fi %s: %s\n", g_wifiDrv->name, g_wifiDrv->status()); return;
         }
         postRx(u); return;
     }

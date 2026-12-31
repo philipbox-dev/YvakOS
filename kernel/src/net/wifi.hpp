@@ -43,6 +43,9 @@ bool known(const char* ssid);
 bool connect(const char* ssid, const char* pass);
 void disconnect();
 void forget(const char* ssid);
+void save(const char* ssid, const char* pass);   // запомнить, не подключаясь
+// Зовётся из цикла стола: сама ищет сохранённые сети и подключается к самой сильной.
+void autoTick();
 int  savedCount();
 bool savedAt(int i, char ssid[33]);
 const char* connectedSsid();

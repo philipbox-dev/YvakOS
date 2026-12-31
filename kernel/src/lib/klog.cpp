@@ -94,6 +94,11 @@ void puts(const char* s) {
 void f(const char* fmt, ...) {
     __builtin_va_list ap;
     __builtin_va_start(ap, fmt);
+    vf(fmt, ap);
+    __builtin_va_end(ap);
+}
+
+void vf(const char* fmt, __builtin_va_list ap) {
     char out[512]; int o = 0;
     auto add = [&](const char* s) { while (*s && o < 510) out[o++] = *s++; };
     for (const char* p = fmt; *p && o < 510; ++p) {
@@ -121,7 +126,6 @@ void f(const char* fmt, ...) {
         if (!*p) break;
     }
     out[o] = 0;
-    __builtin_va_end(ap);
     puts(out);
 }
 

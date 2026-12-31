@@ -13,7 +13,7 @@
 #include "../fs/part.hpp"
 #include "../fs/ramfs.hpp"
 #include "../mem/heap.hpp"
-#include "../net/ath9k.hpp"
+#include "../net/wificard.hpp"
 #include "../lib/klog.hpp"
 #include "../lib/string.h"
 
@@ -133,18 +133,18 @@ void collectDisks() {
 
 void collectWifi() {
     line("WI-FI");
-    if (!net::ath9k::present()) {
-        mark(false, "карта Atheros не найдена");
+    if (!net::wificard::present()) {
+        mark(false, "карта Wi-Fi не найдена");
         line("");
         return;
     }
-    net::ath9k::info(athLine);
+    net::wificard::info(athLine);
     line("");
 }
 
 void collectLog() {
     line("ЖУРНАЛ ЯДРА (только про USB, диски и Wi-Fi)");
-    static const char* KEYS[] = { "xhci", "usb", "USB", "YVAK", "ath9k", "blk", "дом:" };
+    static const char* KEYS[] = { "xhci", "usb", "USB", "YVAK", "ath9k", "iwn:", "iwx:", "wifi:", "blk", "дом:" };
     const char* t = klog::text();
     if (!t) { line("  журнал пуст"); return; }
     int start = 0, i = 0;
@@ -204,9 +204,9 @@ public:
         again->onClick = [self]() { build(); self->refresh("Проверил ещё раз."); };
         wifi = add(new Button("Включить Wi-Fi", BTN_SECONDARY, "wifi"));
         wifi->onClick = [self]() {
-            bool ok = net::ath9k::start();
+            bool ok = net::wificard::start();
             build();
-            self->refresh(ok ? "Wi-Fi: чип и радиоблок включились, но искать сети и подключаться драйвер Atheros пока не умеет." : "Wi-Fi: включить не вышло, смотри строки ath9k.");
+            self->refresh(ok ? "Wi-Fi включён. Сети видны в Настройках и на панели." : "Wi-Fi: включить не вышло, смотри строки ath9k, iwn или iwx.");
         };
         usb = add(new Button("Искать флешку", BTN_SECONDARY, "usb"));
         usb->onClick = [self]() {
